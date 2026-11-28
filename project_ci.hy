@@ -13,8 +13,9 @@
           (get summary "tests") result.testsRun
           (get summary "passed") (and (> result.testsRun 0) (.wasSuccessful result)
                                       (not result.skipped) (not result.expectedFailures))
-          (get summary "failed") (and (> result.testsRun 0) (bool (or result.failures result.errors))
-                                      (all (gfor [case _] result.errors (isinstance case unittest.TestCase)))))
+          (get summary "failed") (and (bool result.failures) (not result.errors)
+                                      (not result.skipped) (not result.expectedFailures)
+                                      (not result.unexpectedSuccesses)))
     (except [Exception] (traceback.print-exc)))
   (print (+ "\nARTICODER-RESULT " (json.dumps summary)) :flush True)
   (sys.exit (if (get summary "passed") 0 1)))) "'"))

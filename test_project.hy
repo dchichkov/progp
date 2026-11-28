@@ -84,13 +84,17 @@
                   (edits '(edits (replace "code.hy" "1" "2") (create "extra.hy" "new"))
                          self.root selected test)))
 
-  (defn test-import-error-is-not-a-failing-case [self]
+  (defn test-only-clean-assertion-failures-establish-a-gap [self]
     (defn run-test [source]
       (.write-text (/ self.root "test_receipt.hy") source)
       (setv child (subprocess.run [(shutil.which "hy") "-c" runner "test_receipt"]
                     :cwd self.root :capture-output True :text True))
       (.assertEqual self 1 child.returncode child.stderr)
       (json.loads (.removeprefix (get (.splitlines child.stdout) -1) "ARTICODER-RESULT ")))
+    (for [second ["(raise (ValueError \"bad test setup\"))" "(.skipTest self \"unsupported\")"]]
+      (setv result (run-test (+ "(import unittest) (defclass C [unittest.TestCase] "
+                              "(defn test-gap [self] (.fail self)) (defn test-other [self] " second "))")))
+      (.assertEqual self result {"tests" 2 "passed" False "failed" False}))
     (.assertEqual self (run-test "undefined-placeholder") {"tests" 0 "passed" False "failed" False})
     (.assertEqual self (run-test "(import unittest) (defclass C [unittest.TestCase] (defn test-goal [self] (.fail self)))")
                   {"tests" 1 "passed" False "failed" True}))

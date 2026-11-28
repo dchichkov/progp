@@ -50,7 +50,7 @@
   None)
 
 (defn choose-milestone [run intent files]
-  (setv contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files needed for the change and its Hy unittest."
+  (setv contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files, including the implementations of interfaces the acceptance test will call."
         context (| intent {"tracked_files" files})
         form (ask run "plan" (+ contract " To inspect code before deciding, you may first return (inspect [\"path.hy\" ...]).") context))
   (when (and (isinstance form Expression) form (= (get form 0) 'inspect))
@@ -65,7 +65,7 @@
   (for [_ (range 2)]
     (try
       (setv [name source] (acceptance (ask run "test"
-        "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Put imports of new functionality inside test methods so unittest runs the test. No mocks of the behavior, skips or expected failures."
+        "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. No mocks of that behavior, skips or expected failures."
         (| context feedback)) root))
       (except [error ValueError]
         (setv feedback {"test_error" (str error)}) (continue)))
