@@ -19,6 +19,11 @@
         (bindings (worker coder (defagent reviewer [repo goal] (coder repo goal) repo))
                   (goal (goal "Observable acceptance criterion" "test_new_behavior")))
         (forms ~@work-forms ~@list-reads ~@list-writes (identity) (identity worker) (supervisor) (mail) (issues) (resolve! id decision)
+               (defagent worker [repo goal]
+                 (if (empty? (mail '(resolved _)))
+                   (send! (supervisor) '(blocked "Review needed" "How should I proceed?"))
+                   (revise! repo goal (mail '(resolved _))))
+                 repo)
                (revise! repo goal (context (mail) (diagnose repo)))
                (revise! repo goal (issues))
                (send! (identity) '(note "Check the boundary"))
