@@ -1,0 +1,5 @@
+(defagent coder [repo goal]
+  (until (satisfies? repo goal)
+    (revise! repo goal (diagnose repo))
+    (test! repo))
+  repo)

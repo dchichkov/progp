@@ -1,4 +1,6 @@
-(import programs [repository clamp-goal diagnose satisfies? revise! test!])
+(import programs [repository clamp-goal])
+(import agent_forms [compile-agent read-agent])
+(import pathlib [Path])
 (import inference [configure standard])
 (import runtime [run-demo])
 
@@ -10,11 +12,9 @@
 (defmacro until [condition #* body]
   `(while (not ~condition) ~@body))
 
-(defagent coder [repo goal]
-  (until (satisfies? repo goal)
-    (revise! repo goal (diagnose repo))
-    (test! repo))
-  repo)
+(setv coder-form (read-agent (.read-text (.with-name (Path __file__) "coder.arti") :encoding "utf-8"))
+      coder (compile-agent coder-form)
+      coder.agent-form coder-form)
 
 (when (= __name__ "__main__")
   (run-demo (fn [invoke] (coder (configure (repository None clamp-goal) invoke standard) clamp-goal))

@@ -166,6 +166,22 @@ hy test_researcher.hy -v
 
 The fixture exercises the loop offline and produces a tie. The live command issues at most 32 small requests. Each completed experiment saves the candidate revisions and a report in `articoder.sqlite3`, including per-task results, inference usage and the winner's full ID. To use the selected coder in Hy, import `load-agent` from `agent_forms` and call `((load-agent store winner-id) repo goal)`. Selection leaves the choice of deployment to the caller.
 
+### Publish a winner to Git
+
+The serial and parallel harnesses load the checked-out `coder.arti` at startup. An experiment started from a clean checkout records its Git commit in the SQLite report. Given a run number with a winning challenger, the publisher creates a local review branch from that commit. Run these commands in the repository root, replacing `RUN` with the run number and `BRANCH` with the name printed by the publisher.
+
+```sh
+hy git_publish.hy RUN
+git diff main...BRANCH -- coder.arti
+git switch BRANCH
+hy -m unittest test_releases test_researcher test_git_publish
+hy coder.hy --fixture
+```
+
+Publishing uses a private Git index. The branch contains the winning form in `coder.arti`; its commit message records the incumbent, winner, benchmark scores and base commit. Repeating publication returns the existing commit, and a branch edited during review stays protected. After review, `git switch main` and `git merge BRANCH` make the winning coder available to new harness processes. SQLite continues to hold experiment history and local deployment routes.
+
+For a report created before Git integration, supply `--legacy-base COMMIT`. The publisher checks that the commit contains the benchmarked incumbent and marks the base as reconstructed. A run made in a dirty checkout can still be benchmarked locally; start a fresh run after committing the inputs to obtain a publishable result.
+
 ### Further language sketches
 
 **A continuously self-programming system** runs three loops concurrently. One acts in the world and calls for help when a skill is missing or fails. The second improves the skills. The third improves the developer that writes them.
@@ -239,7 +255,7 @@ The initial implementation should be small enough that a researcher can see what
 | `diff`, `merge` | Inspect changes since a common ancestor and combine compatible changes into a new revision. A conflict returns work for the caller to resolve. |
 | `activate`, `rollback` | Select a revision for live calls in an environment, or route future calls back to a previous revision. |
 
-The proposed store content-addresses immutable definitions and artifacts. A revision identifies a manifest of definitions, pinned dependencies and parent revisions. An evaluation links to that revision so a later test can add evidence without changing the identity of the code it tested. Forks can share all unchanged objects, including large policy weights. A Git export would materialize readable source, a manifest and artifact references for ordinary review. The mapping between Articoder revisions and Git commits is an open design decision.
+The store content-addresses program revisions and links evaluations to the tested revision. For coder research, publishing a selected revision materializes the executable Lisp source in a Git branch. General manifests with pinned dependencies and references to larger artifacts remain proposed extensions.
 
 ## Debugging and deployment during execution
 

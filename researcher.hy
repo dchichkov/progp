@@ -5,6 +5,7 @@
 (import parallel [median-goal])
 (import inference [configure standard meter])
 (import releases [open-store revision encode])
+(import git_publish [experiment-base project])
 (import runtime [run-demo])
 (import concurrent.futures [ThreadPoolExecutor])
 (import contextlib [closing])
@@ -97,11 +98,13 @@
    "confirmation" confirmation "winner" (best-agent confirmation)})
 
 (defn experiment [store invoke]
-  (setv incumbent (commit-agent! store (source-of coder.agent-form))
+  (setv base (experiment-base project)
+        incumbent (commit-agent! store (source-of coder.agent-form))
         report (researcher incumbent {:store store :invoke invoke :search search-tasks :fresh fresh-tasks})
         usd (+ (sum (gfor fork (get report "forks") (get fork "usd")))
                (sum (gfor stage ["search" "confirmation"] score (get report stage) (get score "usd"))))
         (get report "estimated_usd") usd
+        (get report "git_base") base
         (get report "policy") repair-policy)
   (with [store]
     (.execute store "CREATE TABLE IF NOT EXISTS researcher_runs (id INTEGER PRIMARY KEY, report TEXT NOT NULL)")

@@ -58,14 +58,17 @@ context joins two pieces of evidence. Each repair call already receives the goal
     repo)
   run)
 
-(defn commit-agent! [store source [parent None]]
+(defn read-agent [source]
   (when (not (and (<= (len source) 1024) (<= (.count source "(") 48)
                   (re.fullmatch r"[a-z!?()\[\]\s-]+" source)))
     (raise (ValueError "Expected bare coder source in the harness grammar.")))
   (try (setv forms (list (hy.read-many source)))
        (except [error hy.errors.HySyntaxError] (raise (ValueError (str error)))))
   (when (!= (len forms) 1) (raise (ValueError "Expected one agent definition.")))
-  (setv form (get forms 0))
+  (get forms 0))
+
+(defn commit-agent! [store source [parent None]]
+  (setv form (read-agent source))
   (compile-agent form)
   (intern-revision! store "agent/coder" ["repo" "goal"] (source-of form) parent))
 
