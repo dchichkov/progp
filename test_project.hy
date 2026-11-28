@@ -6,7 +6,7 @@
 (import git_publish [git])
 (import inference [configure standard])
 (import programs [clamp-goal repository])
-(import project_agent [attempt! experiment prove-gap!])
+(import project_agent [attempt! experiment prove-gap! verified-patch!])
 (import project_ci [runner])
 (import project_forms [edits read-response])
 (import repo_files [read-file])
@@ -41,6 +41,9 @@
     (setv folder (TemporaryDirectory) self.folder (.resolve (Path folder.name))
           self.root (/ self.folder "project"))
     (.addCleanup self folder.cleanup)
+    (setv env (patch.dict os.environ {"XDG_STATE_HOME" (str (/ self.folder "state"))}))
+    (.start env)
+    (.addCleanup self env.stop)
     (.mkdir self.root)
     (git self.root "init" "-b" "main")
     (git self.root "config" "user.name" "Test")
@@ -146,6 +149,22 @@
     (with [(.assertRaisesRegex self ValueError "test request was not sent")]
       (prove-gap! run {"milestone" {"claim" "Publish a post"} "sources" {"board.hy" (* "é" 50000)}}))
     (.assertNotIn self "rejected_tests" (get run :report)))
+
+  (defn test-missing-edit-anchor-shows-original-source-and-never-runs-ci [self]
+    (setv prompts [] report {"attempts" [] "requests" []}
+          source (.read-text (/ self.root "code.hy"))
+          context {"sources" {"code.hy" source}})
+    (defn propose [policy prompt]
+      (.append prompts (json.loads (get (.split prompt "\n" 2) 2)))
+      {"fixture" True "source" "(edits (replace \"code.hy\" \"(defn main\" \"(defn entry\"))"})
+    (with [ci (patch "project_agent.check_project")
+           _ (.assertRaisesRegex self ValueError "rejected before CI")]
+      (verified-patch! {:checkout self.root :report report :invoke propose} context "test_feature.hy" []))
+    (.assertEqual self (len prompts) 2)
+    (.assertEqual self (get prompts 1 "retry_source" "text") source)
+    (.assertIn self "0 exact matches" (get prompts 1 "retry_source" "reason"))
+    (.assertEqual self (.read-text (/ self.root "code.hy")) source)
+    (.assert_not_called ci))
 
   (defn test-retry-when-acceptance-runs-fewer-cases [self]
     (setv run {:checkout self.root :report {"red" {"tests" 2} "baseline" {"tests" 1}

@@ -1,3 +1,4 @@
+(import identity [current principal resident])
 (import functools [lru-cache])
 (import contextlib [closing])
 (import agent_forms [commit-agent! grammar load-agent source-of])
@@ -22,7 +23,7 @@
     (setv parent (get repo :history -1)
           prompt (.join "\n" [(get goal :contract) "Revise the following coder. Return its complete definition." grammar (get parent :source) evidence]))
     (.reserve budget)
-    (setv call (model-call invoke variation-policy prompt "coder" "revise-coder"))
+    (setv call (model-call invoke variation-policy prompt (. (or (.get current) (resident repo)) address) "revise-coder"))
     (when (in "error" call) (raise (RuntimeError (get call "error"))))
     (try
       (setv child (commit-agent! store (get call "source") (get parent :id)))
@@ -33,7 +34,7 @@
     (revision store child))
   (setv root (revision store initial))
   (when (!= (get root :name) "agent/coder") (raise (ValueError "Expected a coder revision.")))
-  {:store store :goal suite :history [root] :judge judge :edit edit :base-index 0
+  {:principal (principal None (getattr invoke "backend" "local")) :store store :goal suite :history [root] :judge judge :edit edit :base-index 0
    :label "coder " :failures None :strategy ""})
 
 (setv evolution '(defagent evolve [repo suite] (evolve-coder! repo suite) repo))

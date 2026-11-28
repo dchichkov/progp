@@ -1,5 +1,7 @@
 (require coder [defagent])
 (require turn_forms [defturn])
+(import identity [principal send-private!])
+(import git_publish [verify-author])
 (import hashlib hy json time)
 (import contextlib [closing])
 (import tempfile [NamedTemporaryFile])
@@ -23,17 +25,17 @@
   (setv [_ to [_ body] #* thread] form)
   (send! db turn.name turn.actor to body (when thread (int (get thread 1))) :notify notify))
 
-(defturn request [artifact] coder-address
+(defturn request [artifact [author coder-address]] author
   "Post one focused question about the tested change to the review topic."
   `(send! ~board '(review-request ~artifact (text question)))
   deliver!)
 
-(defturn reply [request-id [actor reviewer-address]] actor
+(defturn reply [request-id [actor reviewer-address] [author coder-address]] actor
   "Answer the topic notice privately. Use the patch and guidelines to give one specific sentence and a score."
-  `(send! ~coder-address '(review (text sentence) (integer score 1 10)) :in-reply-to ~request-id)
+  `(send! ~author '(review (text sentence) (integer score 1 10)) :in-reply-to ~request-id)
   deliver!)
 
-(defturn acknowledge [reply-id score] coder-address
+(defturn acknowledge [reply-id score [author coder-address]] author
   "Acknowledge the private review with one concrete takeaway."
   `(acknowledge ~reply-id ~score (text takeaway)))
 
@@ -71,14 +73,14 @@
   (disposition invoke reply decision)
   None)
 
-(defagent review-exchange [db artifact evidence invoke [routes None] [scope ""] [members #()] [strict-members False]]
+(defagent review-exchange [db artifact evidence invoke [routes None] [scope ""] [members #()] [strict-members False] [author coder-address] [backend None]]
   (setv owned? (is-not routes None)
         actors (if owned? (sorted routes) [reviewer-address]))
   (defn key [stage [actor None]]
     (if owned? (.join "/" (filter None [scope actor stage])) stage))
   (with [db]
     (setv review-members (if strict-members [] [desktop-reader #* actors]))
-    (for [actor (if owned? [#* host-members #* members #* review-members] [coder-address reviewer-address "harness@progp.test"])]
+    (for [actor (if owned? [author #* host-members #* members #* review-members] [coder-address reviewer-address "harness@progp.test"])]
       (.execute db "INSERT OR IGNORE INTO members VALUES (?,?)" [(source-of board) (owner-address actor)]))
     (if owned?
       (for [actor actors]
@@ -86,16 +88,22 @@
           (raise (ValueError f"Review owner {actor} needs board membership (--review-member)."))))
       (do (subscribe! db reviewer-address board '(review-request _ _))
           (send! db "ci" "harness@progp.test" board '(status ci-passed)))))
-  (setv post (request artifact) request-key (key "request"))
+  (setv post (request artifact author) request-key (key "request"))
   (when owned? (setv post (post._replace :handler (partial deliver! :notify actors))))
   (turn! db post evidence invoke request-key (when owned? ':empty))
   (setv [request-id] (.fetchone (.execute db "SELECT id FROM messages WHERE event=?" [request-key])))
   (for [actor actors]
     (setv reply-key (key "reply" actor)
           facts (if owned? (| evidence {"owned_paths" (get routes actor)}) evidence))
-    (turn! db (reply request-id actor) facts invoke reply-key (when owned? request-id))
+    (turn! db (reply request-id actor author) facts invoke reply-key (when owned? request-id))
     (setv [reply-id body] (.fetchone (.execute db "SELECT id,body FROM messages WHERE event=?" [reply-key])))
-    (turn! db (acknowledge reply-id (get (hy.read body) 2)) {} invoke (key "acknowledge" actor)
+    ;; The project ledger owns the review thread. Its accepted reply also travels with the author.
+    ;; On resume this runs again, even if the process stopped between the two database commits.
+    (when backend
+      (setv letter (hy.as-model `(review-of ~artifact ~(hy.read body)))
+            delivery-id (.hexdigest (hashlib.sha256 (.encode (source-of (hy.as-model [actor author letter]))))))
+      (send-private! (principal actor backend) author letter (+ "review/" delivery-id)))
+    (turn! db (acknowledge reply-id (get (hy.read body) 2) author) {} invoke (key "acknowledge" actor)
            (when owned? reply-id)))
   request-id)
 
@@ -106,7 +114,9 @@
   (when (or (!= (.get report "status") "passed") (in "error" report) (!= digest (.get report "patch_sha256")))
     (raise (ValueError "Mail review requires a passed milestone and its verified patch.")))
   (setv base (get report "base") tree (snapshot root base) commit (.get report "commit")
-        owned? (in "OWNERS.arti" (get tree :entries))
+        has-owners (in "OWNERS.arti" (get tree :entries))
+        author (owner-address (.get report "identity" coder-address))
+        owned? (or has-owners (in "identity" report))
         artifact (hy.as-model (if commit `(revision ~commit) `(patch ~digest)))
         scope "" routes None
         evidence {"base" base "artifact" (source-of artifact)
@@ -121,18 +131,20 @@
   (when owned?
     (when (or (!= base (get tree :commit)) (and commit (!= commit (get (snapshot root commit) :commit))))
       (raise (ValueError "Owner review requires full pinned commit IDs.")))
-    (setv rules (read-owners (read-file {:snapshot tree} "OWNERS.arti"))
+    (when (and commit (in "identity" report)) (verify-author root commit author))
+    (setv rules (if has-owners (read-owners (read-file {:snapshot tree} "OWNERS.arti"))
+                    (hy.as-model `((_ ~reviewer-address))))
           paths (changed-paths root base patch commit)
           routes (review-routes rules paths)
           artifact (hy.as-model `(change (base ~base) ~artifact))
           (get evidence "artifact") (source-of artifact)
           (get evidence "changed_paths") paths
-          scope (.join "/" [base digest (or commit "patch")])
+          scope (.join "/" (+ [base digest (or commit "patch")] (if (in "identity" report) [author] [])))
           path (board-file root backend)
           identity (board-identity backend)))
   (with [db (closing (open-mail path identity))]
     (setv request-id (review-exchange db artifact evidence (Journal invoke (/ out "activity.sqlite3") backend)
-                                      routes scope members strict-members)
+                                      routes scope members strict-members author (when (in "identity" report) backend))
           prefix (if owned? (+ scope "/") "")
           turns (lfor [key actor prompt receipt] (.execute db
                    "SELECT name,actor,prompt,receipt FROM turns WHERE substr(name,1,?)=? ORDER BY rowid"
@@ -143,7 +155,7 @@
                    [(notice (.fetchone (.execute db
                      "SELECT id,sender,destination,body,parent FROM messages WHERE id=?" [request-id])))]
                    (get (read-since db coder-address board 0) 0))
-          transcript {"base" base "patch_sha256" digest "backend" backend "policy" policy
+          transcript {"identity" author "base" base "patch_sha256" digest "backend" backend "policy" policy
                       "turns" turns "board" public})
     (when owned? (.update transcript {"owners" routes "mailbox" (str path) "request_id" request-id})))
   (with [tmp (NamedTemporaryFile :mode "w" :dir out :delete False)]

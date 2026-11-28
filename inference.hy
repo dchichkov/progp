@@ -1,4 +1,5 @@
 (import time)
+(import identity [current principal resident])
 (import threading [Lock])
 (import audit [model-call disposition])
 (import programs [read-revision])
@@ -45,13 +46,15 @@
     None))
 
 (defn configure [repo invoke policy]
+  (when (getattr invoke "backend" None)
+    (setv (get repo :principal) (principal (. (resident repo) address) invoke.backend)))
   (setv calls []
         (get repo :policy) policy
         (get repo :calls) calls)
   (defn propose [prompt]
     (setv start (time.monotonic)
           request-policy (if (.pop repo ':read-document False) (dict policy :document_context True) policy)
-          actor (or (.strip (get repo :label)) "coder")
+          actor (. (or (.get current) (resident repo)) address)
           budget (.get repo ':budget))
     (when (is-not budget None) (.reserve budget))
     (setv call (model-call invoke request-policy prompt actor "repair")

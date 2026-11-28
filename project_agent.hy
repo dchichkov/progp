@@ -1,14 +1,18 @@
 (require coder [defagent])
 (import argparse hashlib json os subprocess time)
 (import coder_context :as ctx)
+(import plan_submission [interface plan-action read-plan reserve tagged])
+(import agent_forms [source-of])
+(import coder [coder])
 (import contextlib [closing nullcontext])
 (import hy.models [Expression Integer])
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory])
+(import identity [Principal principal private-mail])
 (import git_publish [git publish-branch])
 (import inference [meter standard])
 (import project_ci [check-project])
-(import project_forms [acceptance context-paths edits literal milestone parts read-response])
+(import project_forms [EditMatchError acceptance context-paths edits literal milestone parts read-response])
 (import repo_files [project-root read-file snapshot staged-paths])
 (import runtime [backend-options live-client])
 (import audit [Journal disposition model-call now recent-project-activity])
@@ -43,7 +47,8 @@
                                  "first_changed_prefix_field" (ctx.prefix-diff (get previous "context") info)}))
   (setv call-policy (| policy {"output_limit" (get info "output_reserve")}))
   (when (isinstance invoke Journal) (setv (get call-policy "_context") [view info]))
-  (setv reply (try (model-call invoke call-policy prompt "project-coder" stage)
+  (reserve "calls")
+  (setv reply (try (model-call invoke call-policy prompt (.get (get run :report) "identity" "project-coder") stage)
                    (except [error RuntimeError]
                      (| {"error" (str error)} (if (hasattr error "activity_id") {"activity_id" error.activity_id} {}))))
         cost (meter reply policy)
@@ -53,7 +58,10 @@
   (when (and (is cost None) (not (.get reply "subscription")))
     (disposition invoke reply "rejected" "Missing inference price or usage.")
     (raise (RuntimeError "Missing inference price or usage.")))
-  (try (setv form (read-response (get reply "source")))
+  (try (setv source (get reply "source")
+             form (if (and (= stage "plan") (.match plan-action source))
+                    (read-plan source)
+                    (read-response source :agents (= stage "edit"))))
        (except [error ValueError] (disposition invoke reply "rejected" (str error)) (raise)))
   (disposition invoke reply "parsed")
   form)
@@ -104,7 +112,9 @@
       (and (isinstance decision Expression) (= (len decision) 2) (= (get decision 0) 'compact)
            (isinstance (get decision 1) hy.models.List) (get decision 1)
            (all (gfor k (get decision 1) (and (isinstance k hy.models.String) (in (str k) compactable)))))
-        (for [k (get decision 1)] (setv view (ctx.compact view (str k))))
+        (for [k (get decision 1)]
+          (setv method (if (and (= stage "edit") (= (str k) "sources")) "edit-index" "reference")
+                view (ctx.compact view (str k) method)))
       True (raise (ProjectContextError "Invalid context confirmation. The proposed request was not sent."))))
   (setv (get info "confirmed_ref") confirmation)
   [view info])
@@ -121,14 +131,15 @@
   (ctx.read view (str field) (str member) (int start) (int count)))
 
 (defn ask [run stage contract context]
-  (setv protocol (if (.get run ':context-read-used) syntax read-syntax)
+  (setv can-read (or (= stage "edit") (not (.get run ':context-read-used)))
+        protocol (if can-read read-syntax syntax)
         view (ctx.for-stage protocol contract stage context (.get (get run :report) "base")))
   (while True
     (setv [view info] (prepare-context run stage view)
           result (invoke-context run stage view info))
     (when (not (and (isinstance result Expression) result (= (get result 0) 'context-read)))
       (return result))
-    (when (.get run ':context-read-used) (raise (ProjectContextError "The run already used its additional context read.")))
+    (when (not can-read) (raise (ProjectContextError "This stage already used its available context read.")))
     (try (setv excerpt (read-excerpt view result))
          (except [error ValueError]
            (when (.get run ':context-read-corrected)
@@ -137,7 +148,8 @@
                  view (ctx.put view "context_read_error" (str error)))
            (continue)))
     (setv view (ctx.put view "requested_excerpt" excerpt)
-          (get run :context-read-used) True)))
+          (get run :context-read-used) True
+          can-read False)))
 
 (defn summarize-context [run selection purpose [budget 400]]
   "Explicit model-backed handoff; repeated requests on a run reuse the recorded result."
@@ -172,9 +184,16 @@
 (defn attempt! [run context name modules]
   (setv root (get run :checkout) selected (get context "sources")
         report (get run :report) attempts (get report "attempts")
-        proposal (ask run "edit"
-          "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. Existing tests and the acceptance test are frozen. Each attempt starts from the supplied sources."
-          (| context {"previous_attempts" attempts}))
+        evidence (| context {"previous_attempts" attempts}))
+  (when (and attempts (.get (get attempts -1) "path"))
+    (setv path (get attempts -1 "path") data (.encode (get selected path))
+          (get evidence "retry_source") {"path" path "reason" (get attempts -1 "rejected") "start" 1
+                                         "text" (.decode (cut data 0 12288) "utf-8" "ignore")
+                                         "clipped" (> (len data) 12288)}))
+  (setv proposal (ask run "edit"
+          (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. Each attempt starts from the supplied sources. Use an exact anchor from source text. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a definition directly. "
+             (source-of `(edits (create "coder.arti" ~coder.agent-form))))
+          evidence)
         changes (edits proposal root selected name)
         attempt {"files" (list changes) "edits" (get report "requests" -1 "source")})
   (.append attempts attempt)
@@ -192,6 +211,7 @@
 
 (defn choose-milestone [run intent files]
   (setv contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files, including the implementations of interfaces the acceptance test will call."
+        contract (+ contract " You may instead emit the following plan reply. " (source-of interface))
         context (| intent {"tracked_files" files})
         form (ask run "plan" (+ contract " Before deciding, you may make one optional inspection: return (inspect [\"path.hy\" ...]) for source or (inspect-activity) for recent project-coder activity.") context))
   (cond
@@ -205,8 +225,8 @@
     (do
       (parts form 'inspect-activity 0)
       (setv form (ask run "plan" contract
-                    (| context {"activity" (recent-project-activity (get run :invoke))})))))
-  (milestone form files))
+                    (| context {"activity" (recent-project-activity (get run :invoke) (.get (get run :report) "identity" "project-coder"))})))))
+  (if (tagged form 'run-plan) form (milestone form files)))
 
 (defn prove-gap! [run context]
   (setv root (get run :checkout) report (get run :report) feedback {})
@@ -229,9 +249,12 @@
     (.append (.setdefault report "rejected_tests" []) feedback))
   (raise (ValueError "Could not demonstrate the missing behavior in two acceptance-test attempts.")))
 
-(defn baseline! [run files]
-  (setv modules (lfor path files :if (and (not (in "/" path)) (.startswith path "test_")
+(defn test-modules [files]
+  (lfor path files :if (and (not (in "/" path)) (.startswith path "test_")
                                           (in (. (Path path) suffix) [".hy" ".py"])) (. (Path path) stem)))
+
+(defn baseline! [run files]
+  (setv modules (test-modules files))
   (when (not modules) (raise (ValueError "No existing top-level unittest modules in this project.")))
   (setv baseline (run-check run "baseline-ci" modules) (get run :report "baseline") baseline)
   (when (not (get baseline "passed")) (raise (ValueError "Existing regressions fail on the base commit.")))
@@ -242,6 +265,8 @@
   (for [_ (range 2)]
     (try (setv changed (attempt! run context name modules))
          (except [error ProjectContextError] (raise))
+         (except [error EditMatchError]
+           (.append (get report "attempts") {"rejected" (str error) "path" error.path}) (continue))
          (except [error ValueError]
            (.append (get report "attempts") {"rejected" (str error)}) (continue)))
     (when changed
@@ -252,6 +277,8 @@
       (git root "read-tree" (get report "base"))
       (git root "apply" "--cached" "--check" "-" :data patch)
       (return patch)))
+  (when (all (gfor attempt (get report "attempts") (in "rejected" attempt)))
+    (raise (ValueError "Both edit proposals were rejected before CI.")))
   (raise (ValueError "Two edit attempts exhausted without passing CI.")))
 
 (defn critique [run guidelines plan patch]
@@ -264,27 +291,33 @@
 (defagent project-coder [run goal]
   (setv files (sorted (get run :snapshot :entries))
         docs (dfor path (get run :report "documents") path (read-file run path))
-        intent {"goal" goal "documents" docs}
+        actor (get run :principal)
+        intent {"goal" goal "documents" docs "identity" actor.address
+                "mail" (lfor msg (private-mail actor) (source-of msg))}
         modules (baseline! run files)
-        plan (choose-milestone run intent files)
-        (get run :report "milestone") plan
-        sources (dfor path (get plan "files") path (read-file run path))
-        [name context] (prove-gap! run (| intent {"milestone" plan "sources" sources}))
-        patch (verified-patch! run context name modules))
+        plan (or (.get run ':submission) (choose-milestone run intent files)))
+  (if (tagged plan 'run-plan)
+    (do (import plan_project [execute-plan])
+        (setv patch (execute-plan run plan modules)))
+    (do (setv (get run :report "milestone") plan
+              sources (dfor path (get plan "files") path (read-file run path))
+              [name context] (prove-gap! run (| intent {"milestone" plan "sources" sources}))
+              patch (verified-patch! run context name modules))))
   (when (in "GUIDELINES.md" docs)
-    (setv (get run :report "review") (critique run (get docs "GUIDELINES.md") plan patch)))
+    (setv (get run :report "review")
+          (critique run (get docs "GUIDELINES.md") (get run :report "milestone") patch)))
   patch)
 
 (defn digest [value] (.hexdigest (hashlib.sha256 (.encode value))))
 
-(defn publish-patch [root base branch patch message]
+(defn publish-patch [root base branch patch message [address "coder@progp.test"]]
   (when (!= branch (git root "check-ref-format" "--branch" branch))
     (raise (ValueError "Expected a literal local branch name.")))
   (with [folder (TemporaryDirectory)]
     (setv env (| (dict os.environ) {"GIT_INDEX_FILE" (str (/ (Path folder) "index"))}))
     (git root "read-tree" base :env env)
     (git root "apply" "--cached" "--whitespace=nowarn" "-" :data patch :env env)
-    (publish-branch root (+ "refs/heads/" branch) base (git root "write-tree" :env env) message)))
+    (publish-branch root (+ "refs/heads/" branch) base (git root "write-tree" :env env) message address)))
 
 (defn save-report [out report]
   ;; The run owns its output directory. Readers see the whole previous or next report.
@@ -292,15 +325,18 @@
   (.write-text pending (+ (json.dumps report :indent 2) "\n"))
   (.replace pending (/ out "report.json")))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768] [submission None] [actor None]]
   (.mkdir out :parents True :exist_ok False)
-  (setv report {"goal" goal "policy" policy
-                "requests" [] "attempts" [] "status" "running"})
+  (setv report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
-  (save-report out report)
   (try
-    (setv prior (if after (json.loads (.read-text after)) {}))
+    (setv prior (if after (json.loads (.read-text after)) {})
+          who (if (isinstance actor Principal) actor
+                  (principal (or actor (.get prior "identity")) (or backend "injected")))
+          (get report "identity") who.address)
+    (save-report out report)
     (when after
+      (when (not (.get (.get prior "milestone" {}) "next_goal")) (raise (ValueError "This run has no follow-up goal.")))
       (setv previous-patch (.decode (.read-bytes (/ after.parent "change.patch"))))
       (when (or (!= (.get prior "status") "passed") (in "error" prior)
                 (!= (digest previous-patch) (.get prior "patch_sha256")))
@@ -322,18 +358,19 @@
         (setv goal (get prior "milestone" "next_goal") (get report "goal") goal
               (get report "previous_patch") (get prior "patch_sha256")))
       (setv audited (Journal invoke (/ out "activity.sqlite3") (or backend "injected"))
-            patch (project-coder {:snapshot tree :checkout checkout :invoke audited :report report :confirm-tokens confirm-tokens :context-tokens context-tokens} goal))
+            patch (project-coder {:principal who :out (.resolve out) :submission (when submission (read-plan submission)) :snapshot tree :checkout checkout :invoke audited :report report :confirm-tokens confirm-tokens :context-tokens context-tokens} goal))
       (.write-bytes (/ out "change.patch") (.encode patch))
       (setv (get report "patch_sha256") (digest patch))
       (when branch
-        (setv (get report "commit") (publish-patch root base branch patch (get report "milestone" "claim"))
+        (setv (get report "commit") (publish-patch root base branch patch (get report "milestone" "claim") who.address)
               (get report "branch") branch))
       (setv (get report "status") "passed"))
     (except [error [OSError ValueError KeyError RuntimeError subprocess.SubprocessError]]
       (setv (get report "error") (str error)))
     (finally
       (when (= (get report "status") "running") (setv (get report "status") "failed"))
-      (setv estimates (lfor item (get report "requests") (get item "estimated_usd"))
+      (setv estimates (+ (lfor item (get report "requests") (get item "estimated_usd"))
+                         (lfor child (.get report "children" []) (.get child "estimated_usd")))
             (get report "estimated_usd") (when (and (!= backend "subscription") (not (in None estimates)))
                                           (sum estimates)))
       (save-report out report)))
@@ -344,9 +381,11 @@
         mode (backend-options cli :allow_subscription True)
         goals (.add-mutually-exclusive-group cli))
   (.add-argument cli "--root" :type Path :default project-root)
+  (.add-argument cli "--identity" :help "host-assigned agent email (defaults to a fresh identity or the follow-up's author)")
   (.add-argument cli "--ref" :help "target commit (defaults to the previous published commit or HEAD)")
   (.add-argument cli "--doc" :action "append")
   (.add-argument goals "--goal" :default default-goal)
+  (.add-argument goals "--plan" :help "execute a bare (run-plan ...) form on the pinned project")
   (.add-argument goals "--after" :type Path :help "previous report whose patch is already in --ref")
   (.add-argument goals "--review-run" :type Path :metavar "REPORT"
                  :help "run or resume a coder/reviewer exchange for an already verified project report")
@@ -367,7 +406,7 @@
     (.error cli "Expected 1 <= confirm-tokens <= context-tokens."))
   (when (and args.review-member (not (or args.review-run args.mail-review)))
     (.error cli "--review-member requires --mail-review or --review-run."))
-  (when (and args.review_run (or args.branch args.ref args.doc))
+  (when (and args.review_run (or args.branch args.ref args.doc args.identity))
     (.error cli "--review-run takes its revision and documents from the saved report."))
   (if args.fixture
       (do (import project_fixture [coder-fixture fixture])
@@ -376,7 +415,7 @@
            (except [error RuntimeError] (.error cli (str error)))))
   (print f"Project harness using {backend}" :flush True)
   (when (not args.review_run)
-    (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch backend args.keep-checkout args.confirm-tokens args.context-tokens))
+    (setv report (experiment args.root args.ref args.doc (if args.plan "Execute the submitted Articoder plan." args.goal) invoke args.out args.after args.branch backend args.keep-checkout args.confirm-tokens args.context-tokens args.plan args.identity))
     (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))
     (print (/ (.resolve args.out) "report.json"))
     (when (!= (get report "status") "passed") (raise (SystemExit 1))))

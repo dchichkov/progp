@@ -72,7 +72,7 @@
         (git root "update-index" "--force-remove" "--" path :env env)))
     (setv result (git root "write-tree" :env env))
     (if (= result (git root "rev-parse" (+ base "^{tree}"))) base
-        (publish-branch root ref base result "Snapshot chat working source"))))
+        (publish-branch root ref base result "Snapshot chat working source" "articoder@progp.test"))))
 
 (defn page-lines [lines start count]
   (when (not (and (isinstance start Integer) (isinstance count Integer) (>= start 1) (<= 1 count 40)))

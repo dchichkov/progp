@@ -1,4 +1,5 @@
 (require coder [defagent])
+(import identity [principal])
 (import coder [coder])
 (import agent_forms [grammar source-of commit-agent! load-agent])
 (import programs [repository clamp-goal evaluate RepairLimit])
@@ -37,11 +38,12 @@
                   "Try a cheap first attempt and richer evidence on a retry."])
 
 (defn propose-forks [agent bench]
+  (when (not (in :principal bench)) (setv (get bench :principal) (principal None (getattr (get bench :invoke) "backend" "local"))))
   (setv store (get bench :store) original (get (revision store agent) :source))
   (defn propose [direction]
     (setv prompt (.join "\n" ["Revise the coding agent itself. Return its complete modified definition."
                             grammar "Parent:" original direction])
-          call (model-call (get bench :invoke) variation-policy prompt "researcher" "revise-coder"))
+          call (model-call (get bench :invoke) variation-policy prompt (. (get bench :principal) address) "revise-coder"))
     (when (in "error" call) (raise (RuntimeError (get call "error"))))
     (setv usd (meter call variation-policy))
     (when (is usd None) (raise (RuntimeError "Missing inference price for a researcher call.")))
@@ -102,7 +104,7 @@
         challenger (best-agent (or (cut search 1 None) search))
         finalists (dict.fromkeys [agent challenger])
         confirmation (tournament finalists (get benchmark :fresh) benchmark))
-  {"incumbent" agent "forks" forks "search" search "challenger" challenger
+  {"identity" (. (get benchmark :principal) address) "incumbent" agent "forks" forks "search" search "challenger" challenger
    "confirmation" confirmation "winner" (best-agent confirmation)})
 
 (defn experiment [store invoke]

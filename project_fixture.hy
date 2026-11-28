@@ -87,7 +87,7 @@
       `(send! (topic "patches@progp.test" review)
               (quote (review-request ~(hy.read (get evidence "artifact")) "Which case proves the change?")))
     (= stage "reply")
-      `(send! "coder@progp.test" (quote (review "The frozen acceptance case exercises the change." 8))
+      `(send! ~(get inbox 0 3) (quote (review "The frozen acceptance case exercises the change." 8))
               :in-reply-to ~(get inbox 0 1))
     (= stage "acknowledge")
       `(acknowledge ~(get inbox 0 1) ~(get inbox 0 -1 2) "Keep the frozen acceptance case.")

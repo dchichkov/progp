@@ -1,4 +1,4 @@
-(import hy unittest)
+(import hy os unittest)
 (import contextlib [closing])
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory])
@@ -12,7 +12,9 @@
 (import programs [repository interpret satisfies?])
 (import project_fixture [replay])
 (import releases [open-store])
-(import repo_files [read-file])
+(import repo_files [read-file snapshot])
+(import project_agent [experiment :as project-run])
+(import plan_submission [interface plan-scope reserve])
 (import review_board [board])
 
 (defn example [db name]
@@ -62,6 +64,31 @@
         (delegate repo delegate "goal"))
       (.assertEqual self (len (get repo :history)) 1)))
 
+  (defn test-nested-plan-shares-its-call-budget [self]
+    (with [(plan-scope)]
+      (for [_ (range 31)] (reserve "calls"))
+      (with [(plan-scope)] (reserve "calls"))
+      (with [(.assertRaisesRegex self ValueError "calls limit")] (reserve "calls"))))
+
+  (defn test-unmet-plan-cannot-publish [self]
+    (with [tmp (TemporaryDirectory)]
+      (setv root (/ (Path tmp) "repo") out (/ (Path tmp) "report"))
+      (.mkdir root)
+      (git root "init" "-q")
+      (git root "config" "user.name" "Test")
+      (git root "config" "user.email" "test@progp.test")
+      (.write-text (/ root "README.md") "Plan fixture")
+      (.write-text (/ root "test_base.hy") "(import unittest)")
+      (git root "add" ".")
+      (git root "commit" "-qm" "Base")
+      (with [(patch "project_agent.check_project" :return_value {"passed" True "tests" 1})]
+        (setv report (project-run root "HEAD" None "Do the work" (fn [#* _] (.fail self "Unexpected model call")) out
+                      :branch "review" :submission "(run-plan (defagent skip [repo goal] repo) (goal \"Do the work\" \"test_missing\"))")))
+      (.assertEqual self (get report "status") "failed")
+      (.assertIn self "missing a declared acceptance module" (get report "error"))
+      (.assertEqual self (git root "branch" "--list" "review") "")
+      (.assertFalse self (.exists (/ out "change.patch")))))
+
   (defn test-standalone-fork [self]
     ;; Observe these two tiny acceptance cases directly when running inside project CI.
     ;; The same scenario can also run with the native project CI runner.
@@ -73,10 +100,12 @@
       {"passed" passed "failed" (not passed) "tests" (len modules) "log" "fixture CI"})
     (with [_ (patch "project_agent.check_project" :side_effect check) tmp (TemporaryDirectory)]
       (self.run-fork tmp))
+    (with [_ (patch "project_agent.check_project" :side_effect check) tmp (TemporaryDirectory)]
+      (self.run-fork tmp :emit True))
     None)
 
-  (defn run-fork [self tmp]
-    (with [db (closing (open-store ":memory:"))]
+  (defn run-fork [self tmp [emit False]]
+    (with [_ (patch.dict os.environ {"XDG_STATE_HOME" tmp}) db (closing (open-store ":memory:"))]
       (setv root (/ (Path tmp) "source") output (/ (Path tmp) "experiments"))
       (.mkdir root)
       (git root "init" "-b" "main")
@@ -91,20 +120,34 @@
             goal (project-goal "Try returning two." (fn [rev] (= (read-file rev "value.hy") "(setv value 2)")))
             conversion (replay '(milestone "Install a coder." ["value.hy"] "Run it.")
               '(acceptance "test_conversion.hy" "(import unittest) (import pathlib [Path]) (defclass C [unittest.TestCase] (defn test-worker [self] (.assertTrue self (.is-file (Path \"coder.arti\")))))")
-              `(edits (create "coder.arti" ~worker)) '(review "Installed." 8))
+              `(edits (create "coder.arti" ~(hy.read worker))) '(review "Installed." 8))
             trial (replay '(milestone "Try returning two." ["value.hy"] "Review it.")
               '(acceptance "test_trial.hy" "(import unittest value) (defclass C [unittest.TestCase] (defn test-value [self] (.assertEqual self value.value 2)))")
               '(edits (replace "value.hy" "value 1" "value 2")) '(review "Passed." 8))
+            form (if (isinstance emit hy.models.Expression) emit `(run-plan ~(. (example db "fork-experiment") agent-form) coder
+                    (goal "Install the standalone coder." "test_conversion") (goal "Try returning two." "test_trial")))
             stages [])
       (defn invoke [policy prompt]
         (when (.startswith (get (.splitlines prompt) 1) "Return (milestone") (.append stages prompt))
-        ((if (= (len stages) 1) conversion trial) policy prompt))
+        (when (and emit (= (len stages) 1))
+          (.assertIn self (source-of interface) (get (.splitlines prompt) 1))
+          (return {"source" (source-of form) "fixture" True}))
+        ((if (= (len stages) (if emit 2 1)) conversion trial) policy prompt))
       (setv source (project-repository root base output invoke "fixture")
             experiment (example db "fork-experiment"))
       (.write-text (/ root "value.hy") "uncommitted parent edit")
-      (setv result (experiment source coder setup goal) child (get result :snapshot :root))
-      (.assertEqual self (len stages) 2)
-      (.assertIn self "['Try returning two.']" (get stages 1))
+      (if emit
+        (do (setv report (project-run root base None "Set up a coder and try returning two" invoke output
+                                       :backend "fixture" :branch "review"))
+            (.assertEqual self (get report "status") "passed" (.get report "error"))
+            (.assertEqual self (get report "plan") (source-of form))
+            (setv tip (get report "returned_repository")
+                  result {:snapshot (snapshot (get tip "root") (get tip "commit"))})
+            (.assertEqual self (git root "rev-parse" "review^{tree}") (git (get tip "root") "rev-parse" "HEAD^{tree}")))
+        (setv result (experiment source coder setup goal)))
+      (setv child (get result :snapshot :root))
+      (.assertEqual self (len stages) (if emit 3 2))
+      (.assertIn self (+ "['" (if emit (str (get form -1 1)) "Try returning two.")) (get stages -1))
       (.assertEqual self (git child "rev-parse" "HEAD~2") base)
       (.assertEqual self (git child "rev-parse" "HEAD") (get result :snapshot :commit))
       (.assertEqual self (git child "branch" "--show-current") "experiment")

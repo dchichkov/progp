@@ -68,7 +68,8 @@ def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writa
                          for group in menu[1:-1] for item in group[1:]]
                 return form("harness", form("agent", turn.actor), form("backend", backend),
                             form("model", policy["model"]), menu, form("forms", forms),
-                            form("coding-actions", *(source_of(item) for item in menu[-1][1:])))
+                            form("coding-actions", *(source_of(item[1][1] if item[0] == Symbol("project-plans") else item)
+                                                     for item in menu[-1][1:])))
             if target == "board":
                 return board_page(project_root, backend, turn.actor, board)
             if target == "thread":

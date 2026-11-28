@@ -1,0 +1,87 @@
+# Develop a project milestone
+
+Run the project coder from the repository root. It works on a pinned Git revision and can publish the tested change for review.
+
+## Develop a milestone from the project documents
+
+`(read-file repo "README.md")` reads the text of a tracked file at the Git commit captured when the repository value was created. Forks inherit that commit. A coder can use this expression wherever its harness accepts evidence, including `(context (read-file repo "GUIDELINES.md") (diagnose repo))`. The working directory can have later edits. Reads still resolve to the original blob. The reader accepts regular UTF-8 files up to 128 KiB.
+
+The Hy agent `project-coder` takes a goal and the committed project documents. By default it reads `README.md` and `GUIDELINES.md` when present. Repeat `--doc PATH` to select a different set. Its model interface uses bare Lisp expressions. For example, a planner can inspect source before choosing a milestone.
+
+```clojure
+(inspect ["releases.hy" "test_releases.hy"])
+(milestone "Find the nearest shared revision, including the case of unrelated roots."
+           ["releases.hy" "test_releases.hy"]
+           "Use the shared revision as the base of a diff.")
+```
+
+Each expression is a separate reply. The agent asks for an `(acceptance "test_name.hy" "…")` and runs it on the base commit. A failing assertion establishes the missing behavior. An import error or an unexpected exception sends the test back for correction. The agent then freezes the test. An `(edits (replace "path.hy" "unique old text" "new text") (create "other.hy" "source"))` reply can change several files together. A fresh Hy interpreter runs the acceptance test, followed by the base revision’s top-level `test_*.hy` and `test_*.py` modules. When the selected documents include `GUIDELINES.md`, the final `(review "specific observation" 8)` records a qualitative judgment alongside the test results.
+
+To rehearse a bootstrap offline, start from the standard `coder.arti`. The fixture proposes a one-counterexample first attempt and preserves the full diagnosis on retry. Its acceptance test runs the real coder, records both repair prompts and checks the result. Project-level CI uses the active Hy installation and currently requires `sandbox-exec`.
+
+```sh
+hy project_agent.hy --fixture --out .articoder-runs/rehearsal --branch articoder/rehearsal
+git diff HEAD...articoder/rehearsal -- coder.arti test_coder_retry.hy
+```
+
+For a live milestone, sign in once with `codex login`, then give Sol a goal from the project directory. The default uses the ChatGPT plan even when `OPENAI_API_KEY` is set. Use `--api-key` or `--key-file PATH` to select API billing explicitly.
+
+```sh
+hy project_agent.hy \
+  --goal "Take one testable step toward the revision operations in the language design" \
+  --doc doc/language-design.md --doc GUIDELINES.md \
+  --out .articoder-runs/first --branch articoder/first
+```
+
+Desktop, including reopened chats and `(code-status)`, reads run status from `report.json`. The worker publishes a running report and replaces it atomically when it finishes. The run directory records the base commit, backend, test evidence and any proposed follow-up in `report.json`. Subscription receipts include the token counts reported by Codex. Their `estimated_usd` is `null` because the plan supplies no per-call dollar price. The agent checks that the frozen acceptance suite runs the same number of cases before and after the edit and that all base regressions still pass. It writes the verified `change.patch` and, when requested, publishes it to a local review branch. Each invocation needs a fresh output directory. The historical fixture can be replayed with `hy project_agent.hy --fixture ancestor --ref 18307df --out .articoder-runs/ancestor`.
+
+A second run can take its goal and exact starting commit from the previous report. Even if the review branch moves, `--after` uses the recorded commit. For a patch-only report, apply and commit the patch first. The default target in that case is `HEAD`. An explicit `--ref` selects another target. The harness checks ancestry and patch presence before calling the model.
+
+```sh
+hy project_agent.hy \
+  --after .articoder-runs/first/report.json \
+  --out .articoder-runs/second --branch articoder/second
+```
+
+The target commit supplies the code being developed and tested. To run a reviewed change to the project driver itself, launch `project_agent.hy` from a checkout containing that change.
+
+In the first two live milestones, Sol wrote `(common-ancestor store left right)`, then used it to implement `(revision-diff store left right)`. Both functions are available from `releases.hy`. The latter returns the common base ID and two ordered lists of unified-diff lines, one for each tip. Its acceptance test opens SQLite in query-only mode to check the read-only contract. The next goal Sol recorded was a three-way merge preview that reports conflicts.
+
+A single milestone uses up to seven planning, test, edit and review calls, plus one shared context read, an independent read for each edit attempt when needed, one correction for an invalid read, and any model-facing cost checks. Each project prompt can include up to 96 KiB. The reader accepts one Lisp reply of up to 65,536 characters. API requests also set a 4,096-token output limit. Candidate tests run in a temporary checkout, read-only to the child interpreter, with private scratch space and network access disabled. The implementation currently targets projects with this repository’s top-level unittest layout. Passing establishes the behavior exercised by those tests. Choosing which review branch to integrate remains a project decision.
+
+## Project coder context
+
+The project coder builds an immutable context for each call. Its ordered prefix contains the protocol and stage contract. Planning sees an index and excerpt of long documents. Test generation sees signatures for large source files where available. A test repair gets the previous test, milestone and extracted diagnostic, with references to the original evidence. Editing keeps the selected source and frozen acceptance test. Review gets the patch, milestone and guidelines. A model can request an original excerpt with `(context-read "sources" "chat_agent.hy" 1 30)` or `(context-read "test_error" "" 20 10)`. Reads start at line 1 or later and return up to 80 lines. An invalid request gets one correction per run in the same stage. Only a successful excerpt uses the read allowance. Each edit proposal can request one excerpt even if planning already read a file. Compact edit sources include numbered definition lines. After an exact replacement fails, the next attempt gets the match count or rejection reason and up to 12 KiB from the affected pinned file. The excerpt extends the view already selected for the call, including any compacted fields.
+
+The default cost check starts at **16,000 estimated input plus reserved output tokens**. Articoder sends the model a small field profile. The model must return `(confirm "exact-view-hash")`, `(compact ["sources"])` or `(cancel)`. Only a matching confirmation or a sufficiently smaller view can proceed. The operator can set `--confirm-tokens` and `--context-tokens` on the project runner. The default hard limits are 32,768 projected tokens and 96 KiB of rendered input. Normal calls reserve 4,096 output tokens and the cost check reserves 256. The API adapter enforces output limits. Subscription reservations are planning estimates.
+
+Use the same operations from Hy. The following example runs inside a coder with a journaled `run` and an open mail database. The caller commits the addressed delivery with the enclosing mail transaction.
+
+```clojure
+(import coder_context :as ctx)
+(import project_agent [summarize-context])
+
+(setv evidence (ctx.context "Articoder" "Repair the test"
+                 {"milestone" claim "test_error" traceback "previous_test" test-source}))
+(setv brief (ctx.compact evidence :test_error "diagnostic"))
+(ctx.inspect brief :test_error)
+(ctx.profile brief)
+(ctx.expand brief :test_error)
+(ctx.prefix-diff (ctx.profile evidence) (ctx.profile brief))
+
+(setv selection (ctx.select brief [:milestone :test_error])
+      handoff (summarize-context run selection "Explain the failed test" 400))
+(with [mail]
+  (setv message (ctx.deliver mail event-id coder reviewer handoff)))
+(setv received (ctx.receive mail reviewer message))
+(ctx.expand received :test_error)
+```
+
+`ctx.put` derives a context with a replacement field. `ctx.ref` names the exact view. Journaled model calls save the fields, renderings and profile before transport. Trusted harness code can reopen one with `(ctx.load db ref)`. Addressed agents use `ctx.receive`, which checks the inbox and handoff receipt. Pass `:summary-only True` to `ctx.deliver` to share just the summary. Model summaries have their own profiled call and are reused for the same selection, purpose and budget within a run. Extracting an error, reading a saved field or expanding a view requires no inference.
+
+```sh
+python activity.py RUN/activity.sqlite3 --context
+python activity.py RUN/activity.sqlite3 --context --id CALL_ID
+```
+
+The call profile includes the known transport instructions, prefix text and hashes, the first changed prefix component since the preceding coder call, and byte counts per field. Source and document entries also show member sizes. Token estimates use one token per three UTF-8 bytes, rounded up. The run profile groups estimates and reported usage by stage, including cost checks and summaries. Provider input, output and cached input are aggregate observations. Unknown usage is left empty. The provider can add its own context and does not identify cached fields.

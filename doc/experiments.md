@@ -1,0 +1,87 @@
+# Compare program and coder revisions
+
+Run these experiments from the repository root. The measurements below come from recorded runs. Use the fixtures to exercise selection offline.
+
+## Fork, evaluate and select
+
+**A massively parallel coding harness** runs that same coder on independent forks and selects the result that best meets the goal.
+
+```lisp
+(defagent parallel-coder [repo goal n]
+  (best
+    (parallel-map
+      (fn [branch] (coder branch goal))
+      (fork repo n))
+    (evaluator goal)))
+```
+
+Run `hy parallel.hy --fixture` for an offline check or `hy parallel.hy --key-file /path/to/key` for three live Sol workers. Each in-memory fork starts from the same revision of a median-of-three function. Five visible cases guide repair. The evaluator then checks all 125 triples of integers from −2 to 2, including every permutation and tie pattern. A fork must pass every case to qualify. Fewer `min`/`max` operations win, then lower estimated development cost, then fork order. The winner carries its parsed form, parent source, rank, inference policy and call records. The parent repository keeps its starting revision.
+
+To give serial and parallel coders equal provider-call limits, import `CallBudget` from `inference` and attach a fresh budget to each starting repository with `(setv (get repo :budget) (CallBudget 3))`. All forks of that repository share the three calls. Each attempted provider invocation spends one slot, including attempts that raise an error. Token usage and cost are reported separately.
+
+**The model emits Articoder directly.** The Responses request disables tools and asks for one bare Lisp form. The connection reads a single assistant text reply and passes its source to the Hy reader. Before admitting a form, the reader checks the goal's parameter names, the allowed operators and their arities. A malformed text proposal supplies a diagnostic for the next repair attempt. A tool-call response fails the fork. The grammar check takes place locally after generation. [Responses API text formats](https://developers.openai.com/api/reference/resources/responses/methods/create)
+
+For example, all three live workers independently returned this exact expression on their first proposal:
+
+```lisp
+(max (min left middle) (min (max left middle) right))
+```
+
+| Sol model | Effort | Served tier | Input / output tokens | Request latency | Estimated USD |
+| --- | --- | --- | ---: | ---: | ---: |
+| GPT-6.2 Sol | Low | Standard | 146 / 19 | 1.66 s | $0.000482 |
+| GPT-6.2 Sol | Medium | Standard | 144 / 19 | 1.19 s | $0.000478 |
+| GPT-6 Sol | Low | Flex | 145 / 65 | 4.31 s | $0.000470 |
+
+In this run, all passed 125/125 held-out cases with four comparisons. Flex supplied the least expensive copy of revision `7f69788ae2fe`. The Medium Standard worker returned it first. The three requests together took 4.32 seconds wall time and cost an estimated $0.001430.
+
+Workers take a Hy policy value such as `{"model" "gpt-6-sol" "effort" "low" "tier" "flex" "cache_key" "articoder-median-v1"}`. The request puts shared instructions and grammar first and branch-specific advice last. The rate card in `inference.hy` prices ordinary input, cached reads, 30-minute cache writes and output separately using the served tier when reported. These short prompts produced zero cache reads and writes. The documented minimum cacheable prefix is 1,024 tokens. [Pricing](https://developers.openai.com/api/docs/pricing) · [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+
+Flex uses GPT-6 Sol because GPT-6.2 Sol offers other service tiers. Realtime would require a separate session transport and a compatible model. The prototype measures end-to-end request latency on the Responses API. With three forks and three proposals per fork, a live parallel run issues at most nine requests. [Flex availability](https://developers.openai.com/api/docs/guides/flex-processing) · [Realtime sessions](https://developers.openai.com/api/docs/guides/realtime)
+
+## A coder edits its own definition
+
+`evolve-coder!` is a Hy macro available in Articoder plans. Each round looks up the coder at the current revision and gives it the first failing benchmark goal. That coder edits the repository containing its own definition. The next round loads the child revision.
+
+```lisp
+(defmacro evolve-coder! [repo suite]
+  `(until (satisfies? ~repo ~suite)
+     ((agent-at ~repo 'coder) ~repo (first-failing-goal ~repo ~suite))))
+
+(defagent evolve [repo suite]
+  (evolve-coder! repo suite)
+  repo)
+```
+
+Run `hy evolve_coder.hy --fixture` to watch two generations. The benchmark asks the coder to repair clamp and median in one model call each, then checks the resulting programs on held-out inputs. The fixture starts with an editor that sends examples. Its first child sends one counterexample and passes clamp. That child edits itself to send the full diagnosis and passes both tasks. Each definition is stored in SQLite with its parent. The run allows three edits to the coder and shares a 32-call budget across editing and benchmarking. The fixture supplies deterministic Lisp replies. Omit `--fixture` to try the same experiment on the subscription backend.
+
+## A researcher revises the coder
+
+The researcher gives Sol the original coder as Lisp data. Two independent forks propose complete replacements for that definition. In the first live experiment, one fork changed a single expression in the repair loop:
+
+```lisp
+(defagent coder [repo goal]
+  (until (satisfies? repo goal)
+    (revise! repo goal (first-failure repo))
+    (test! repo))
+  repo)
+```
+
+The original in that experiment sent `(diagnose repo)`, which includes every failure. This fork sends the first failure. The other fork proposed two stages: try one repair with a single failure, then retry with all failures and visible examples. The harness grammar supports `unless`, `until`, testing, repair and composition of evidence. A returned definition is checked against that grammar, stored with its parent revision and executed on a fresh repository for each trial.
+
+The researcher benchmarks the incumbent and each distinct variant on clamp and median, then runs the strongest challenger and incumbent on two fresh tasks. Both finalists get the same Sol model, reasoning setting, prompt and output limits, and three repair calls per task. Each sees its own failure evidence. Private test cases stay in the evaluator. Ranking uses tasks solved, then fewer requests, then lower estimated cost. An exact final tie keeps the incumbent.
+
+| Confirmation on second-smallest-of-four and guaranteed payoff | Solved | Repair calls | Input / output tokens | Estimated cost |
+| --- | ---: | ---: | ---: | ---: |
+| Original coder | 2/2 | 2 | 284 / 44 | $0.001008 |
+| First-failure coder | 2/2 | 2 | 238 / 44 | $0.000916 |
+
+Both passed 625 private cases per task. The measured gain was 46 input tokens across those two repairs. The whole experiment, including the two harness proposals and the search trials, cost an estimated $0.006342. More tasks and repeated runs would be needed to tell how often the smaller diagnosis helps.
+
+```sh
+hy researcher.hy --fixture
+hy researcher.hy --key-file /path/to/key
+hy test_researcher.hy -v
+```
+
+The fixture exercises the loop offline and produces a tie. The live command issues at most 32 small requests. Each completed experiment saves the candidate revisions and a report in `articoder.sqlite3`, including per-task results, inference usage and the winner's full ID. To use the selected coder in Hy, import `load-agent` from `agent_forms` and call `((load-agent store winner-id) repo goal)`. Selection leaves the choice of deployment to the caller.

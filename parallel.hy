@@ -7,6 +7,7 @@
 (import copy [deepcopy])
 (import itertools [product])
 (import time)
+(import identity [fresh-address resident])
 
 (setv median-goal
   {:name "median" :contract "Return the middle of three integers in any order, including ties."
@@ -26,6 +27,7 @@
   (for [[index [policy strategy]] (enumerate (cut pool 0 n) 1)]
     (setv history (deepcopy (get repo :history))
           branch (dict repo)
+          (get branch :principal) (._replace (resident repo) :address (fresh-address))
           (get branch :history) history
           (get branch :base-index) (- (len history) 1)
           (get branch :label) f"fork-{index} "

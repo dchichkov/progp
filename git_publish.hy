@@ -4,6 +4,7 @@
 (import tempfile [TemporaryDirectory])
 (import agent_forms [compile-agent read-agent source-of])
 (import releases [revision])
+(import signing [signer])
 
 (setv project (. (.resolve (Path __file__)) parent))
 
@@ -28,17 +29,33 @@
     (git root "update-index" "--cacheinfo" f"100644,{blob},coder.arti" :env env)
     (git root "write-tree" :env env)))
 
-(defn publish-branch [root ref base tree message]
+(defn verify-author [root commit address]
+  (when (!= (git root "show" "-s" "--format=%ae%n%ce" commit) (+ address "\n" address))
+    (raise (ValueError "Commit identity differs from the expected signer.")))
+  (setv header (get (.split (git root "cat-file" "commit" commit) "\n\n" 1) 0))
+  (when (not (in "gpgsig -----BEGIN SSH SIGNATURE-----" (.splitlines header)))
+    (raise (ValueError "Expected an SSH-signed Articoder commit.")))
+  (git root #* (signer address) "verify-commit" commit))
+
+(defn publish-branch [root ref base tree message [address "coder@progp.test"] * [legacy False]]
   (defn existing []
     (setv refs (.splitlines (git root "for-each-ref" "--format=%(refname)" ref)))
     (when (in ref refs)
-      (when (not (and (= tree (git root "show" "-s" "--format=%T" ref))
-                      (= base (git root "show" "-s" "--format=%P" ref))
-                      (= message (git root "show" "-s" "--format=%B" ref))))
+      (setv tip (git root "rev-parse" ref))
+      (when (not (and (= tree (git root "show" "-s" "--format=%T" tip))
+                      (= base (git root "show" "-s" "--format=%P" tip))
+                      (= message (git root "show" "-s" "--format=%B" tip))))
         (raise (ValueError f"Branch already exists with different history: {ref}")))
-      (git root "rev-parse" ref)))
+      (when (not (and legacy (not (in "\ngpgsig " (git root "cat-file" "-p" tip)))))
+        (verify-author root tip address))
+      tip))
   (or (existing)
-      (do (setv commit (git root "commit-tree" tree "-p" base :data (+ message "\n")))
+      (do (setv name (get (.split address "@") 0)
+                env (| (dict os.environ) {"GIT_AUTHOR_NAME" name "GIT_AUTHOR_EMAIL" address
+                                          "GIT_COMMITTER_NAME" name "GIT_COMMITTER_EMAIL" address})
+                commit (git root #* (signer address True) "commit-tree" "-S" tree "-p" base
+                            :env env :data (+ message "\n")))
+          (verify-author root commit address)
           (try (git root "update-ref" ref commit (* "0" (len commit)))
                (except [error ValueError] (return (or (existing) (raise error)))))
           commit)))
@@ -74,7 +91,8 @@
                              f"Articoder-Revision: {winner}" f"Articoder-Parent: {incumbent}"
                              f"Git-Base: {base}" f"Base-Origin: {(if legacy "reconstructed" "recorded")}"])
         tree (candidate-tree root base (+ source "\n"))
-        commit (publish-branch root (+ "refs/heads/" branch) base tree message))
+        commit (publish-branch root (+ "refs/heads/" branch) base tree message
+                               (.get report "identity" "researcher@progp.test") :legacy (not (in "identity" report))))
   [branch commit])
 
 (defn main []

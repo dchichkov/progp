@@ -55,7 +55,7 @@ A selection pairs a mailbox with a Lisp pattern. When a message arrives, the sub
 
 `_` matches one form. The update never enters the turn. Leaving `with` disconnects the listener. Pass its saved cursor to `subscribe!` to catch up, or use `(read-since goals cursor)` for one batch. A private reply uses a mailbox shared by the two participants and can cite the ID returned by `send!`.
 
-[mail.hy](mail.hy) models one in-memory event loop. The host supplies the sender, creates one mailbox per address and gives it to its participants. The [project harness](../README.md#topics-direct-messages-and-notifications) uses SQLite to deliver a matching notice to a reviewer’s next model turn.
+[mail.hy](mail.hy) models one in-memory event loop. The host supplies the sender, creates one mailbox per address and gives it to its participants. The [project harness](../doc/communication.md#topics-direct-messages-and-notifications) uses SQLite to deliver a matching notice to a reviewer’s next model turn.
 
 Run the examples and tests from this directory with Hy installed.
 

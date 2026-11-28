@@ -99,12 +99,26 @@ def reference(value):
     return {"sha256": digest(text), "bytes": len(text.encode())}
 
 
+def edit_source_index(text):
+    lines = text.splitlines()
+    definitions = []
+    for n, line in enumerate(lines, 1):
+        if re.match(r"^(?:\(def(?:n|class|agent|turn|macro) |(?:async )?def |class )", line):
+            if len(line) <= 240:
+                definitions.append([n, line])
+            if len(definitions) == 24:
+                break
+    return dict(reference(text), total_lines=len(lines), definitions=definitions)
+
+
 def compact(ctx, name, method="reference"):
     field = ctx.field(name)
     value = json.loads(field.original)
     method = key(method)
     if method == "diagnostic" and isinstance(value, str):
         view = diagnostic(value)
+    elif method == "edit-index" and field.name == "sources":
+        view = {k: edit_source_index(v) for k, v in value.items()}
     elif method == "reference":
         view = {k: reference(v) for k, v in value.items()} if isinstance(value, dict) else reference(value)
     else:
@@ -244,8 +258,11 @@ def for_stage(protocol, contract, stage, body, base=None):
             ctx = project(ctx, "documents", shown, "extract")
     if sources:
         shown = dict(sources)
+        retry = body.get("retry_source", {})
         for path, text in sources.items():
-            if body.get("previous_test"):
+            if stage == "edit" and retry.get("path") == path:
+                shown[path] = edit_source_index(text) if retry["clipped"] else {"same_as_retry_source": path}
+            elif body.get("previous_test"):
                 shown[path] = reference(text)
             elif path in documents and text == documents[path]:
                 shown[path] = {"same_as_document": path}

@@ -1,14 +1,15 @@
 (import hy re)
 (import hy.models [Expression List String])
 (import pathlib [Path])
+(import agent_forms [checked-source])
 
-(defn read-response [text [mail False]]
+(defn read-response [text [mail False] [agents False]]
   ;; Mail additionally admits quoted bodies, send! and :in-reply-to.
   (setv skeleton (re.sub #[["(?:[^"\\]|\\.)*"]] "@" text))
-  (when (or (> (len text) 65536) (> (+ (.count skeleton "(") (.count skeleton "[")) 32)
+  (when (or (> (len text) 65536) (> (+ (.count skeleton "(") (.count skeleton "[")) (if agents 96 32))
             (re.search r"[\w-]@" skeleton)
             (and mail (re.search r"'(?!\()" skeleton))
-            (not (re.fullmatch (if mail r"[a-z0-9@()\[\]\s!:'-]+" r"[a-z0-9@()\[\]\s-]+") skeleton)))
+            (not (re.fullmatch (if mail r"[a-z0-9@()\[\]\s!:'-]+" (if agents r"[a-z0-9@()\[\]\s!?'-]+" r"[a-z0-9@()\[\]\s-]+")) skeleton)))
     (raise (ValueError "Expected a bare project form with quoted text arguments.")))
   (try (setv forms (list (hy.read-many text)))
        (except [error hy.errors.HySyntaxError] (raise (ValueError (str error)))))
@@ -44,6 +45,8 @@
     (raise (ValueError "Choose a fresh top-level test_*.hy module.")))
   [name source])
 
+(defclass EditMatchError [ValueError])
+
 (defn edits [form root selected test-name]
   (when (not (and (isinstance form Expression) (<= 2 (len form) 13) (= (get form 0) 'edits)))
     (raise (ValueError "Expected (edits change ...) with one to twelve changes.")))
@@ -54,6 +57,8 @@
     (setv create? (= (get change 0) 'create)
           [filename #* args] (parts change (get change 0) (if create? 2 3))
           name (literal filename) path (/ root name))
+    (when (and (= path.suffix ".arti") (isinstance (get args -1) Expression))
+      (setv args [#* (cut args 0 -1) (String (checked-source (get args -1)))]))
     (when (not (all (gfor arg args (and (isinstance arg String) (not (in "\x00" arg))))))
       (raise (ValueError "File edits require literal text.")))
     (setv args (list (map str args)))
@@ -67,7 +72,12 @@
       (do (when (not (in name selected)) (raise (ValueError f"Select {name} before replacing text.")))
           (setv source (if (in name pending) (get pending name) (.decode (.read-bytes path)))
                 [old new] args)
-          (when (or (= old new) (!= (.count source old) 1))
-            (raise (ValueError f"Expected one unique, changed match in {name}.")))
+          (setv matches (.count source old))
+          (when (or (not old) (= old new) (!= matches 1))
+            (setv reason (cond (not old) "empty anchor" (= old new) "unchanged replacement"
+                               True f"{matches} exact matches")
+                  error (EditMatchError f"Rejected replacement in {name}: {reason} for {(repr (cut old 0 100))}.")
+                  error.path name)
+            (raise error))
           (setv (get pending name) (.replace source old new 1)))))
   pending)

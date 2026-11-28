@@ -1,6 +1,7 @@
 (import hashlib hy re)
 (import hy.models [Symbol Expression List])
 (import subprocess)
+(import identity [principal])
 (import repo_files [snapshot project-root])
 
 (setv clamp-goal
@@ -23,9 +24,10 @@
     (except [error [ValueError hy.errors.HySyntaxError]]
       {:source source :error (str error)})))
 
-(defn repository [propose goal [root project-root]]
+(defn repository [propose goal [root project-root] * [actor None]]
   (setv form (get goal :initial))
-  {:snapshot (try (snapshot root) (except [[FileNotFoundError subprocess.CalledProcessError]] None))
+  {:principal (or actor (principal))
+   :snapshot (try (snapshot root) (except [[FileNotFoundError subprocess.CalledProcessError]] None))
    :propose propose :history [{:form form :source (.removeprefix (hy.repr form) "'")}]
    :goal goal :failures None :base-index 0 :label "" :strategy ""})
 
@@ -96,6 +98,7 @@
     (except [error ValueError] [(str error)])))
 
 (defn failures-for [repo goal]
+  (when (in :step repo) ((get repo :step)))
   (cond
     (isinstance goal list) (lfor part goal failure (failures-for repo part) failure)
     (in :judge repo) ((get repo :judge) (get repo :history -1) goal)

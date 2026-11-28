@@ -84,6 +84,37 @@ class ChatTurnTest(unittest.TestCase):
                 self.assertEqual(respond(None, Path(tmp), "own-thread", "two", "(code-status)", []), "passed")
                 status.assert_called_once_with("own-thread")
 
+    def test_model_can_submit_the_advertised_plan_and_replay_its_receipt(self):
+        from plan_submission import example, interface
+        plan = source_of(example)
+        def invoke(policy, prompt):
+            self.assertIn(source_of(interface), prompt)
+            return {"source": plan}
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.start_coding", return_value="queued") as start:
+            args = Path(tmp), "plans", "one", "Delegate a repair to a fork", []
+            self.assertEqual(respond(invoke, *args), "queued")
+            self.assertEqual(respond(None, *args), "queued")
+            start.assert_called_once_with("plans", "1", "Execute the submitted Articoder plan.",
+                                          "subscription", event="one", plan=plan)
+            def denied(policy, prompt):
+                self.assertNotIn("(project-plans ", prompt)
+                return {"source": plan}
+            with self.assertRaisesRegex(ValueError, "read-only"):
+                respond(denied, Path(tmp), "reader", "one", "Delegate a change", [], writable=False)
+            self.assertEqual(start.call_count, 1)
+
+    def test_bad_plan_never_launches_a_job(self):
+        from plan_submission import example
+        plan = source_of(example)
+        invalid = [plan + " " + plan, plan.replace("(fork repo)", "(import os)"),
+                   plan.replace(" coder (goal", " (eval repo) (goal"),
+                   plan.replace("test_feature", "../test_feature"), plan.replace(" coder (goal", " (goal")]
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.start_coding") as start:
+            for n, source in enumerate(invalid):
+                with self.subTest(source=source), self.assertRaises(ValueError):
+                    respond(None, Path(tmp), "plans", str(n), source, [])
+            start.assert_not_called()
+
     def test_coding_action_requires_one_literal_goal(self):
         with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.start_coding") as start:
             for index, expr in enumerate(['(code (files))', '(code "")', '(code "change") (code-status)']):

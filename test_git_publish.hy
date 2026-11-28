@@ -1,4 +1,5 @@
-(import json unittest)
+(import json os unittest)
+(import unittest.mock [patch])
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory])
 (import agent_forms [commit-agent!])
@@ -10,8 +11,12 @@
 
 (defclass Publication [unittest.TestCase]
   (defn setUp [self]
-    (setv folder (TemporaryDirectory) self.root (Path folder.name))
+    (setv folder (TemporaryDirectory) state (TemporaryDirectory) self.root (Path folder.name))
+    (.addCleanup self state.cleanup)
     (.addCleanup self folder.cleanup)
+    (setv env (patch.dict os.environ {"XDG_STATE_HOME" state.name}))
+    (.start env)
+    (.addCleanup self env.stop)
     (git self.root "init" "-b" "main")
     (git self.root "config" "user.name" "Test")
     (git self.root "config" "user.email" "test@example.invalid")

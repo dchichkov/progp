@@ -1,6 +1,7 @@
 "Executable examples shared by the Desktop turn and (inspect harness)."
 (import hy sys)
 (import review_board [board])
+(import plan_submission [interface])
 
 (defn capabilities [writable]
   (hy.as-model
@@ -13,4 +14,4 @@
        (evaluation (eval (run-clamp (min upper (max lower value)) 9 0 5))
                    (eval (+ 1 (* 2 3))) (eval (- 8 3)) (eval (min 1 2)) (eval (max 1 2)) (eval (list 1 2)))
        (coding (code-status) ~@(if (and writable (= sys.platform "darwin"))
-                                 '((code "goal") (code "goal" "git-branch-or-commit")) [])))))
+                                 `((code "goal") (code "goal" "git-branch-or-commit") ~interface) [])))))

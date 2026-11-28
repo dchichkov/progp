@@ -88,7 +88,8 @@ class ChatInspectionTest(unittest.TestCase):
             self.assertIn("draft.arti", changes)
             self.assertNotIn("private.py", changes)
             self.assertNotIn("link.hy", changes)
-            tip = pin_work(project, "articoder/test")
+            with patch.dict("os.environ", XDG_STATE_HOME=str(self.directory / "state")):
+                tip = pin_work(project, "articoder/test")
             self.assertEqual(git("show", tip + ":source.hy"), "working")
             self.assertEqual(git("show", ":source.hy"), "staged")
             self.assertEqual(git("rev-parse", "HEAD"), base)

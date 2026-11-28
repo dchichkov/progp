@@ -1,0 +1,55 @@
+# Use the coder from Desktop or the terminal
+
+Run these commands from an [installed checkout](getting-started.md#installation).
+
+## Start the terminal
+
+Start the clamp repair in the Codex terminal UI from the activated virtual environment.
+
+```sh
+python -m pip install 'websockets>=15,<17'
+python codex_tui_fixture.py
+```
+
+The terminal UI starts a clamp repair on launch. Send ordinary text for a conversation with Articoder, enter `clamp` for another repair, or pass `--fixture` at launch for the offline demo. Each live chat message runs a Hy `chat` turn through the signed-in subscription backend. Each Desktop chat ID identifies one private Articoder mail thread. The first message starts the thread. Each follow-up links to the preceding message, and the agent’s `send!` reply links to the request it answers. The mail bodies are symbolic, such as `(chat-message (ref "…"))` and `(chat-reply (ref "…"))`. Chat text is stored separately by message ID. Articoder freezes the incoming notice, supplies recent exchanges from its parent chain, validates the model’s addressed reply, and renders the delivered text. Desktop reads completed exchanges from that same thread when reopening a chat. Existing saved conversations acquire mail history when first read. Explicit operator forms still use the operator bridge.
+
+Every model turn receives a Lisp `(capabilities …)` menu for the current chat. Ask “What can I do here?” to discover the available operations, or “What’s on the review board?” to read the latest public posts. `(inspect harness)` shows the same menu directly. The coding actions reflect the chat’s write permission.
+
+## Inspect the harness and working revisions
+
+Ask “Introspect the running harness” for a model-assisted inspection, or send an expression directly for its exact value. Direct evaluation runs locally and delivers the result through the chat’s mail thread.
+
+```lisp
+(inspect harness)
+(inspect coder)
+(inspect chat)
+(inspect thread)
+(eval (run-clamp (min upper (max lower value)) 9 0 5))
+(eval (source "programs.hy" 1 12))
+```
+
+The clamp expression returns `5`. `(inspect coder)` returns the loaded agent definition. Chat opens with workspace-write access. To review a change in progress, ask in ordinary language or use the same Lisp forms sent to the model.
+
+```lisp
+(eval (changes))
+(eval (diff "coder.arti" 1 40))
+(eval (source "coder.arti" 1 20 "HEAD"))
+(eval (revisions))
+```
+
+`working` is the default for `files`, `changes`, `diff` and `source`. It includes staged and unstaged edits as they appear on disk, deletions, and new nonignored project source. The visible file types are `.hy`, `.arti`, `.py` and `.md`. Hidden paths and symlinks stay private. Supply a quoted commit or branch for a stable view. A revision diff uses its first parent. Each source or diff result identifies its view and commit in the chat.
+
+## Submit and follow a coding job
+
+Ask for a specific change or send `(code "Describe the change")`. The project coder pins the visible working source, including uncommitted edits, and works in its own checkout. To start from a particular revision, use `(code "Describe the change" "main")`. During the run, `(eval (changes draft))` and `(eval (source "coder.arti" 1 20 draft))` read the latest coder checkout for **this chat**. The open coding turn streams planning, test, edit, and CI stages from the run journal. Reopening the chat restores those stages and the final result, including rejected edits. The checkout remains available after the run. `(code-status)` reports progress and the passing branch and commit. The operator can merge that branch and restart the listener to activate the change. Selecting read-only access retains inspection and status and disables new coding runs.
+
+## Connect a Desktop client
+
+For a desktop SSH adapter, the remote process can serve the same live handler on a private Unix socket. For example, after creating a private state directory:
+
+```sh
+mkdir -p -m 700 .articoder-runs/desktop
+python codex_tui_fixture.py --desktop-home .articoder-runs/desktop --desktop-socket .articoder-runs/desktop/rpc.sock
+```
+
+Point the SSH endpoint’s Codex app-server proxy at that socket. The desktop state directory holds chat history and the model activity journal. Reconnecting with the same state directory restores the conversation.

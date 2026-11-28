@@ -10,16 +10,24 @@ import subprocess
 import sys
 
 import hy
+from agent_forms import source_of
+from plan_submission import plan_action, read_plan
 from project_forms import literal, parts, read_response
 from repo_files import project_root
 from repo_views import pin_work, revision_id
 
 ROOT = Path(project_root)
 DRIVER = ROOT / "project_agent.hy"
-ACTION = re.compile(r"^\s*\(\s*(?:code|code-status)(?=[\s)])")
+ACTION = re.compile(r"^\s*\(\s*(?:code|code-status|run-plan)(?=[\s)])")
 
 
 def coding_action(source, thread_id, parent, backend, writable=True, event=None):
+    if plan_action.match(source):
+        if not writable:
+            raise ValueError("This chat has explicit read-only access.")
+        plan = source_of(read_plan(source))
+        return start_coding(thread_id, str(parent), "Execute the submitted Articoder plan.",
+                            backend, event=event, plan=plan)
     form = read_response(source)
     if form == hy.read("(code-status)"):
         return coding_status(thread_id)
@@ -133,6 +141,8 @@ def progress(job, report):
     request = json.loads((job / "request.json").read_text())
     report_file = job / "run" / "report.json"
     lines = [f"Project coder started on {request['base'][:12]}. Goal: {request['goal']}"]
+    if actor := report.get("identity") or request.get("identity"):
+        lines.append(f"Coder identity: {actor}")
     journal = job / "run" / "activity.sqlite3"
     if journal.exists():
         with closing(sqlite3.connect(journal.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -187,7 +197,7 @@ def coding_status(thread_id):
     return describe(job) if job else "This chat has no project coding runs."
 
 
-def start_coding(thread_id, turn_id, goal, backend, ref=None, *, event=None):
+def start_coding(thread_id, turn_id, goal, backend, ref=None, *, event=None, plan=None):
     if sys.platform != "darwin":
         raise ValueError("The project coder needs macOS sandbox-exec for CI.")
     import fcntl
@@ -204,12 +214,17 @@ def start_coding(thread_id, turn_id, goal, backend, ref=None, *, event=None):
         if not request_file.exists():
             branch = "articoder/chat-" + job.name[:16]
             base = revision_id(ROOT, ref) if ref is not None else pin_work(ROOT, branch)
-            args = [sys.executable, "-m", "hy", str(DRIVER),
-                    "--root", str(ROOT), "--ref", base, "--goal=" + goal,
+            actor = "coder-" + hashlib.sha256(thread_id.encode()).hexdigest()[:32] + "@progp.test"
+            args = [sys.executable, "-m", "hy", str(DRIVER), "--identity", actor,
+                    "--root", str(ROOT), "--ref", base,
+                    "--plan=" + plan if plan is not None else "--goal=" + goal,
                     "--out", str(job / "run"), "--branch", branch, "--keep-checkout",
                     "--fixture" if backend == "fixture" else "--subscription"]
             pending = job / "request.tmp"
-            pending.write_text(json.dumps(dict(goal=goal, base=base, branch=branch, event=event)))
+            request = dict(goal=goal, base=base, branch=branch, event=event, identity=actor)
+            if plan is not None:
+                request["plan"] = plan
+            pending.write_text(json.dumps(request))
             pending.replace(request_file)
             with (job / "worker.log").open("ab") as log:
                 # The child inherits this lock so its status survives desktop reconnects.

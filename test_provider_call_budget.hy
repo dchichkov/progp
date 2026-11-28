@@ -26,7 +26,7 @@
       {"source" source "usage" usage "fixture" True})
     (defn propose-once [branch]
       (.wait started :timeout 5)
-      (setv (get branch :proposal) ((get branch :propose) (.strip (get branch :label))))
+      (setv (get branch :proposal) ((get branch :propose) (. (get branch :principal) address)))
       branch)
     (with [directory (TemporaryDirectory)]
       (setv path (/ (Path directory) "activity.sqlite3")
@@ -42,7 +42,7 @@
       (setv results (parallel-map propose-once branches))
       (.assertEqual self (len prompts) 2)
       (.assertEqual self (len (set prompts)) 2)
-      (setv by-actor (dfor branch results (.strip (get branch :label)) branch)
+      (setv by-actor (dfor branch results (. (get branch :principal) address) branch)
             failed (get by-actor (get prompts 0))
             admitted (get by-actor (get prompts 1))
             denied (get by-actor (next (iter (- (set by-actor) (set prompts))))))

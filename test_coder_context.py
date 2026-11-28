@@ -143,6 +143,28 @@ class CoderContextTest(unittest.TestCase):
         with self.assertRaisesRegex(ProjectContextError, "already used"):
             ask(run, "review", "Return review.", {"sources": {}})
 
+    def test_edit_after_planning_can_read_a_numbered_definition_from_a_compact_view(self):
+        text = "(defn answer-turn [message]\n  message)\n" + "; padding\n" * 4000
+        prompts = []
+        def backend(policy, prompt):
+            body = json.loads(prompt.split("\n", 2)[2])
+            prompts.append(body)
+            if "compactable" in body:
+                reply = '(compact ["sources"])'
+            elif "requested_excerpt" not in body:
+                line, signature = body["sources"]["chat_agent.hy"]["definitions"][0]
+                self.assertEqual(signature, text.splitlines()[line-1])
+                reply = f'(context-read "sources" "chat_agent.hy" {line} 2)'
+            else:
+                self.assertIn("  message)", body["requested_excerpt"]["text"])
+                reply = "(done)"
+            return {"source": reply, "fixture": True}
+        run = run_with(backend, **{"context-read-used": True})
+        for attempt in range(2):
+            self.assertEqual(ask(run, "edit", "Return (done).", {"sources": {"chat_agent.hy": text}}),
+                             hy.read("(done)"))
+        self.assertEqual(len(prompts), 6)
+
     def test_repeated_invalid_reads_stop_with_the_validation_error(self):
         replies = iter(['(context-read "sources" "missing" 1 1)', '(context-read "sources" "" 0 1)'])
         run = run_with(lambda *_: {"fixture": True, "source": next(replies)})
