@@ -1,0 +1,3 @@
+(defagent experiment [repo converter setup goal]
+  (let [work (converter (fork repo) setup)]
+    ((agent-at work 'coder) work goal)))

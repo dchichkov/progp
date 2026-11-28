@@ -1,0 +1,5 @@
+(defagent board-fix [repo implementer reviewer publish access]
+  (until (satisfies? repo [publish access])
+    (implementer repo publish)
+    (reviewer repo access))
+  repo)

@@ -41,15 +41,49 @@ The fixture starts with a failing clamp function, applies a fixed repair, and pr
 
 The serial coder, parallel coder and researcher run in the Hy/Python prototype. The continuously running system is a design sketch.
 
-**A coding harness** diagnoses, revises and tests a repository until it satisfies the goal.
+**A coder can call itself.** A leaf goal supplies a contract and test cases. A list asks the same coder to repair each part on the same revision history. The outer loop checks the whole list again, since fixing one part can break another.
 
 ```lisp
 (defagent coder [repo goal]
   (until (satisfies? repo goal)
-    (revise! repo goal (diagnose repo))
+    (if (list? goal)
+      (for [part goal] (coder repo part))
+      (revise! repo goal (diagnose repo)))
     (test! repo))
   repo)
 ```
+
+A model can emit a static plan using the same forms. Here `lower` and `upper` are goals that test the two bounds of a clamp function. Saving the definition preserves the call and its arguments for inspection, editing and benchmarking.
+
+```lisp
+(defagent bounds [repo lower upper]
+  (coder repo [lower upper])
+  repo)
+```
+
+**A supervisor takes agents as arguments.** In `board-fix.arti`, the implementer handles authorized publishing and readback. The reviewer repairs the access checks. The supervisor rechecks both goals on the same revision, so a reviewer who disables every post sends the work back to the implementer.
+
+```lisp
+(defagent board-fix [repo implementer reviewer publish access]
+  (until (satisfies? repo [publish access])
+    (implementer repo publish)
+    (reviewer repo access))
+  repo)
+```
+
+Bind each role with `(load-agent store revision-id)`. The same saved supervisor can exercise a different pair of workers by changing those two arguments.
+
+**A coder can prepare a repository for another coder.** This is the complete plan in `fork-experiment.arti`.
+
+```lisp
+(defagent experiment [repo converter setup goal]
+  (let [work (converter (fork repo) setup)]
+    ((agent-at work 'coder) work goal)))
+```
+
+`fork` creates an independent local Git repository at the supplied commit. The converter prepares it, including its own `coder.arti`. The final call loads that definition from the converted revision, runs it on `goal`, and returns the resulting repository. Its `experiment` branch carries the conversion and trial commits with their original ancestry.
+
+In Hy, `(project-repository root ref output invoke)` from `plan_project` binds the source and the directory for forks and CI reports. Supply `setup` and `goal` as `(project-goal contract check)` values. Each check receives a pinned revision. Project edits use the existing project coder and its CI runner. After the call, `(get result :snapshot :root)` gives the checkout path and `(get result :snapshot :commit)` gives the exact commit. Run `hy test_delegation.hy -v` for both offline scenarios.
 
 ### Run the coding harness
 
@@ -224,6 +258,22 @@ The command opens SQLite read-only. It defaults to the active local median; pass
 
 In Hy, `(revise-subtree! store id path before after)` in `releases` uses the same paths as `diff`. It checks the old form, validates the edited program and returns a child revision ID. For example, `(revise-subtree! store id [0] 'max 'min)` replaces the root operator. Given two tips, `(merge-preview store left right)` returns their common base, the combined form for a clean merge, or the paths and subtrees in conflict. The preview leaves the store untouched.
 
+### A coder edits its own definition
+
+`evolve-coder!` is a Hy macro available in Articoder plans. Each round looks up the coder at the current revision and gives it the first failing benchmark goal. That coder edits the repository containing its own definition. The next round loads the child revision.
+
+```lisp
+(defmacro evolve-coder! [repo suite]
+  `(until (satisfies? ~repo ~suite)
+     ((agent-at ~repo 'coder) ~repo (first-failing-goal ~repo ~suite))))
+
+(defagent evolve [repo suite]
+  (evolve-coder! repo suite)
+  repo)
+```
+
+Run `hy evolve_coder.hy --fixture` to watch two generations. The benchmark asks the coder to repair clamp and median in one model call each, then checks the resulting programs on held-out inputs. The fixture starts with an editor that sends examples. Its first child sends one counterexample and passes clamp. That child edits itself to send the full diagnosis and passes both tasks. Each definition is stored in SQLite with its parent. The run allows three edits to the coder and shares a 32-call budget across editing and benchmarking. The fixture supplies deterministic Lisp replies. Omit `--fixture` to try the same experiment on the subscription backend.
+
 ### A researcher revises the coder
 
 The researcher gives Sol the original coder as Lisp data. Two independent forks propose complete replacements for that definition. In the first live experiment, one fork changed a single expression in the repair loop:
@@ -236,7 +286,7 @@ The researcher gives Sol the original coder as Lisp data. Two independent forks 
   repo)
 ```
 
-The original sends `(diagnose repo)`, which includes every failure. This fork sends the first failure. The other fork proposed two stages: try one repair with a single failure, then retry with all failures and visible examples. The harness grammar supports `unless`, `until`, testing, repair and composition of evidence. A returned definition is checked against that grammar, stored with its parent revision and executed on a fresh repository for each trial.
+The original in that experiment sent `(diagnose repo)`, which includes every failure. This fork sends the first failure. The other fork proposed two stages: try one repair with a single failure, then retry with all failures and visible examples. The harness grammar supports `unless`, `until`, testing, repair and composition of evidence. A returned definition is checked against that grammar, stored with its parent revision and executed on a fresh repository for each trial.
 
 The researcher benchmarks the incumbent and each distinct variant on clamp and median, then runs the strongest challenger and incumbent on two fresh tasks. Both finalists get the same Sol model, reasoning setting, prompt and output limits, and three repair calls per task. Each sees its own failure evidence. Private test cases stay in the evaluator. Ranking uses tasks solved, then fewer requests, then lower estimated cost. An exact final tie keeps the incumbent.
 

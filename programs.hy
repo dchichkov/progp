@@ -95,32 +95,48 @@
     failures
     (except [error ValueError] [(str error)])))
 
-(defn test! [repo]
+(defn failures-for [repo goal]
+  (cond
+    (isinstance goal list) (lfor part goal failure (failures-for repo part) failure)
+    (in :judge repo) ((get repo :judge) (get repo :history -1) goal)
+    (!= (get goal :params) (get repo :goal :params))
+      (raise (ValueError "Subgoals must share the program signature."))
+    True (evaluate (get repo :history -1) goal)))
+
+(defn first-failing-goal [repo goals]
+  (when (not (isinstance goals list)) (raise (ValueError "Expected a suite of goals.")))
+  (for [goal goals]
+    (when (failures-for repo goal) (return goal)))
+  (raise (ValueError "The suite has no failing goal.")))
+
+(defn test! [repo [goal None]]
+  (when (is goal None) (setv goal (get repo :goal)))
   (setv history (get repo :history)
         revision (get history -1)
-        failures (evaluate revision (get repo :goal))
+        failures (failures-for repo goal)
+        (get repo :checked-goal) goal
+        (get repo :checked-revision) revision
         (get repo :failures) failures
         source (get revision :source)
         digest (cut (.hexdigest (hashlib.sha256 (.encode source))) 0 12)
-        total (len (get (get repo :goal) :examples))
-        status (if failures "FAIL" f"PASS ({total}/{total})"))
-  (setv label (get repo :label))
+        total (len (if (isinstance goal list) goal (get goal :examples)))
+        status (if failures "FAIL" f"PASS ({total}/{total})")
+        label (get repo :label))
   (print f"{label}r{(- (len history) 1)} {digest}  {source}  {status}" :flush True)
   (for [failure failures] (print f"{label}  {failure}" :flush True)))
 
 (defn satisfies? [repo goal]
-  (when (!= goal (get repo :goal)) (raise (ValueError "Repository has a different goal.")))
-  (when (is (get repo :failures) None) (test! repo))
+  (when (or (is (get repo :failures) None) (!= goal (.get repo ':checked-goal))
+            (is-not (get repo :history -1) (.get repo ':checked-revision)))
+    (test! repo goal))
   (not (get repo :failures)))
 
 (defn diagnose [repo] (.join "\n" (get repo :failures)))
 
 (defclass RepairLimit [RuntimeError])
 
-(defn revise! [repo goal diagnosis]
+(defn propose-body [repo goal diagnosis]
   (setv history (get repo :history))
-  (when (> (- (len history) (get repo :base-index)) 3)
-    (raise (RepairLimit "Repair limit reached after three proposals.")))
   (setv source (get (get history -1) :source)
         names (.join " | " (map str (get goal :params)))
         prompt (.join "\n" [f"Repair the function body for this goal: {(get goal :contract)}"
@@ -129,7 +145,11 @@
                             f"Current Hy expression: {source}" diagnosis
                             (get repo :strategy)])
         candidate ((get repo :propose) prompt))
-  (.append history (if (isinstance candidate str)
-                     (read-revision candidate (get goal :params))
-                     candidate))
+  (if (isinstance candidate str) (read-revision candidate (get goal :params)) candidate))
+
+(defn revise! [repo goal diagnosis]
+  (setv history (get repo :history))
+  (when (> (- (len history) (get repo :base-index)) 3)
+    (raise (RepairLimit "Repair limit reached after three proposals.")))
+  (.append history ((.get repo ':edit propose-body) repo goal diagnosis))
   (setv (get repo :failures) None))

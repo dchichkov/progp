@@ -62,21 +62,22 @@
         (setv (get fork "skipped") (str error)))))
   forks)
 
-(defn trial [run goal invoke]
+(defn trial [run goal invoke [budget None] [priced True]]
   (setv repo (configure (repository None goal) invoke repair-policy))
-  (setv agent-error None)
+  (setv (get repo :budget) budget agent-error None)
   (try (run repo goal) (except [RepairLimit] None)
        (except [error ValueError] (setv agent-error (str error))))
   (setv final (get repo :history -1)
         visible (evaluate final goal)
         hidden (evaluate final (| goal {:examples (get goal :holdout)}))
         calls (get repo :calls))
-  (when (any (gfor call calls (is (get call "usd") None)))
+  (setv costs (lfor call calls (get call "usd")))
+  (when (and priced (in None costs))
     (raise (RuntimeError "Missing inference price for a benchmark call.")))
   {"task" (get goal :name) "source" (get final :source)
    "solved" (not (or visible hidden agent-error)) "agent_error" agent-error "hidden_cases" (len (get goal :holdout))
    "hidden_failures" (len hidden) "calls" (len calls)
-   "usd" (sum (gfor call calls (get call "usd"))) "requests" calls})
+   "usd" (when (not (in None costs)) (sum costs)) "requests" calls})
 
 (defn tournament [agents tasks bench]
   (setv scores [])

@@ -13,8 +13,7 @@
   `(while (not ~condition) ~@body))
 
 (setv coder-form (read-agent (.read-text (.with-name (Path __file__) "coder.arti") :encoding "utf-8"))
-      coder (compile-agent coder-form)
-      coder.agent-form coder-form)
+      coder (compile-agent coder-form))
 
 (when (= __name__ "__main__")
   (run-demo (fn [invoke] (coder (configure (repository None clamp-goal) invoke standard) clamp-goal))
