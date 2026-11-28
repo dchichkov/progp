@@ -1,6 +1,6 @@
 (import difflib hashlib hy json sqlite3)
 (import collections [namedtuple])
-(import hy.models [Expression List Symbol])
+(import hy.models [Expression List Sequence Symbol])
 (import programs [read-revision evaluate compile-form])
 
 (defn encode [value]
@@ -21,6 +21,9 @@
     CREATE TABLE IF NOT EXISTS revisions (
       id TEXT PRIMARY KEY, program TEXT NOT NULL, params TEXT NOT NULL,
       source TEXT NOT NULL, parent TEXT REFERENCES revisions(id));
+    CREATE TABLE IF NOT EXISTS merge_parents (
+      revision TEXT NOT NULL PRIMARY KEY REFERENCES revisions(id),
+      parent TEXT NOT NULL REFERENCES revisions(id));
     CREATE TABLE IF NOT EXISTS checks (
       revision TEXT REFERENCES revisions(id), suite TEXT, definition TEXT NOT NULL,
       passed INTEGER NOT NULL, results TEXT NOT NULL, PRIMARY KEY (revision, suite));
@@ -38,15 +41,37 @@
   {:id ident :name program :params (lfor param (json.loads params) (Symbol param))
    :form (hy.read source) :source source :parent parent})
 
+(defn _require-compatible-parent [store program names parent]
+  (setv base (revision store parent))
+  (when (!= [program names] [(get base :name) (list (map str (get base :params)))])
+    (raise (ValueError "Parent belongs to a different program or signature."))))
+
 (defn intern-revision! [store program names source parent]
   (when (is-not parent None)
-    (setv base (revision store parent))
-    (when (!= [program names] [(get base :name) (list (map str (get base :params)))])
-      (raise (ValueError "Parent belongs to a different program or signature."))))
+    (_require-compatible-parent store program names parent))
   (setv ident (revision-id program names source parent))
   (with [store]
     (.execute store "INSERT OR IGNORE INTO revisions VALUES (?,?,?,?,?)"
               [ident program (encode names) source parent]))
+  ident)
+
+(defn intern-merge-revision! [store program names source left right]
+  "Intern validated merge source with two ordered parents in one transaction."
+  (when (= left right)
+    (raise (ValueError "A merge revision needs two distinct parents.")))
+  (for [parent [left right]]
+    (_require-compatible-parent store program names parent))
+  ;; Separate from the linear address, even if the same source was committed
+  ;; as an ordinary child of either parent.
+  (setv ident (address ["merge-revision/v1" program names source left right]))
+  (when store.in-transaction
+    (raise (RuntimeError "Writing a merge requires an idle SQLite connection.")))
+  (with [store]
+    (.execute store "BEGIN IMMEDIATE")
+    (.execute store "INSERT INTO revisions VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING"
+              [ident program (encode names) source left])
+    (.execute store "INSERT INTO merge_parents(revision,parent) VALUES (?,?)
+                    ON CONFLICT(revision) DO NOTHING" [ident right]))
   ident)
 
 (defn commit! [store goal candidate [parent None]]
@@ -88,20 +113,39 @@
 
 (defn suite-id [suite] (address ["min-max-ci/v1" suite]))
 
+(defn _ancestry [store ident]
+  "Collect reachable revisions and their immediate parents, primary side first."
+  (setv graph {} pending (if (is ident None) [] [ident]))
+  (while pending
+    (setv current (.pop pending))
+    (when (in current graph) (continue))
+    (setv row (.fetchone (.execute store
+                "SELECT r.parent, m.parent FROM revisions AS r
+                 LEFT JOIN merge_parents AS m ON m.revision = r.id WHERE r.id = ?"
+                [current])))
+    (when (is row None) (raise (ValueError f"Unknown revision {current}")))
+    (setv parents (lfor parent row :if (is-not parent None) parent)
+          (get graph current) parents)
+    (.extend pending (reversed parents)))
+  graph)
+
 (defn lineage [store ident]
-  (setv parents [])
-  (while (is-not ident None)
-    (.append parents ident)
-    (setv ident (get (revision store ident) :parent)))
-  parents)
+  "Return each reachable revision once, including ident, primary side first."
+  (list (_ancestry store ident)))
 
 (defn common-ancestor [store left right]
-  "Return the nearest shared revision ID, or None for unrelated roots."
-  (setv ancestors (set (lineage store left)))
-  (for [ident (lineage store right)]
-    (when (in ident ancestors)
-      (return ident)))
-  None)
+  "Return the unique nearest shared revision, None if unrelated, or raise on ambiguity."
+  (setv ancestors (_ancestry store left)
+        shared (.intersection (set ancestors) (_ancestry store right))
+        older (set))
+  ;; Since every ancestor of a shared revision is also shared, any non-base
+  ;; revision is the immediate parent of at least one other shared revision.
+  (for [ident shared]
+    (.update older (get ancestors ident)))
+  (setv bases (sorted (.difference shared older)))
+  (when (> (len bases) 1)
+    (raise (ValueError f"Revisions have ambiguous nearest merge bases: {bases}")))
+  (when bases (get bases 0)))
 
 (defn invocation-revision [store ident]
   (when (or (not (isinstance ident str)) (not ident))
@@ -185,32 +229,36 @@
   (walk before after [])
   edits)
 
-(defn revise-subtree! [store revision-id path expected-old replacement]
-  "Commit a guarded subtree replacement as a child of revision-id.
-
-  Like form-diff, paths include the operator at index 0 and use [] for
-  the root. The expected and replacement values are forms, not source."
-  (when (not (isinstance path #(list tuple List)))
+(defn replace-subtree [form path old new]
+  "Replace a subtree only if it matches old. Paths are zero-based; [] is the root."
+  (when (not (isinstance path #(list tuple)))
     (raise (ValueError "Expected a sequence of subtree indices.")))
-  (setv base (invocation-revision store revision-id)
-        node (get base :form)
-        ancestors [])
+  (setv node form ancestors [])
   (for [index path]
     (when (or (not (isinstance index int)) (isinstance index bool) (< index 0))
       (raise (ValueError "Subtree indices must be nonnegative integers.")))
-    (when (not (isinstance node #(Expression List)))
+    (when (not (isinstance node Sequence))
       (raise (ValueError "Subtree path descends through a leaf.")))
     (when (>= index (len node))
       (raise (ValueError "Subtree index is out of range.")))
     (.append ancestors #(node index))
     (setv node (get node index)))
-  (when (!= node expected-old)
+  ;; Compare Lisp forms, not Python equality (e.g. a symbol isn't a string).
+  (when (!= (.removeprefix (hy.repr node) "'") (.removeprefix (hy.repr old) "'"))
     (raise (ValueError "Expected old form does not match the stored subtree.")))
-  (setv edited replacement)
+  (setv replacement new)
   (for [[container index] (reversed ancestors)]
     (setv children (list container)
-          (get children index) edited
-          edited ((type container) children)))
+          (get children index) replacement
+          options (dfor key (getattr container "_extra_kwargs" #())
+                        key (getattr container key))
+          replacement ((type container) children #** options)))
+  replacement)
+
+(defn revise-subtree! [store revision-id path expected-old replacement]
+  "Commit a guarded subtree replacement as a child of revision-id."
+  (setv base (invocation-revision store revision-id)
+        edited (replace-subtree (get base :form) path expected-old replacement))
   (commit! store base (.removeprefix (hy.repr edited) "'") revision-id))
 
 (defn merge-preview [store left right]

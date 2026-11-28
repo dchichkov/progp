@@ -10,8 +10,9 @@ never consults the connection or the active route when invoked.
 (import types [MappingProxyType])
 
 (import hy releases)
-(import hy.models [Expression List Sequence Symbol])
+(import hy.models [Expression List Symbol])
 (import prog_eval [compile-prog])
+(import releases [replace-subtree])
 
 
 (defn _lisp [form]
@@ -53,30 +54,9 @@ never consults the connection or the active route when invoked.
     (self.runner #* args #** kwargs)))
 
 
-(defn replace-subtree [form path old new]
-  (when (not (isinstance path #(list tuple)))
-    (raise (ValueError "Expected a sequence of subtree indices.")))
-  (setv node form ancestors [])
-  (for [index path]
-    (when (or (not (isinstance index int)) (isinstance index bool) (< index 0))
-      (raise (ValueError "Subtree indices must be nonnegative integers.")))
-    (when (not (isinstance node Sequence))
-      (raise (ValueError "Subtree path descends through a leaf.")))
-    (when (>= index (len node))
-      (raise (ValueError "Subtree index is out of range.")))
-    (.append ancestors #(node index))
-    (setv node (get node index)))
-  ;; Compare Lisp forms, not Python equality (e.g. a symbol isn't a string).
-  (when (!= (_lisp node) (_lisp old))
-    (raise (ValueError "Expected old form does not match the stored subtree.")))
-  (setv replacement new)
-  (for [[container index] (reversed ancestors)]
-    (setv children (list container)
-          (get children index) replacement
-          options (dfor key (getattr container "_extra_kwargs" #())
-                        key (getattr container key))
-          replacement ((type container) children #** options)))
-  replacement)
+(defn _require-revision [rev]
+  (when (not (isinstance rev Revision))
+    (raise (ValueError "Expected a revision handle."))))
 
 
 (defclass Space []
@@ -100,8 +80,7 @@ never consults the connection or the active route when invoked.
     (compile-prog form (dict self._caps)))
 
   (defn _stored [self rev]
-    (when (not (isinstance rev Revision))
-      (raise (ValueError "Expected a revision handle.")))
+    (_require-revision rev)
     (setv row (releases.invocation-revision self._db rev.id))
     (when (!= rev.source (get row :source))
       (raise (ValueError "Revision handle does not match the stored source.")))
@@ -138,8 +117,7 @@ never consults the connection or the active route when invoked.
 
   (defn fork [self rev [n None]]
     "Return the same snapshot, or n distinct handles sharing its code. No SQLite access."
-    (when (not (isinstance rev Revision))
-      (raise (ValueError "Expected a revision handle.")))
+    (_require-revision rev)
     (when (is n None) (return rev))
     (when (or (not (isinstance n int)) (isinstance n bool) (< n 0))
       (raise (ValueError "Fork count must be a nonnegative integer.")))
@@ -151,6 +129,48 @@ never consults the connection or the active route when invoked.
     (setv row (self._stored rev)
           form (replace-subtree (get row :form) path old new))
     (self.commit (_lisp form) rev))
+
+  (defn diff [self left right]
+    "Return the structural edits from left to right."
+    (self._require-owner)
+    (releases.form-diff (get (self._stored left) :form)
+                        (get (self._stored right) :form)))
+
+  (defn merge [self left right]
+    "Merge two stored revisions without changing any active route."
+    (self._require-owner)
+    (setv left-id (get (self._stored left) :id)
+          right-id (get (self._stored right) :id))
+    (when (= left-id right-id) (return (self.load left-id)))
+    (setv preview (releases.merge-preview self._db left-id right-id)
+          base (get preview :base)
+          conflicts (get preview :conflicts))
+    (when (= base left-id) (return (self.load right-id)))
+    (when (= base right-id) (return (self.load left-id)))
+    (when conflicts
+      (setv paths (lfor conflict conflicts (get conflict :path)))
+      (raise (ValueError f"Merge conflicts at subtree paths: {paths}")))
+    ;; Distinct branches need a new revision even if their merged source
+    ;; matches an existing revision. Validate exactly what will be stored.
+    (setv source (_lisp (get preview :form))
+          parsed (_read-one source)
+          [program params] (_signature parsed)
+          run (self._compile parsed)
+          ident (releases.intern-merge-revision! self._db program (list params)
+                                                 source left-id right-id))
+    (Revision ident source program params left-id run))
+
+  (defn operations [self]
+    "Return explicit revision capabilities for a checked program."
+    (defn source [rev]
+      (_require-revision rev)
+      rev.form)
+    (defn version [rev]
+      (_require-revision rev)
+      rev.id)
+    {"source" source "version" version "fork" self.fork
+     "commit" (fn [parent form] (self.commit form parent))
+     "edit" self.edit "diff" self.diff "merge" self.merge})
 
   (defn authorize [self environment program suite-id predicate]
     "Configure a host predicate for a route. It must return True on a passing revision."

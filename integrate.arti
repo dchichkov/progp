@@ -1,0 +1,5 @@
+(defprog integrate [base left right review activate]
+  (let [candidate (merge left right)]
+    (if (review (diff base candidate))
+      (activate base candidate)
+      base)))

@@ -55,6 +55,20 @@ hy project_agent.hy --subscription --root /path/to/project \
   --out .articoder-runs/next-reading --branch review/reading
 ```
 
+## Integration and review
+
+[Integrate](../integrate.arti) combines independent changes to the same checked program. It asks for review of the structural diff, then calls a supplied activation capability. A disjoint edit on each side produces a callable revision with both parents. A conflicting edit reports its subtree path. A declined review leaves the original route active. The authorized evaluator still checks the candidate when activating it.
+
+```lisp
+(defprog integrate [base left right review activate]
+  (let [candidate (merge left right)]
+    (if (review (diff base candidate))
+      (activate base candidate)
+      base)))
+```
+
+The same store supplies `source`, `version`, `fork`, `commit`, `edit`, `diff` and `merge` through `Space.operations()`. The caller chooses which capabilities to give a program and which environment it may activate. Git project forks retain their signed commits, published branches and independent acceptance tests.
+
 ## How the experiments fit together
 
 | Reference | Practical expression |
