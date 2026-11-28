@@ -6,7 +6,9 @@
 (import list_forms [is-list-query read-value writes :as list-writes])
 (import work [budget-summary cost-summary observe queries is-work-query])
 (import coder [coder])
+(import prog_eval [compile-prog read-prog])
 (import contextlib [closing nullcontext])
+(import contextvars [ContextVar])
 (import hy.models [Expression Integer])
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory])
@@ -19,7 +21,8 @@
 (import runtime [backend-options live-client])
 (import audit [Journal disposition model-call now recent-project-activity])
 
-(setv prompt-limit (* 96 1024)
+(setv strategy-route (ContextVar "articoder_project_strategy_route" :default None)
+      prompt-limit (* 96 1024)
       policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."
       syntax "Return one bare Lisp form. Use double-quoted strings, escaping embedded quotes and newlines."
@@ -322,25 +325,82 @@
   {"sentence" (literal sentence) "score" (int score)})
 
 (defagent project-coder [run goal]
-  (setv files (sorted (get run :snapshot :entries))
-        docs (dfor path (get run :report "documents") path (read-file run path))
+  (setv report (get run :report)
+        files (sorted (get run :snapshot :entries))
+        docs (dfor path (get report "documents") path (read-file run path))
         actor (get run :principal)
         intent {"goal" goal "documents" docs "identity" actor.address
                 "mail" (lfor msg (private-mail actor) (source-of msg))}
-        modules (baseline! run files)
-        plan (or (.get run ':submission) (choose-milestone run intent files)))
-  (if (tagged plan 'run-plan)
-    (do (import plan_project [execute-plan])
-        (record-step run "execute-plan")
-        (setv patch (execute-plan run plan modules)))
-    (do (setv (get run :report "milestone") plan
-              sources (dfor path (get plan "files") path (read-file run path))
-              [name context] (prove-gap! run (| intent {"milestone" plan "sources" sources}))
-              patch (verified-patch! run context name modules))))
-  (when (in "GUIDELINES.md" docs)
-    (setv (get run :report "review")
-          (critique run (get docs "GUIDELINES.md") (get run :report "milestone") patch)))
-  patch)
+        review-required (in "GUIDELINES.md" docs)
+        route (.get strategy-route)
+        pinned (when route (route))
+        source (if pinned pinned.source (.read-text (/ project-root "project-strategy.arti")))
+        (get report "strategy") {"version" 1 "sha256" (digest source) "revision" (getattr pinned "id" None)}
+        modules None plan None gap None issued None reviewed False)
+
+  ;; The strategy orders the stages; the host owns the evidence and the patch.
+  (defn require-stage [ready operation]
+    (when (not ready)
+      (raise (ValueError f"Project strategy cannot call {operation} with these inputs or at this stage."))))
+
+  (defn baseline [tracked]
+    (nonlocal modules)
+    (require-stage (and (is modules None) (is tracked files)) "baseline!")
+    (setv modules (baseline! run files)))
+
+  (defn select-plan [[proposed None]]
+    (nonlocal plan)
+    (require-stage (and (is-not modules None) (is plan None)) "select!")
+    (setv plan (or (.get run ':submission)
+                   (if (is proposed None) (choose-milestone run intent files) (milestone proposed files)))))
+
+  (defn submitted? []
+    (bool (and (is-not plan None) (tagged plan 'run-plan))))
+
+  (defn reproduce []
+    (nonlocal gap)
+    (require-stage (and (is-not plan None) (not (submitted?)) (is gap None)) "prove-gap!")
+    (setv (get report "milestone") plan
+          sources (dfor path (get plan "files") path (read-file run path))
+          gap (prove-gap! run (| intent {"milestone" plan "sources" sources}))))
+
+  (defn repair []
+    (nonlocal issued)
+    (require-stage (and (is-not gap None) (is issued None)) "verified-patch!")
+    (setv [name context] gap
+          issued (verified-patch! run context name modules))
+    issued)
+
+  (defn execute []
+    (nonlocal issued)
+    (require-stage (and (submitted?) (is issued None)) "execute-plan")
+    (import plan_project [execute-plan])
+    (record-step run "execute-plan")
+    (setv issued (execute-plan run plan modules))
+    issued)
+
+  (defn review [patch]
+    (nonlocal reviewed)
+    (require-stage (and (isinstance issued str) (is patch issued) (not reviewed)) "review!")
+    (when review-required
+      (setv (get report "review")
+            (critique run (get docs "GUIDELINES.md") (get report "milestone") issued)))
+    (setv reviewed True)
+    issued)
+
+  (setv capabilities {"goal" (fn [] goal) "=" (fn [a b] (= a b)) "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
+                      "prove-gap!" reproduce "verified-patch!" repair
+                      "execute-plan" execute "review!" review})
+  (try
+    (setv develop (compile-prog (read-prog source) capabilities)
+          result (develop files))
+    (except [error [SyntaxError TypeError]]
+      (raise (ValueError f"Invalid project strategy: {error}") :from error)))
+  (when (or (not (isinstance issued str)) (is-not result issued))
+    (raise (ValueError "Project strategy did not return the host-issued patch.")))
+  (when (and review-required (not reviewed))
+    (raise (ValueError "Project strategy skipped the required GUIDELINES.md review.")))
+  issued)
 
 (defn digest [value] (.hexdigest (hashlib.sha256 (.encode value))))
 
