@@ -78,6 +78,8 @@ Every running coder has an identity and a private mailbox. A coder can leave its
 
 On a model turn, Articoder supplies the Lisp forms available to that role and reads the reply as Lisp. English can explain the goal alongside the forms. A project coder can return a whole supervisor as a `defagent` inside `run-plan`. The host validates the plan and binds it to a checkout. Parallel search and the researcher currently run in host Hy. [A model-submitted plan](doc/agent-plans.md#what-the-model-can-emit)
 
+A coder can inspect its work directly with `(todo)`, `(guidelines)`, `(plan)`, `(step)`, `(goal)`, `(budget)`, and `(cost)`. For example, `(revise! repo goal (todo 1 1))` passes the first backlog entry to the repair. On a writable project fork, `(push '(item open "Review mail") (todo))` adds an entry in a signed revision. [Work inspection and editing](doc/agent-plans.md#inspect-the-work)
+
 The design goal is a small grammar in which a model can name an existing revision, express an incomplete program, or replace one subtree. The execution, environment, specification, and evaluation should be values it can pass to another agent. A robot might run a controller during a grasp, fork an Isaac Sim scene between attempts, then use results across tasks to improve the developer. Replaying a simulation is possible even when a physical action is irreversible. [Language design and robotics](doc/language-design.md)
 
 ## Try the prototype

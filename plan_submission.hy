@@ -1,7 +1,8 @@
 "Wire format shared by Desktop and the project planner. Bindings select checked agents and acceptance modules."
 (import hy re)
 (import contextlib [contextmanager])
-(import contextvars [ContextVar])
+(import work [examples :as work-forms plan-limits :as limits])
+(import list_forms [reads :as list-reads writes :as list-writes])
 (import hy.models [Expression])
 (import agent_forms [checked-source])
 (import project_forms [literal parts read-response])
@@ -17,13 +18,12 @@
         (use "Emit the reply directly. The host binds repo. Supply the other parameters in order. Each goal names a new top-level acceptance module.")
         (bindings (worker coder (defagent reviewer [repo goal] (coder repo goal) repo))
                   (goal (goal "Observable acceptance criterion" "test_new_behavior")))
-        (forms (identity) (identity worker) (mail) (revise! repo goal (context (mail) (diagnose repo)))
+        (forms ~@work-forms ~@list-reads ~@list-writes (identity) (identity worker) (mail) (revise! repo goal (context (mail) (diagnose repo)))
                (send! (identity) '(note "Check the boundary"))
                (fork repo) (agent-at work 'coder) (worker work goal)
                ((agent-at work 'coder) work goal) (let [work (fork repo)] (worker work goal))
                (until (satisfies? repo goal) (revise! repo goal (diagnose repo)) (test! repo))
-               (if (list? goal) (for [part goal] (coder repo part)) (coder repo goal))))
-      limits (ContextVar "project_plan_limits" :default None))
+               (if (list? goal) (for [part goal] (coder repo part)) (coder repo goal)))))
 
 (defn tagged [form tag] (and (isinstance form Expression) form (= (get form 0) tag)))
 

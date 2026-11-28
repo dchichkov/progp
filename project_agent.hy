@@ -3,6 +3,8 @@
 (import coder_context :as ctx)
 (import plan_submission [interface plan-action read-plan reserve tagged])
 (import agent_forms [source-of])
+(import list_forms [is-list-query read-value writes :as list-writes])
+(import work [budget-summary cost-summary observe queries is-work-query])
 (import coder [coder])
 (import contextlib [closing nullcontext])
 (import hy.models [Expression Integer])
@@ -38,6 +40,10 @@
         (get info "cache_key") (when (= (getattr invoke "backend" None) "api") (get policy "cache_key")))
   info)
 
+(defn record-step [run stage]
+  (setv report (get run :report) (get report "step") stage (get report "budget") (budget-summary run))
+  (when (and (.get run ':out) (= (.get report "status") "running")) (save-report (get run :out) report)))
+
 (defn invoke-context [run stage view info]
   (setv prompt (ctx.render view) start (time.monotonic) invoke (get run :invoke)
         requests (get run :report "requests"))
@@ -48,6 +54,7 @@
   (setv call-policy (| policy {"output_limit" (get info "output_reserve")}))
   (when (isinstance invoke Journal) (setv (get call-policy "_context") [view info]))
   (reserve "calls")
+  (record-step run stage)
   (setv reply (try (model-call invoke call-policy prompt (.get (get run :report) "identity" "project-coder") stage)
                    (except [error RuntimeError]
                      (| {"error" (str error)} (if (hasattr error "activity_id") {"activity_id" error.activity_id} {}))))
@@ -61,7 +68,7 @@
   (try (setv source (get reply "source")
              form (if (and (= stage "plan") (.match plan-action source))
                     (read-plan source)
-                    (read-response source :agents (= stage "edit"))))
+                    (read-response source :agents (= stage "edit") :lists True)))
        (except [error ValueError] (disposition invoke reply "rejected" (str error)) (raise)))
   (disposition invoke reply "parsed")
   form)
@@ -132,11 +139,26 @@
 
 (defn ask [run stage contract context]
   (setv can-read (or (= stage "edit") (not (.get run ':context-read-used)))
-        protocol (if can-read read-syntax syntax)
+        can-inspect True
+        protocol (+ (if can-read read-syntax syntax)
+                    " You may inspect work once on this turn, individually or together: "
+                    (source-of `(inspect ~@queries))
+                    ". List operations include (first (todo)) and (nth 0 (guidelines)). Use (todo 1 3) for entries or (guidelines 1 10) for lines. Then return the stage response.")
         view (ctx.for-stage protocol contract stage context (.get (get run :report) "base")))
+  (defn query [q] (or (is-work-query q) (is-list-query q)))
+  (defn read [q] (observe q run :step stage))
   (while True
     (setv [view info] (prepare-context run stage view)
           result (invoke-context run stage view info))
+    (setv work (cond (query result) [result]
+                     (and (tagged result 'inspect) (> (len result) 1) (all (map query (cut result 1 None))))
+                       (cut result 1 None)))
+    (when work
+      (when (not can-inspect) (raise (ProjectContextError "This turn already inspected its work.")))
+      (setv observation (source-of `(work ~@(gfor q work (read-value q read))))
+            view (ctx.put view "work" observation)
+            can-inspect False)
+      (continue))
     (when (not (and (isinstance result Expression) result (= (get result 0) 'context-read)))
       (return result))
     (when (not can-read) (raise (ProjectContextError "This stage already used its available context read.")))
@@ -174,6 +196,7 @@
   result)
 
 (defn run-check [run stage modules]
+  (record-step run stage)
   (setv invoke (get run :invoke))
   (when (isinstance invoke Journal)
     (with [db (closing (.connect invoke))]
@@ -192,7 +215,9 @@
                                          "clipped" (> (len data) 12288)}))
   (setv proposal (ask run "edit"
           (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. Each attempt starts from the supplied sources. Use an exact anchor from source text. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a definition directly. "
-             (source-of `(edits (create "coder.arti" ~coder.agent-form))))
+             (source-of `(edits (create "coder.arti" ~coder.agent-form)))
+             " Work document edits use zero-based list positions. Examples of individual edits: "
+             (source-of list-writes))
           evidence)
         changes (edits proposal root selected name)
         attempt {"files" (list changes) "edits" (get report "requests" -1 "source")})
@@ -210,7 +235,7 @@
   None)
 
 (defn choose-milestone [run intent files]
-  (setv contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files, including the implementations of interfaces the acceptance test will call."
+  (setv contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files. You can select (todo) and (guidelines) by name. Include the implementations of interfaces the acceptance test will call."
         contract (+ contract " You may instead emit the following plan reply. " (source-of interface))
         context (| intent {"tracked_files" files})
         form (ask run "plan" (+ contract " Before deciding, you may make one optional inspection: return (inspect [\"path.hy\" ...]) for source or (inspect-activity) for recent project-coder activity.") context))
@@ -369,10 +394,7 @@
       (setv (get report "error") (str error)))
     (finally
       (when (= (get report "status") "running") (setv (get report "status") "failed"))
-      (setv estimates (+ (lfor item (get report "requests") (get item "estimated_usd"))
-                         (lfor child (.get report "children" []) (.get child "estimated_usd")))
-            (get report "estimated_usd") (when (and (!= backend "subscription") (not (in None estimates)))
-                                          (sum estimates)))
+      (setv (get report "estimated_usd") (get (cost-summary {:report report}) "estimated-usd"))
       (save-report out report)))
   report)
 

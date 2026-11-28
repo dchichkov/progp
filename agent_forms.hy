@@ -3,50 +3,77 @@
 (import contextvars [ContextVar])
 (import hy.models [Expression String Symbol List])
 (import owners [owner-address])
+(import work [document-forms examples :as work-forms goal-description queries is-work-query observe])
+(import list_forms [compile-value compile-write literal-form mutations reads :as list-reads writes :as list-writes])
 (import repo_files [read-file])
 (import programs [satisfies? diagnose revise! test! first-failing-goal])
 (import releases [intern-revision! revision])
 
+(defn source-of [form] (.removeprefix (hy.repr form) "'"))
+
 (setv grammar
-  "Return one bare (defagent name [repo param ...] Action* Result). Preserve the supplied signature when revising an agent.
+  (+ "Return one bare (defagent name [repo param ...] Action* Result). Preserve the supplied signature when revising an agent.
 Action := (until (satisfies? repo G) Action+) | (unless (satisfies? repo G) Action+)
        | (if (list? G) Action Action) | (for [part G] Action+) | (coder repo G) | (worker repo V ...)
        | (revise! repo G Evidence) | (test! repo) | (evolve-coder! repo G) | (send! Address '(note \"text\"))
 Result := repo | a bound repository | (worker V V ...) | (let [name V] Action* Result)
 V := a bound argument, [V ...], (first-failing-goal repo G), an agent call, (fork V) or (agent-at V 'coder).
 A Git project supplies fork and agent-at. Agent-at loads the checked coder definition from its revision.
-G is a goal value. A worker is an agent supplied by the caller. A coder can call itself on a list element.
+G is a goal value. (goal) yields the current goal. A worker is an agent supplied by the caller. A coder can call itself on a list element.
 Address := (identity), (identity worker), a bound address or a quoted email string. (identity) is the current actor. (mail) reads its recent private deliveries.
 Evidence := (mail) | (identity) | (diagnose repo) | (first-failure repo) | (examples G) | (read-file repo \"path\") | (context Evidence Evidence)
 On a coder repository, (evolve-coder! repo G) calls the current coder on the first failing benchmark goal.
-unless tries once; until repeats while failing. Each repair receives the goal, current code and grammar.")
+unless tries once; until repeats while failing. Each repair receives the goal, current code and grammar.\nRead-only work values (or a local bound to one) can be repair evidence. Optional numeric arguments select a 1-based start and count: " (.join " " (map source-of work-forms))
+     "\nList operations and writable project fork actions: " (.join " " (map source-of (+ list-reads list-writes)))))
 
 (defmacro evolve-coder! [repo suite]
   `(until (satisfies? ~repo ~suite)
      ((agent-at ~repo 'coder) ~repo (first-failing-goal ~repo ~suite))))
 
-(defn source-of [form] (.removeprefix (hy.repr form) "'"))
-
 (defn call? [form prefix arity]
   (and (isinstance form Expression) (= (len form) arity)
        (= (cut form 0 (len prefix)) prefix)))
 
-(defn compile-evidence [form [subject 'goal]]
+(defn data-evidence [value]
+  (defn public [v]
+    (cond (isinstance v #(list List Expression)) (all (map public v))
+          True (or (is v None) (isinstance v #(str int Symbol)))))
+  (when (not (public value)) (raise (ValueError "Expected public Lisp data as evidence.")))
+  (source-of (hy.as-model value)))
+
+(defn compile-evidence [form [subject 'goal] [plan None] [step None] [scope #{}] [operand None]]
   (cond
-    (= form '(mail)) (fn [repo goal] (source-of (hy.as-model (private-mail (.get current)))))
-    (= form '(identity)) (fn [repo goal] (. (.get current) address))
-    (= form '(diagnose repo)) (fn [repo goal] (diagnose repo))
-    (= form '(first-failure repo)) (fn [repo goal] (next (iter (get repo :failures)) ""))
-    (= form `(examples ~subject)) (fn [repo goal] (str (get goal :examples)))
+    (and operand (literal-form form))
+      (do (setv getter (operand form))
+          (fn [repo goal env] (data-evidence (getter repo env))))
+    (and (isinstance form Symbol) (in form scope))
+      (fn [repo goal [env None]]
+        (setv value (get env form))
+        (cond (and (isinstance value Expression) value (in (cut value 0 1) queries))
+                (do (when (in (get value 0) document-forms) (setv (get repo :read-document) True))
+                    (source-of value))
+              (and (or (isinstance value dict) (and (isinstance value list) value (all (gfor v value (isinstance v dict)))))
+                   (is-not (goal-description value) None))
+                (source-of `(goal ~(goal-description value)))
+              True (data-evidence value)))
+    (is-work-query form)
+      (fn [repo goal [env None]]
+        (when (in (get form 0) document-forms) (setv (get repo :read-document) True))
+        (source-of (observe form repo :goal goal :plan plan :step step)))
+    (= form '(mail)) (fn [repo goal [env None]] (source-of (hy.as-model (private-mail (.get current)))))
+    (= form '(identity)) (fn [repo goal [env None]] (. (.get current) address))
+    (= form '(diagnose repo)) (fn [repo goal [env None]] (diagnose repo))
+    (= form '(first-failure repo)) (fn [repo goal [env None]] (next (iter (get repo :failures)) ""))
+    (= form `(examples ~subject)) (fn [repo goal [env None]] (str (get goal :examples)))
     (and (call? form '(read-file repo) 3)
          (isinstance (get form 2) String))
-      (do (defn document [repo goal]
+      (do (defn document [repo goal [env None]]
             (setv text (read-file repo (str (get form 2))) (get repo :read-document) True)
             text)
           document)
     (call? form '(context) 3)
-      (do (setv left (compile-evidence (get form 1) subject) right (compile-evidence (get form 2) subject))
-          (fn [repo goal] (.join "\n" [(left repo goal) (right repo goal)])))
+      (do (setv left (compile-evidence (get form 1) subject plan step scope operand) right (compile-evidence (get form 2) subject plan step scope operand))
+          (fn [repo goal [env None]] (.join "\n" [(left repo goal env) (right repo goal env)])))
     True (raise (ValueError "Unknown evidence form."))))
 
 (setv active-calls (ContextVar "active_agent_calls" :default #()))
@@ -79,6 +106,14 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
                   (or (!= name 'coder) (= params '[repo goal]))))
     (raise (ValueError "Invalid agent parameters.")))
 
+  (defn current-goal [repo env]
+    (when (in 'goal env) (return (get env 'goal)))
+    (setv goals (lfor p (cut params 1 None) :setv v (get env p)
+                      :if (and (isinstance v #(dict list)) (is-not (goal-description v) None)) v))
+    (cond (= (len goals) 1) (get goals 0)
+          goals goals
+          True (.get repo ':goal)))
+
   (defn block [forms scope]
     (setv steps (lfor expr forms (action expr scope)))
     (defn sequence [repo env]
@@ -88,7 +123,7 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
       result)
     sequence)
 
-  (defn action [expr scope]
+  (defn action [expr scope [enclosing None]]
     (when (= expr 'repo) (return (fn [repo env] repo)))
     (when (and (isinstance expr Symbol) (in expr scope)) (return (fn [repo env] (get env expr))))
     (when (not (and (isinstance expr Expression) expr))
@@ -96,16 +131,21 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
     (setv [op #* args] expr)
     (defn bound [symbol] (and (isinstance symbol Symbol) (in symbol scope)))
     (defn operand [arg]
-      (cond (= arg 'repo) (fn [repo env] repo)
+      (cond (literal-form arg) (compile-value arg operand)
+            (= arg 'repo) (fn [repo env] repo)
             (bound arg) (fn [repo env] (get env arg))
             (isinstance arg List)
               (do (setv items (lfor item arg (operand item)))
                   (fn [repo env] (lfor item items (item repo env))))
             (and (call? arg '(first-failing-goal repo) 3) (bound (get arg 2)))
               (fn [repo env] (first-failing-goal repo (get env (get arg 2))))
-            (isinstance arg Expression) (action arg scope)
+            (isinstance arg Expression) (action arg scope expr)
             True (raise (ValueError "Expected a bound argument or a plan expression."))))
     (cond
+      (in op mutations) (compile-write expr operand)
+      (literal-form expr) (compile-value expr operand)
+      (= expr '(goal)) (fn [repo env] (current-goal repo env))
+      (is-work-query expr) (fn [repo env] (observe expr repo :plan form :step (or enclosing expr)))
       (= expr '(identity)) (fn [repo env] (. (.get current) address))
       (and (call? expr '(identity) 2) (bound (get args 0)))
         (do (defn worker-address [repo env]
@@ -191,13 +231,14 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
               (agent #* (gfor value values (value repo env))))
             call)
       (and (= expr '(test! repo)) (bound 'goal)) (fn [repo env] (test! repo (get env 'goal)))
-      (and (call? expr '(revise! repo) 4) (bound (get args 1)))
-        (do (setv subject (get args 1) evidence (compile-evidence (get args 2) subject))
+      (and (call? expr '(revise! repo) 4) (or (bound (get args 1)) (= (get args 1) '(goal))))
+        (do (setv subject (get args 1) target (operand subject)
+                  evidence (compile-evidence (get args 2) subject form expr scope operand))
             (defn repair [repo env]
-              (setv goal (get env subject))
+              (setv goal (target repo env))
               (when (isinstance goal list) (raise (ValueError "Revise one goal at a time.")))
               (satisfies? repo goal)
-              (revise! repo goal (evidence repo goal)))
+              (revise! repo goal (evidence repo goal env)))
             repair)
       True (raise (ValueError "Unknown coder step."))))
 
@@ -213,7 +254,7 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
 (defn read-agent [source]
   ;; Address and note strings may contain punctuation. Outside literals only the plan alphabet is valid.
   (when (not (and (<= (len source) 1024) (<= (.count source "(") 48)
-                  (re.fullmatch #[[(?:[a-z!?()'\[\]\s-]|(?<![\w-])"(?:[^"\\]|\\.)*")+]] source)))
+                  (re.fullmatch #[[(?:[a-z!?()'\[\]\s-]|(?<![\w-])[0-9]+(?![\w-])|(?<![\w-])"(?:[^"\\]|\\.)*")+]] source)))
     (raise (ValueError "Expected bare coder source in the harness grammar.")))
   (try (setv forms (list (hy.read-many source)))
        (except [error hy.errors.HySyntaxError] (raise (ValueError (str error)))))

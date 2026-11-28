@@ -1,15 +1,17 @@
 (import hy re)
 (import hy.models [Expression List String])
 (import pathlib [Path])
+(import work [documents document-view])
+(import list_forms [compile-write mutations read-value])
 (import agent_forms [checked-source])
 
-(defn read-response [text [mail False] [agents False]]
+(defn read-response [text [mail False] [agents False] [lists False]]
   ;; Mail additionally admits quoted bodies, send! and :in-reply-to.
   (setv skeleton (re.sub #[["(?:[^"\\]|\\.)*"]] "@" text))
   (when (or (> (len text) 65536) (> (+ (.count skeleton "(") (.count skeleton "[")) (if agents 96 32))
             (re.search r"[\w-]@" skeleton)
             (and mail (re.search r"'(?!\()" skeleton))
-            (not (re.fullmatch (if mail r"[a-z0-9@()\[\]\s!:'-]+" (if agents r"[a-z0-9@()\[\]\s!?'-]+" r"[a-z0-9@()\[\]\s-]+")) skeleton)))
+            (not (re.fullmatch (if mail r"[a-z0-9@()\[\]\s!:'-]+" (if agents r"[a-z0-9@()\[\]\s!?'-]+" (if lists r"[a-z0-9@()\[\]\s'-]+" r"[a-z0-9@()\[\]\s-]+"))) skeleton)))
     (raise (ValueError "Expected a bare project form with quoted text arguments.")))
   (try (setv forms (list (hy.read-many text)))
        (except [error hy.errors.HySyntaxError] (raise (ValueError (str error)))))
@@ -35,6 +37,8 @@
 
 (defn milestone [form entries]
   (setv [claim paths followup] (parts form 'milestone 3))
+  (when (isinstance paths List)
+    (setv paths (List (gfor p paths (if (in p '((todo) (guidelines))) (String (get documents (get p 0))) p)))))
   {"claim" (literal claim) "files" (context-paths paths entries) "next_goal" (literal followup)})
 
 (defn acceptance [form root]
@@ -47,11 +51,38 @@
 
 (defclass EditMatchError [ValueError])
 
+(defn edit-work [form root selected pending]
+  (import list_forms [render-edit])
+  (defn content [doc]
+    (setv name (get documents doc) path (/ root name))
+    (when (or (.is-symlink path) (and (.exists path) (not (.is-file path))))
+      (raise (ValueError f"Expected a regular work document: {name}")))
+    (when (in name pending) (return (get pending name)))
+    (when (.exists path)
+      (when (not (in name selected)) (raise (ValueError f"Select ({doc}) in the milestone.")))
+      (when (!= (.read-bytes path) (.encode (get selected name)))
+        (raise (ValueError f"Work document changed since selection: {name}")))
+      (return (get selected name)))
+    (when (in name selected) (raise (ValueError f"Missing selected work document: {name}"))))
+  (defn read [arg]
+    (when (not (in (get arg 0) documents)) (raise (ValueError "Expected a work document in this edit.")))
+    (document-view arg (content (get arg 0))))
+  (defn operand [arg] (fn [repo env] (read-value arg read)))
+  (defn write [repo base doc kind indices value]
+    (setv name (get documents doc) old (or (content doc) "")
+          [text result] (render-edit doc old kind indices value))
+    (when (!= text old) (setv (get pending name) text))
+    result)
+  ((compile-write form operand) {:write-work write} {}))
+
 (defn edits [form root selected test-name]
   (when (not (and (isinstance form Expression) (<= 2 (len form) 13) (= (get form 0) 'edits)))
     (raise (ValueError "Expected (edits change ...) with one to twelve changes.")))
   (setv pending {})
   (for [change (cut form 1 None)]
+    (when (and (isinstance change Expression) change (in (get change 0) mutations))
+      (edit-work change root selected pending)
+      (continue))
     (when (not (and (isinstance change Expression) change (in (get change 0) '(replace create))))
       (raise (ValueError "Expected a replace or create form.")))
     (setv create? (= (get change 0) 'create)

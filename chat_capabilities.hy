@@ -2,11 +2,14 @@
 (import hy sys)
 (import review_board [board])
 (import plan_submission [interface])
+(import list_forms [reads :as list-reads])
+(import work [examples :as work-forms])
 
 (defn capabilities [writable]
   (hy.as-model
     `(capabilities
        (inspection (inspect harness) (inspect thread) (inspect coder) (inspect chat) (inspect goal))
+       (work ~@(gfor q (+ work-forms list-reads) `(eval ~q)))
        (message-board (inspect board) (eval (read-since ~board 0)))
        (repository (eval (revisions)) (eval (changes)) (eval (changes draft)) (eval (files))
                    (eval (source "programs.hy" 1 20)) (eval (source "programs.hy" 1 20 "HEAD"))

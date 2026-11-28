@@ -2,6 +2,7 @@
 (import hy.models [Symbol Expression List])
 (import subprocess)
 (import identity [principal])
+(import work [remaining-repairs])
 (import repo_files [snapshot project-root])
 
 (setv clamp-goal
@@ -152,7 +153,7 @@
 
 (defn revise! [repo goal diagnosis]
   (setv history (get repo :history))
-  (when (> (- (len history) (get repo :base-index)) 3)
+  (when (= (remaining-repairs repo) 0)
     (raise (RepairLimit "Repair limit reached after three proposals.")))
   (.append history ((.get repo ':edit propose-body) repo goal diagnosis))
   (setv (get repo :failures) None))

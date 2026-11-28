@@ -17,7 +17,7 @@
   (setv usage (.get call "usage")
         tier (or (.get call "service_tier") (get policy "tier"))
         rates (.get prices #((get policy "model") tier)))
-  (when (and usage rates)
+  (when (and usage rates (in "input_tokens" usage) (in "output_tokens" usage))
     (setv [ordinary read write output] rates
           details (or (.get usage "input_tokens_details") {})
           cached (.get details "cached_tokens" 0)
@@ -38,6 +38,9 @@
     (setv self._remaining limit self._lock (Lock))
     None)
 
+  (defn remaining [self]
+    (with [self._lock] self._remaining))
+
   (defn reserve [self]
     (with [self._lock]
       (when (= self._remaining 0)
@@ -49,6 +52,7 @@
   (when (getattr invoke "backend" None)
     (setv (get repo :principal) (principal (. (resident repo) address) invoke.backend)))
   (setv calls []
+        (get repo :backend) (getattr invoke "backend" None)
         (get repo :policy) policy
         (get repo :calls) calls)
   (defn propose [prompt]

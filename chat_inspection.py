@@ -1,6 +1,8 @@
 """Read-only Articoder expressions available during a chat turn."""
+import json
 import operator
 import re
+from functools import lru_cache
 
 import hy
 from hy.models import Expression, Integer, Symbol
@@ -10,13 +12,15 @@ from chat_capabilities import capabilities
 from review_board import board, board_page
 from coder import coder
 from programs import clamp_goal, compile_form, operators
-from repo_files import project_root
+from repo_files import project_root, snapshot
 from repo_views import repo_expression
-from chat_coding import draft_checkout
+from chat_coding import draft_checkout, latest_job
+from list_forms import arities, list_call
+from work import observe, is_work_query
 
 
 ACTION = re.compile(r"^\s*\(\s*(?:eval|inspect)(?=[\s)])")
-TOKEN = re.compile(r'\s+|[()]|[-+*]|[0-9]{1,30}|[a-z][a-z0-9-]*|"(?:[^"\\\n]|\\["\\])*"')
+TOKEN = re.compile(r'\s+|[()\']|[-+*]|[0-9]{1,30}|[a-z][a-z0-9-]*|"(?:[^"\\\n]|\\["\\])*"')
 MATH = {**{str(k): v for k, v in operators.items()}, "+": operator.add, "-": operator.sub, "*": operator.mul}
 
 
@@ -53,7 +57,23 @@ def read_action(text):
 
 
 def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writable=True):
+    @lru_cache(maxsize=1)
+    def work_report():
+        job = latest_job(thread_id)
+        report = {}
+        if job:
+            request = json.loads((job / "request.json").read_text())
+            report = {k: request[k] for k in ("goal", "base", "plan") if k in request}
+            report["status"] = "running"
+            try:
+                report.update(json.loads((job / "run" / "report.json").read_text()))
+            except (FileNotFoundError, json.JSONDecodeError):
+                pass  # Launching, including workers predating atomic reports.
+        return report
+
     def evaluate(node):
+        if isinstance(node, hy.models.String):
+            return str(node)
         if isinstance(node, Integer):
             return int(node)
         if not isinstance(node, Expression) or not node or not isinstance(node[0], Symbol):
@@ -84,6 +104,12 @@ def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writa
                 return form("goal", "clamp", clamp_goal[hy.models.Keyword("contract")],
                             form("initial", clamp_goal[hy.models.Keyword("initial")]),
                             form("examples", clamp_goal[hy.models.Keyword("examples")]))
+        if is_work_query(node):
+            report = work_report()
+            state = {hy.models.Keyword("report"): report}
+            if name in {"todo", "guidelines"}:
+                state[hy.models.Keyword("snapshot")] = snapshot(project_root, report.get("base", "HEAD"))
+            return observe(node, state)
         if name == "read-since" and len(args) == 2 and isinstance(args[1], Integer):
             return board_page(project_root, backend, turn.actor, args[0], int(args[1]))
         if name in {"revisions", "files", "source", "changes", "diff"}:
@@ -92,8 +118,10 @@ def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writa
             params = clamp_goal[hy.models.Keyword("params")]
             run = compile_form(args[0], params)
             return run(dict(zip(params, [evaluate(n) for n in args[1:]])), None)
-        if name == "list":
-            return [evaluate(n) for n in args]
+        if name == "quote" and len(args) == 1:
+            return args[0]
+        if node[0] in arities:
+            return list_call(node[0], [evaluate(n) for n in args])
         if name in MATH and len(args) == 2:
             values = [evaluate(n) for n in args]
             if not all(type(v) is int for v in values):
@@ -103,5 +131,5 @@ def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writa
 
     result = source_of(hy.as_model(evaluate(read_action(text))))
     if len(result.encode()) > 8192:
-        raise ValueError("Inspection result exceeds 8 KiB. Request a smaller source excerpt.")
+        raise ValueError("Inspection result exceeds 8 KiB. Request a smaller range.")
     return result

@@ -5,7 +5,7 @@
 (import releases [open-store revision])
 (import researcher [trial search-tasks variation-policy])
 (import audit [model-call disposition])
-(import inference [CallBudget])
+(import inference [CallBudget meter])
 (import runtime [run-demo])
 
 (defn repair-benchmark [store task invoke budget]
@@ -18,12 +18,15 @@
   {:contract contract :examples [contract] :judge judge})
 
 (defn coder-repository [store initial suite invoke budget]
+  (setv calls [])
   (defn judge [revision goal] ((get goal :judge) (get revision :id)))
   (defn edit [repo goal evidence]
     (setv parent (get repo :history -1)
           prompt (.join "\n" [(get goal :contract) "Revise the following coder. Return its complete definition." grammar (get parent :source) evidence]))
     (.reserve budget)
     (setv call (model-call invoke variation-policy prompt (. (or (.get current) (resident repo)) address) "revise-coder"))
+    (setv (get call "usd") (meter call variation-policy))
+    (.append calls call)
     (when (in "error" call) (raise (RuntimeError (get call "error"))))
     (try
       (setv child (commit-agent! store (get call "source") (get parent :id)))
@@ -34,7 +37,7 @@
     (revision store child))
   (setv root (revision store initial))
   (when (!= (get root :name) "agent/coder") (raise (ValueError "Expected a coder revision.")))
-  {:principal (principal None (getattr invoke "backend" "local")) :store store :goal suite :history [root] :judge judge :edit edit :base-index 0
+  {:principal (principal None (getattr invoke "backend" "local")) :backend (getattr invoke "backend" None) :calls calls :store store :goal suite :history [root] :budget budget :judge judge :edit edit :base-index 0
    :label "coder " :failures None :strategy ""})
 
 (setv evolution '(defagent evolve [repo suite] (evolve-coder! repo suite) repo))

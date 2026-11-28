@@ -21,12 +21,12 @@
       (git root "rev-parse" "--verify" "HEAD^{commit}"))
     (except [FileNotFoundError ValueError] None)))
 
-(defn candidate-tree [root base source]
+(defn candidate-tree [root base source [path None] [mode "100644"]]
   (with [folder (TemporaryDirectory)]
     (setv env (| (dict os.environ) {"GIT_INDEX_FILE" (str (/ (Path folder) "index"))})
           blob (git root "hash-object" "-w" "--stdin" :data source))
     (git root "read-tree" base :env env)
-    (git root "update-index" "--cacheinfo" f"100644,{blob},coder.arti" :env env)
+    (git root "update-index" #* (if path ["--add"] []) "--cacheinfo" mode blob (or path "coder.arti") :env env)
     (git root "write-tree" :env env)))
 
 (defn verify-author [root commit address]
@@ -36,6 +36,15 @@
   (when (not (in "gpgsig -----BEGIN SSH SIGNATURE-----" (.splitlines header)))
     (raise (ValueError "Expected an SSH-signed Articoder commit.")))
   (git root #* (signer address) "verify-commit" commit))
+
+(defn signed-commit [root base tree message address]
+  (setv name (get (.split address "@") 0)
+        env (| (dict os.environ) {"GIT_AUTHOR_NAME" name "GIT_AUTHOR_EMAIL" address
+                                  "GIT_COMMITTER_NAME" name "GIT_COMMITTER_EMAIL" address})
+        commit (git root #* (signer address True) "commit-tree" "-S" tree "-p" base
+                    :env env :data (+ message "\n")))
+  (verify-author root commit address)
+  commit)
 
 (defn publish-branch [root ref base tree message [address "coder@progp.test"] * [legacy False]]
   (defn existing []
@@ -50,12 +59,7 @@
         (verify-author root tip address))
       tip))
   (or (existing)
-      (do (setv name (get (.split address "@") 0)
-                env (| (dict os.environ) {"GIT_AUTHOR_NAME" name "GIT_AUTHOR_EMAIL" address
-                                          "GIT_COMMITTER_NAME" name "GIT_COMMITTER_EMAIL" address})
-                commit (git root #* (signer address True) "commit-tree" "-S" tree "-p" base
-                            :env env :data (+ message "\n")))
-          (verify-author root commit address)
+      (do (setv commit (signed-commit root base tree message address))
           (try (git root "update-ref" ref commit (* "0" (len commit)))
                (except [error ValueError] (return (or (existing) (raise error)))))
           commit)))
