@@ -47,11 +47,12 @@ def subscription_client(*, prompt_limit=4096):
                 "-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"',
                 "-c", 'web_search="disabled"', "-c", "model_reasoning_effort=" + json.dumps(policy["effort"]),
                 "--model", policy["model"], "-"]
+        timeout = 300 if policy["effort"] in ("high", "xhigh") else 90
         try:
             with tempfile.TemporaryDirectory(prefix="articoder-proposal-") as workdir:
                 transport_event("codex.request", args=args, instructions=instructions.read_text())
                 run = subprocess.run(args, cwd=workdir, env=env, input=prompt,
-                                     capture_output=True, text=True, timeout=90)
+                                     capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired as error:
             codex_events(error.stdout or "")
             transport_event("codex.timeout", seconds=error.timeout)
