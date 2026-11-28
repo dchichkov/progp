@@ -7,7 +7,7 @@
 (import releases [open-store revision encode])
 (import git_publish [experiment-base project])
 (import runtime [run-demo])
-(import activity [model-call disposition])
+(import audit [model-call disposition])
 (import concurrent.futures [ThreadPoolExecutor])
 (import contextlib [closing])
 (import itertools [product])

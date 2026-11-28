@@ -5,7 +5,7 @@
 (import tempfile [NamedTemporaryFile])
 (import pathlib [Path])
 (import agent_forms [source-of])
-(import activity [Journal disposition model-call])
+(import audit [Journal disposition model-call])
 (import inference [meter standard])
 (import mail_store [open-mail prepare-turn! read-since send! subscribe! turn-notices])
 (import project_forms [read-response])

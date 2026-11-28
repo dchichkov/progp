@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
-from activity import transport_event
+from activity import record_codex_event, transport_event
 
 
 def codex_events(output):
@@ -16,16 +16,7 @@ def codex_events(output):
             transport_event("codex.invalid_json")
             events.append({"type": "invalid_json"})
             continue
-        kind = event.get("type")
-        fields = {key: event[key] for key in ("thread_id", "usage") if key in event}
-        if "item" in event:
-            item = event["item"]
-            fields["item"] = {key: item[key] for key in ("type", "id") if key in item}
-            if item.get("type") == "agent_message":
-                fields["item"]["text"] = item.get("text")
-        if kind in ("error", "turn.failed"):
-            fields["message"] = event.get("message") or (event.get("error") or {}).get("message")
-        transport_event("codex." + str(kind), **fields)
+        record_codex_event(event)
         events.append(event)
     return events
 

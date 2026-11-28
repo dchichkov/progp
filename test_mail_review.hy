@@ -5,7 +5,7 @@
 (import tempfile [TemporaryDirectory])
 (import threading [Barrier])
 (import agent_forms [source-of])
-(import activity [Journal])
+(import audit [Journal])
 (import mail_store [open-mail prepare-turn! read-since send! subscribe!])
 (import project_fixture [mail-fixture])
 (import project_review [board coder-address reviewer-address review-exchange reply turn!])

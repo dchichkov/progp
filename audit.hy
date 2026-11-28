@@ -1,0 +1,152 @@
+"The model activity journal. Each invocation owns its SQLite connection."
+(import argparse json os sqlite3 tempfile time)
+(import contextlib [closing])
+(import contextvars [ContextVar])
+(import datetime [datetime timezone])
+(import pathlib [Path])
+(import uuid [uuid4])
+
+(setv _active-call (ContextVar "articoder_activity_call" :default None)
+      POLICY-FIELDS #("model" "tier" "effort" "cache_key" "document_context")
+      REPLY-FIELDS #("source" "error" "model" "service_tier" "id" "usage" "subscription" "fixture"))
+
+(defn now [] (.isoformat (datetime.now timezone.utc) :timespec "microseconds"))
+
+(defn select-fields [record names]
+  (dfor key names :if (in key record) key (get record key)))
+
+(defn transport-event [kind #** fields]
+  "Record the public protocol fields supplied by a transport adapter."
+  (setv active (.get _active-call))
+  (when (is-not active None)
+    (setv [db call-id] active)
+    (.execute db "INSERT INTO events(call_id,at,kind,data) VALUES(?,?,?,?)"
+              [call-id (now) kind (json.dumps fields :ensure-ascii False)]))
+  None)
+
+(defn record-codex-event [event]
+  (setv kind (.get event "type")
+        fields (select-fields event ["thread_id" "usage"]))
+  (when (in "item" event)
+    (setv item (get event "item")
+          public (select-fields item ["type" "id"]))
+    (when (= (.get item "type") "agent_message")
+      (setv (get public "text") (.get item "text")))
+    (setv (get fields "item") public))
+  (when (in kind ["error" "turn.failed"])
+    (setv (get fields "message") (or (.get event "message") (.get (or (.get event "error") {}) "message"))))
+  (transport-event (+ "codex." (str kind)) #** fields))
+
+(defn record-api-request [payload]
+  ;; The call row already holds the prompt. Only these settings belong in the event.
+  (transport-event "api.request" #** (select-fields payload
+    ["instructions" "tools" "tool_choice" "text" "model" "service_tier" "reasoning"
+     "prompt_cache_key" "store" "max_output_tokens"])))
+
+(defn record-api-item [item]
+  (transport-event "api.item" :type (.get item "type") :id (.get item "id"))
+  (when (= (.get item "type") "message")
+    (for [part (.get item "content" [])]
+      (setv kind (.get part "type"))
+      (when (in kind ["output_text" "refusal"])
+        (transport-event "api.message" :type kind :text (.get part (if (= kind "output_text") "text" "refusal")))))))
+
+(defclass Journal []
+  (defn __init__ [self invoke path backend]
+    (setv self.invoke invoke  self.path (.resolve (Path path))  self.backend backend)
+    ;; The database also contains the inputs to private turns.
+    (os.close (os.open self.path (| os.O_CREAT os.O_WRONLY) 0o600))
+    (with [db (closing (.connect self))]
+      (.executescript db "
+        CREATE TABLE IF NOT EXISTS calls (
+          id TEXT PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT, seconds REAL,
+          backend TEXT NOT NULL, actor TEXT, stage TEXT, policy TEXT NOT NULL, input TEXT NOT NULL,
+          status TEXT NOT NULL, response TEXT, error TEXT, decision TEXT, detail TEXT);
+        CREATE TABLE IF NOT EXISTS events (
+          seq INTEGER PRIMARY KEY, call_id TEXT NOT NULL REFERENCES calls(id),
+          at TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS events_by_call ON events(call_id,seq);"))
+    None)
+
+  (defn connect [self]
+    (sqlite3.connect self.path :timeout 15 :isolation-level None))
+
+  (defn __call__ [self policy prompt * [actor None] [stage None]]
+    (setv call-id (. (uuid4) hex) start (time.monotonic))
+    (with [db (closing (.connect self))]
+      (.execute db "INSERT INTO calls(id,started_at,backend,actor,stage,policy,input,status)
+                    VALUES(?,?,?,?,?,?,?,'started')"
+                [call-id (now) self.backend actor stage (json.dumps (select-fields policy POLICY-FIELDS)) prompt])
+      (setv token (.set _active-call #(db call-id)))
+      (try
+        (setv reply (self.invoke policy prompt)
+              status (if (in "error" reply) "failed" "returned")
+              response (json.dumps (select-fields reply REPLY-FIELDS) :ensure-ascii False))
+        (.execute db "UPDATE calls SET finished_at=?,seconds=?,status=?,response=?,error=? WHERE id=?"
+                  [(now) (- (time.monotonic) start) status response (.get reply "error") call-id])
+        {#** reply "activity_id" call-id}
+        (except [exc BaseException]
+          (setv status (if (isinstance exc Exception) "failed" "interrupted"))
+          (.execute db "UPDATE calls SET finished_at=?,seconds=?,status=?,error=? WHERE id=?"
+                    [(now) (- (time.monotonic) start) status f"{(. (type exc) __name__)}: {exc}" call-id])
+          (setv exc.activity-id call-id)
+          (raise))
+        (finally (.reset _active-call token))))))
+
+(defn model-call [invoke policy prompt actor stage]
+  (if (isinstance invoke Journal)
+      (invoke policy prompt :actor actor :stage stage)
+      (invoke policy prompt)))
+
+(defn disposition [invoke reply decision [detail None]]
+  (when (and (isinstance invoke Journal) (in "activity_id" reply))
+    (with [db (closing (.connect invoke))]
+      (.execute db "UPDATE calls SET decision=?,detail=? WHERE id=?"
+                [decision detail (get reply "activity_id")])))
+  None)
+
+(defn demo-journal [invoke backend name]
+  (setv root (Path ".articoder-runs"))
+  (.mkdir root :exist-ok True)
+  (setv directory (Path (tempfile.mkdtemp :prefix (+ name "-") :dir root))
+        journal (Journal invoke (/ directory "activity.sqlite3") backend))
+  (print f"Model activity: {journal.path}" :flush True)
+  journal)
+
+(defn open-history [path]
+  (setv db (sqlite3.connect (+ (.as-uri (.resolve (Path path))) "?mode=ro") :uri True)
+        db.row-factory sqlite3.Row)
+  db)
+
+(defn inspect-call [path call-id]
+  "Read a recorded attempt and its ordered protocol events, or return None for an unknown ID."
+  (with [db (closing (open-history path))]
+    (setv row (.fetchone (.execute db "SELECT * FROM calls WHERE id=?" [call-id])))
+    (when (is row None) (return None))
+    (setv item (dict row))
+    (for [key ["policy" "response"] :if (is-not (get item key) None)]
+      (setv (get item key) (json.loads (get item key))))
+    (setv (get item "events")
+          (lfor [at kind data] (.execute db "SELECT at,kind,data FROM events WHERE call_id=? ORDER BY seq" [call-id])
+                {"at" at "kind" kind "data" (json.loads data)}))
+    item))
+
+(defn main []
+  (setv cli (argparse.ArgumentParser :description "Inspect recorded Articoder model traffic."))
+  (.add-argument cli "database" :type Path)
+  (.add-argument cli "--id" :help "show the complete input, response and protocol events for this call")
+  (setv args (.parse-args cli))
+  (if args.id
+      (let [item (inspect-call args.database args.id)]
+        (when (is item None) (.exit cli 1 "Unknown call ID.\n"))
+        (print (json.dumps item :ensure-ascii False :indent 2)))
+      (with [db (closing (open-history args.database))]
+        (print "CALL ID  UTC START  BACKEND  ACTOR  STAGE  STATUS  DECISION  INPUT TOKENS  OUTPUT TOKENS  CACHED INPUT")
+        (for [row (.execute db "SELECT id,started_at,backend,actor,stage,status,decision,
+                  json_extract(response,'$.usage.input_tokens'), json_extract(response,'$.usage.output_tokens'),
+                  coalesce(json_extract(response,'$.usage.cached_input_tokens'),
+                           json_extract(response,'$.usage.input_tokens_details.cached_tokens'))
+                  FROM calls ORDER BY rowid")]
+          (print (.join "  " (gfor value row (if (is value None) "-" (str value)))))))))
+
+(when (= __name__ "__main__") (main))

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-from activity import demo_journal, transport_event
+from activity import demo_journal, record_api_item, record_api_request, transport_event
 
 
 def read_reply(result):
@@ -34,7 +34,7 @@ def sol_client(key, *, prompt_limit=4096, output_limit=1024):
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             method="POST",
         )
-        transport_event("api.request", **{k: v for k, v in payload.items() if k != "input"})
+        record_api_request(payload)
         try:
             with urlopen(request, timeout=90) as response:
                 transport_event("api.http", status=getattr(response, "status", None),
@@ -48,12 +48,7 @@ def sol_client(key, *, prompt_limit=4096, output_limit=1024):
         call = {name: result.get(name) for name in ("model", "service_tier", "usage", "id")}
         transport_event("api.response", status=result.get("status"), **call)
         for item in result.get("output", []):
-            transport_event("api.item", type=item.get("type"), id=item.get("id"))
-            if item.get("type") == "message":
-                for part in item.get("content", []):
-                    kind = part.get("type")
-                    if kind in ("output_text", "refusal"):
-                        transport_event("api.message", type=kind, text=part.get("text" if kind == "output_text" else "refusal"))
+            record_api_item(item)
         return {**call, **read_reply(result)}
 
     return invoke

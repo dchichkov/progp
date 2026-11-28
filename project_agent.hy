@@ -9,7 +9,7 @@
 (import project_forms [acceptance context-paths edits literal milestone parts read-response])
 (import repo_files [project-root read-file snapshot])
 (import runtime [backend-options live-client])
-(import activity [Journal disposition model-call])
+(import audit [Journal disposition model-call])
 
 (setv policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."

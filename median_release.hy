@@ -2,7 +2,7 @@
 (import releases [open-store commit! revision lineage evidence version deployments rollback! pin inspect-revision])
 (import parallel [median-goal demo])
 (import runtime [sol-client])
-(import activity [demo-journal])
+(import audit [demo-journal])
 (import argparse sqlite3)
 (import contextlib [closing])
 (import pathlib [Path])
