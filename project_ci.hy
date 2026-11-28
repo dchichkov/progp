@@ -44,8 +44,9 @@
           command ["/usr/bin/sandbox-exec" "-p" profile (str python) "-m" "hy" "-c" runner #* modules])
     (with [child (subprocess.Popen command :cwd source :env env :stdin subprocess.DEVNULL
                                   :stdout log :stderr subprocess.STDOUT :start-new-session True)]
-      (try (.wait child :timeout 60)
-           (except [subprocess.TimeoutExpired] (raise (RuntimeError "Project CI timed out.")))
+      (setv timeout (if (> (len modules) 1) 180 60))
+      (try (.wait child :timeout timeout)
+           (except [subprocess.TimeoutExpired] (raise (RuntimeError f"Project CI timed out after {timeout}s running {(len modules)} test modules.")))
            (finally
              (try (os.killpg child.pid signal.SIGKILL) (except [ProcessLookupError] None)))))
     (.seek log (max 0 (- (.tell log) 10000)))
