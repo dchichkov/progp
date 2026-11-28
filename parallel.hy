@@ -3,7 +3,8 @@
 (import programs [repository evaluate])
 (import inference [configure standard])
 (import runtime [run-demo])
-(import concurrent.futures [ThreadPoolExecutor])
+(import prog_library)
+(import prog_search [pmap])
 (import copy [deepcopy])
 (import itertools [product])
 (import time)
@@ -21,28 +22,33 @@
                [(dict shared :model "gpt-6-sol" :tier "flex") "Consider both ties and permutations."]])
 
 (defn fork [repo n]
-  (setv pool (get repo :workers))
-  (when (not (<= 1 n (len pool))) (raise (ValueError "Choose a fork count within the worker pool.")))
+  (when (not (and (is (type n) int) (<= 1 n 128)))
+    (raise (ValueError "Choose an integer fork count from 1 to 128.")))
+  (setv pool (get repo :workers)
+        size (len pool))
+  (when (= size 0)
+    (raise (ValueError "Choose a nonempty worker pool.")))
   (setv branches [])
-  (for [[index [policy strategy]] (enumerate (cut pool 0 n) 1)]
-    (setv history (deepcopy (get repo :history))
+  (for [index (range n)]
+    (setv [policy strategy] (get pool (% index size))
+          history (deepcopy (get repo :history))
           branch (dict repo)
           (get branch :principal) (._replace (resident repo) :address (fresh-address))
           (get branch :history) history
           (get branch :base-index) (- (len history) 1)
-          (get branch :label) f"fork-{index} "
-          (get branch :strategy) strategy)
-    (.append branches (configure branch (get repo :invoke) policy)))
+          (get branch :label) f"fork-{(+ index 1)} "
+          (get branch :strategy) strategy
+          branch (configure branch (get repo :invoke) policy))
+    (.append branches branch))
   branches)
 
 (defn parallel-map [develop branches]
-  (defn attempt [branch]
+  (defn run [branch]
     (try (develop branch)
          (except [error [RuntimeError ValueError]]
            (setv (get branch :error) (str error))
            branch)))
-  (with [pool (ThreadPoolExecutor :max-workers (len branches))]
-    (list (.map pool attempt branches))))
+  (pmap run branches))
 
 (defn evaluator [goal]
   (setv holdout (dict goal) (get holdout :examples) (get goal :holdout))
@@ -77,11 +83,8 @@
                :rank rank :policy (get winner :policy) :calls (get winner :calls)}))
 
 (defagent parallel-coder [repo goal n]
-  (best
-    (parallel-map
-      (fn [branch] (coder branch goal))
-      (fork repo n))
-    (evaluator goal)))
+  ((prog_library.library "search" {"fork" fork "best" best "pmap" parallel-map})
+   repo goal n coder (evaluator goal)))
 
 (defn demo [invoke]
   (setv repo (repository None median-goal) (get repo :invoke) invoke (get repo :workers) workers

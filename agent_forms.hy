@@ -268,7 +268,7 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
                   evidence (compile-evidence (get args 2) subject form expr scope operand))
             (defn repair [repo env]
               (setv goal (target repo env))
-              (when (isinstance goal list) (raise (ValueError "Revise one goal at a time.")))
+              (when (isinstance goal list) (setv goal (first-failing-goal repo goal)))
               (satisfies? repo goal)
               (revise! repo goal (evidence repo goal env)))
             repair)

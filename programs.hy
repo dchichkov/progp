@@ -107,10 +107,20 @@
       (raise (ValueError "Subgoals must share the program signature."))
     True (evaluate (get repo :history -1) goal)))
 
+(defn checked? [repo goal]
+  (and (is-not (.get repo ':failures) None)
+       (= goal (.get repo ':checked-goal))
+       (is (get repo :history -1) (.get repo ':checked-revision))))
+
 (defn first-failing-goal [repo goals]
-  (when (not (isinstance goals list)) (raise (ValueError "Expected a suite of goals.")))
-  (for [goal goals]
-    (when (failures-for repo goal) (return goal)))
+  "Return the first failing leaf, left to right, from a goal or a nested suite."
+  (defn leaves [goal]
+    (if (isinstance goal list)
+      (for [part goal leaf (leaves part)] (yield leaf))
+      (yield goal)))
+  (for [goal (leaves goals)]
+    (when (if (checked? repo goal) (get repo :failures) (failures-for repo goal))
+      (return goal)))
   (raise (ValueError "The suite has no failing goal.")))
 
 (defn test! [repo [goal None]]
@@ -130,9 +140,7 @@
   (for [failure failures] (print f"{label}  {failure}" :flush True)))
 
 (defn satisfies? [repo goal]
-  (when (or (is (get repo :failures) None) (!= goal (.get repo ':checked-goal))
-            (is-not (get repo :history -1) (.get repo ':checked-revision)))
-    (test! repo goal))
+  (when (not (checked? repo goal)) (test! repo goal))
   (not (get repo :failures)))
 
 (defn diagnose [repo] (.join "\n" (get repo :failures)))
@@ -155,5 +163,7 @@
   (setv history (get repo :history))
   (when (= (remaining-repairs repo) 0)
     (raise (RepairLimit "Repair limit reached after three proposals.")))
-  (.append history ((.get repo ':edit propose-body) repo goal diagnosis))
+  ;; Checked plans pass a leaf explicitly; direct callers can also pass a suite.
+  (setv target (if (isinstance goal list) (first-failing-goal repo goal) goal))
+  (.append history ((.get repo ':edit propose-body) repo target diagnosis))
   (setv (get repo :failures) None))
