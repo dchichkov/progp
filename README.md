@@ -311,6 +311,28 @@ The runtime supplies each sender’s address. `mail.sqlite3` records each messag
 
 The harness prints the exchange and writes an operator transcript, `mail-review.json`, with the exact notices, replies and usage. Its `board` list contains only topic posts. The [abstract example](abstract/README.md#a-goal-arrives-by-mail) shows how the same pattern can feed a goal to `prog`. Git export of shared boards remains a proposal inspired by [lore’s archives](https://www.kernel.org/lore.html).
 
+### Operator mail in the Codex terminal
+
+Start the terminal adapter with a sandbox inspection as its first turn. The optional mail directory keeps the conversation and exported receipts across launches.
+
+```sh
+.venv/bin/python codex_tui_fixture.py --mail-dir .articoder-runs/operator --goal '(sandbox inspect)'
+```
+
+Enter these forms directly in the terminal. They run locally without a model call.
+
+```lisp
+(sandbox inspect)
+(sandbox (test clamp (min upper (max lower value))))
+(review-request (revision "7215786") (expect (backend-calls (repair already-correct)) 0))
+```
+
+Inspection reads the project README and attempts to create a private scratch file under the worker’s Codex profile. Its reply reports the two observations and the configured network setting. The test form runs the supplied expression against the six clamp examples in a fresh sandboxed interpreter and returns the counts.
+
+The review form opens the CLI’s native question dialog. The renderer supplies the English question and choices for this claim. The operator sends back `(review covered)`, `(review missing-test)`, or `(review unsure)`. The adapter uses Articoder’s direct-mail store for requests and replies. Each `notice` includes the sender, message ID and parent ID. Worker results come from `sandbox@progp.test`. Human verdicts come from `operator@progp.test`.
+
+To export a verdict with message ID 6, enter `(save-review! 6)`, substituting the ID from your own review. The terminal requests write permission for the exact destination `review-6.sexp`. On approval, a new worker creates that file exclusively. Denial returns a Lisp notice. Grants apply to this one operation. The worker uses `codex sandbox --include-managed-config` with read access and networking disabled. Its export profile adds write access to that one path. The adapter itself needs ordinary write access to its mail directory.
+
 ### Inspect model activity
 
 The project harness writes `activity.sqlite3` in its output directory. The serial, parallel and researcher commands print the path to their own run journal. Fixtures use the same format and carry the `fixture` backend label.
