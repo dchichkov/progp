@@ -1,4 +1,4 @@
-(import unittest)
+(import json shutil subprocess unittest)
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory])
 (import unittest.mock [patch])
@@ -6,7 +6,8 @@
 (import git_publish [git])
 (import inference [configure standard])
 (import programs [clamp-goal repository])
-(import project_agent [experiment prove-gap!])
+(import project_agent [attempt! experiment prove-gap!])
+(import project_ci [runner])
 (import project_forms [edits read-response])
 (import repo_files [read-file])
 
@@ -58,6 +59,17 @@
                   (edits '(edits (replace "code.hy" "1" "2") (create "extra.hy" "new"))
                          self.root selected test)))
 
+  (defn test-import-error-is-not-a-failing-case [self]
+    (defn run-test [source]
+      (.write-text (/ self.root "test_receipt.hy") source)
+      (setv child (subprocess.run [(shutil.which "hy") "-c" runner "test_receipt"]
+                    :cwd self.root :capture-output True :text True))
+      (.assertEqual self 1 child.returncode child.stderr)
+      (json.loads (.removeprefix (get (.splitlines child.stdout) -1) "ARTICODER-RESULT ")))
+    (.assertEqual self (run-test "undefined-placeholder") {"tests" 0 "passed" False "failed" False})
+    (.assertEqual self (run-test "(import unittest) (defclass C [unittest.TestCase] (defn test-goal [self] (.fail self)))")
+                  {"tests" 1 "passed" False "failed" True}))
+
   (defn test-malformed-test-is-repairable [self]
     (setv prompts [] replies (iter ["(acceptance \"test_gap.hy\" \"(\")"
                                     "(acceptance \"test_gap.hy\" \"corrected test\")"]))
@@ -72,6 +84,17 @@
     (.assertIn self "missing )" (get prompts 1))
     (.assertEqual self "corrected test" (.read-text (/ self.root name)))
     (.assertEqual self "expected 2, got 1" (get context "failure")))
+
+  (defn test-retry-when-acceptance-runs-fewer-cases [self]
+    (setv run {:checkout self.root :report {"red" {"tests" 2} "baseline" {"tests" 1}
+                                             "attempts" [] "requests" []}
+               :invoke (fn [policy prompt] {"fixture" True "source" "(edits (replace \"code.hy\" \"1\" \"2\"))"})}
+          context {"sources" {"code.hy" "(setv value 1)\n"}})
+    (with [check (patch "project_agent.check_project"
+                        :return_value {"passed" True "failed" False "tests" 1 "log" "OK"})]
+      (.assertIsNone self (attempt! run context "test_goal.hy" ["test_base"]))
+      (.assertEqual self check.call_count 1))
+    (.assertEqual self (.read-text (/ self.root "code.hy")) "(setv value 1)\n"))
 
   (defn test-bootstrap-publication-and-continuation [self]
     (setv out (/ self.folder "run") calls [])
@@ -97,14 +120,22 @@
     (.assertEqual self "" (git self.root "status" "--porcelain"))
     (.assertEqual self "value" (git self.root "show" "review/result:extra.hy"))
     (setv previous (/ out "report.json"))
+    (git self.root "branch" "-f" "review/result" "HEAD")
     (defn stop [policy prompt]
       (.assertIn self "Then return three" prompt)
       {"error" "end of test"})
     (with [(patch "project_agent.check_project" :return_value {"tests" 1 "passed" True "failed" False "log" "OK"})]
       (setv early (experiment self.root "HEAD" None "" stop (/ self.folder "early") previous)
-            following (experiment self.root "review/result" None "" stop (/ self.folder "following") previous)))
+            following (experiment self.root None None "" stop (/ self.folder "following") previous)))
     (.assertEqual self [] (get early "requests"))
+    (.assertEqual self (get report "commit") (get following "base"))
     (.assertEqual self "end of test" (get following "error"))
-    (.assertFalse self (.exists (/ self.folder "following" "change.patch")))))
+    (.assertFalse self (.exists (/ self.folder "following" "change.patch")))
+    (.clear calls)
+    (with [(patch "project_agent.check_project" :side_effect check)]
+      (setv conflict (experiment self.root "HEAD" None "Return two" propose (/ self.folder "conflict") :branch "main")))
+    (.assertEqual self (get conflict "status") "failed")
+    (.assertIn self "already exists" (get conflict "error"))
+    (.assertEqual self (get report "base") (git self.root "rev-parse" "main"))))
 
 (when (= __name__ "__main__") (unittest.main))

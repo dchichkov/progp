@@ -26,17 +26,9 @@
   (when (is cost None) (raise (RuntimeError "Missing inference price or usage.")))
   (read-response (get reply "source")))
 
-(defn checked [root modules]
-  (setv evidence (check-project root modules))
-  (when (not (or (get evidence "passed") (get evidence "failed")
-                 (and (= (.get evidence "code") 1)
-                      (any (gfor tag ["SyntaxError:" "PrematureEndOfInput:" "LexException:" "HyMacroExpansionError:"]
-                                 (in tag (get evidence "log")))))))
-    (raise (RuntimeError (+ "CI did not complete a test run. " (get evidence "log")))))
-  evidence)
-
-(defn attempt! [run root context selected name modules baseline-count]
-  (setv report (get run :report) attempts (get report "attempts")
+(defn attempt! [run context name modules]
+  (setv root (get run :checkout) selected (get context "sources")
+        report (get run :report) attempts (get report "attempts")
         proposal (ask run "edit"
           "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. Existing tests and the acceptance test are frozen. Each attempt starts from the supplied sources."
           (| context {"previous_attempts" attempts}))
@@ -44,10 +36,10 @@
         attempt {"files" (list changes) "edits" (get report "requests" -1 "source")})
   (.append attempts attempt)
   (for [[path value] (.items changes)] (.write-bytes (/ root path) (.encode value)))
-  (setv target (checked root [(. (Path name) stem)]) (get attempt "acceptance") target)
-  (when (get target "passed")
-    (setv regression (checked root modules) (get attempt "regressions") regression)
-    (when (and (get regression "passed") (= (get regression "tests") baseline-count))
+  (setv target (check-project root [(. (Path name) stem)]) (get attempt "acceptance") target)
+  (when (and (get target "passed") (= (get target "tests") (get report "red" "tests")))
+    (setv regression (check-project root modules) (get attempt "regressions") regression)
+    (when (and (get regression "passed") (= (get regression "tests") (get report "baseline" "tests")))
       (return (list changes))))
   (for [path changes]
     (if (in path selected)
@@ -76,9 +68,8 @@
       (except [error ValueError]
         (setv feedback {"test_error" (str error)}) (continue)))
     (.write-bytes (/ root name) (.encode source))
-    (setv red (checked root [(. (Path name) stem)]) (get report "red") red (get report "test") name)
-    (when (and (get red "failed") (not (in "unittest.loader._FailedTest" (get red "log")))
-               (not (in "SyntaxError:" (get red "log"))))
+    (setv red (check-project root [(. (Path name) stem)]) (get report "red") red (get report "test") name)
+    (when (get red "failed")
       (return [name (| context {"acceptance" source "failure" (get red "log")})]))
     (.unlink (/ root name))
     (setv feedback {"previous_test" source "test_error" (get red "log")})
@@ -89,14 +80,14 @@
   (setv modules (lfor path files :if (and (not (in "/" path)) (.startswith path "test_")
                                           (in (. (Path path) suffix) [".hy" ".py"])) (. (Path path) stem)))
   (when (not modules) (raise (ValueError "No existing top-level unittest modules in this project.")))
-  (setv baseline (checked (get run :checkout) modules) (get run :report "baseline") baseline)
+  (setv baseline (check-project (get run :checkout) modules) (get run :report "baseline") baseline)
   (when (not (get baseline "passed")) (raise (ValueError "Existing regressions fail on the base commit.")))
   modules)
 
 (defn verified-patch! [run context name modules]
   (setv report (get run :report) root (get run :checkout))
   (for [_ (range 2)]
-    (try (setv changed (attempt! run root context (get context "sources") name modules (get report "baseline" "tests")))
+    (try (setv changed (attempt! run context name modules))
          (except [error ValueError]
            (.append (get report "attempts") {"rejected" (str error)}) (continue)))
     (when changed
@@ -141,34 +132,40 @@
     (publish-branch root (+ "refs/heads/" branch) base (git root "write-tree" :env env) message)))
 
 (defn experiment [root ref docs goal invoke out [after None] [branch None]]
-  (setv tree (snapshot root ref) base (get tree :commit)
-        documents (if (is docs None)
-                      (lfor path ["README.md" "GUIDELINES.md"] :if (in path (get tree :entries)) path)
-                      docs))
-  (when (not documents) (raise (ValueError "Specify a tracked project document with --doc.")))
   (.mkdir out :parents True :exist_ok False)
-  (setv report {"base" base "documents" documents "goal" goal "policy" policy
+  (setv report {"goal" goal "policy" policy
                 "requests" [] "attempts" [] "status" "failed"})
   (try
+    (setv prior (if after (json.loads (.read-text after)) {}))
+    (when after
+      (setv previous-patch (.decode (.read-bytes (/ after.parent "change.patch"))))
+      (when (or (!= (.get prior "status") "passed") (in "error" prior)
+                (!= (digest previous-patch) (.get prior "patch_sha256")))
+        (raise (ValueError "Previous report requires a successful run and its verified patch."))))
+    (setv tree (snapshot root (or ref (.get prior "commit") "HEAD")) base (get tree :commit)
+          (get report "base") base
+          (get report "documents") (if (is docs None)
+            (lfor path ["README.md" "GUIDELINES.md"] :if (in path (get tree :entries)) path) docs))
+    (when (not (get report "documents")) (raise (ValueError "Specify a tracked project document with --doc.")))
     (with [folder (TemporaryDirectory)]
       (setv checkout (/ (.resolve (Path folder)) "checkout"))
-      (git root "clone" "--quiet" "--no-local" "--no-checkout" "--" (str (get tree :root)) (str checkout))
+      (.mkdir checkout)
+      (git checkout "init" "--quiet")
+      (git checkout "fetch" "--quiet" "--no-tags" (str (get tree :root)) base)
       (git checkout "checkout" "--quiet" "--detach" base)
       (when after
-        (setv prior (json.loads (.read-text after)) patch (.decode (.read-bytes (/ after.parent "change.patch"))))
-        (when (or (!= (.get prior "status") "passed") (!= (digest patch) (.get prior "patch_sha256")))
-          (raise (ValueError "Previous report requires its verified patch.")))
         (git checkout "merge-base" "--is-ancestor" (get prior "base") base)
-        (git checkout "apply" "--reverse" "--check" "-" :data patch)
+        (git checkout "apply" "--reverse" "--check" "-" :data previous-patch)
         (setv goal (get prior "milestone" "next_goal") (get report "goal") goal
-              (get report "previous_patch") (digest patch)))
+              (get report "previous_patch") (get prior "patch_sha256")))
       (setv patch (project-coder {:snapshot tree :checkout checkout :invoke invoke :report report} goal))
       (.write-bytes (/ out "change.patch") (.encode patch))
-      (setv (get report "patch_sha256") (digest patch) (get report "status") "passed")
+      (setv (get report "patch_sha256") (digest patch))
       (when branch
         (setv (get report "commit") (publish-patch root base branch patch (get report "milestone" "claim"))
-              (get report "branch") branch)))
-    (except [error [OSError ValueError RuntimeError subprocess.SubprocessError]]
+              (get report "branch") branch))
+      (setv (get report "status") "passed"))
+    (except [error [OSError ValueError KeyError RuntimeError subprocess.SubprocessError]]
       (setv (get report "error") (str error)))
     (finally
       (setv (get report "estimated_usd")
@@ -182,21 +179,23 @@
         mode (.add-mutually-exclusive-group cli :required True)
         goals (.add-mutually-exclusive-group cli))
   (.add-argument cli "--root" :type Path :default project-root)
-  (.add-argument cli "--ref" :default "HEAD")
+  (.add-argument cli "--ref" :help "target commit (defaults to the previous published commit or HEAD)")
   (.add-argument cli "--doc" :action "append")
   (.add-argument goals "--goal" :default default-goal)
   (.add-argument goals "--after" :type Path :help "previous report whose patch is already in --ref")
   (.add-argument cli "--out" :required True :type Path :help "new directory for the report and accepted patch")
   (.add-argument cli "--branch" :help "also publish the tested patch to a local review branch")
-  (.add-argument mode "--fixture" :action "store_true")
+  (.add-argument mode "--fixture" :nargs "?" :const "coder" :choices ["coder" "ancestor"]
+                 :help "run an offline rehearsal (default: improve the coder)")
   (.add-argument mode "--key-file" :type Path)
   (setv args (.parse-args cli))
   (if args.fixture
-      (do (import project_fixture [fixture]) (setv invoke fixture))
+      (do (import project_fixture [coder-fixture fixture])
+          (setv invoke (if (= args.fixture "ancestor") fixture coder-fixture)))
       (setv invoke (sol-client (.strip (.read-text args.key_file)) :prompt_limit 98304 :output_limit 4096)))
   (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch))
   (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))
   (print (/ (.resolve args.out) "report.json"))
-  (when (or (in "error" report) (!= (get report "status") "passed")) (raise (SystemExit 1))))
+  (when (!= (get report "status") "passed") (raise (SystemExit 1))))
 
 (when (= __name__ "__main__") (main))

@@ -236,7 +236,14 @@ The Hy agent `project-coder` takes a goal and the committed project documents. B
 
 Each expression is a separate reply. The agent asks for an `(acceptance "test_name.hy" "…")` and runs it on the base commit. A failure inside the test establishes the missing behavior. The agent then freezes the test. An `(edits (replace "path.hy" "unique old text" "new text") (create "other.hy" "source"))` reply can change several files together. A fresh Hy interpreter runs the acceptance test, followed by the base revision’s top-level `test_*.hy` and `test_*.py` modules. When the selected documents include `GUIDELINES.md`, the final `(review "specific observation" 8)` records a qualitative judgment alongside the test results.
 
-Project-level CI uses the isolation runner in `project_ci.hy`, which currently requires `sandbox-exec`. On a supported host, run one live milestone from the project directory.
+To rehearse a bootstrap offline, start from the standard `coder.arti`. The fixture proposes a one-counterexample first attempt and preserves the full diagnosis on retry. Its acceptance test runs the real coder, records both repair prompts and checks the result. Project-level CI uses the active Hy installation and currently requires `sandbox-exec`.
+
+```sh
+hy project_agent.hy --fixture --out .articoder-runs/rehearsal --branch articoder/rehearsal
+git diff HEAD...articoder/rehearsal -- coder.arti test_coder_retry.hy
+```
+
+For a live milestone, give Sol a goal from the project directory.
 
 ```sh
 hy project_agent.hy --key-file ../API_KEY \
@@ -244,15 +251,17 @@ hy project_agent.hy --key-file ../API_KEY \
   --out .articoder-runs/first --branch articoder/first
 ```
 
-The run directory contains the base commit, model usage, test evidence and proposed next goal in `report.json`. A passing run also writes `change.patch` and checks that Git can apply it to the base. `--branch` publishes that result to a local review branch while preserving the current checkout and index. Each invocation needs a fresh output directory. To try the common-ancestor example offline, use `hy project_agent.hy --fixture --ref 18307df --out .articoder-runs/example`.
+The run directory contains the base commit, model usage, test evidence and proposed next goal in `report.json`. The agent checks that the frozen acceptance suite runs the same number of cases before and after the edit and that all base regressions still pass. It writes the verified `change.patch` and, when requested, publishes it to a local review branch. Each invocation needs a fresh output directory. The historical fixture can be replayed with `hy project_agent.hy --fixture ancestor --ref 18307df --out .articoder-runs/ancestor`.
 
-A second run can take the previous agent’s proposed goal directly. It checks that the selected revision descends from the prior base and contains the prior patch before it requests another milestone.
+A second run can take its goal and exact starting commit from the previous report. Even if the review branch moves, `--after` uses the recorded commit. For a patch-only report, apply and commit the patch first. The default target in that case is `HEAD`. An explicit `--ref` selects another target. The harness checks ancestry and patch presence before calling the model.
 
 ```sh
-hy project_agent.hy --key-file ../API_KEY --ref articoder/first \
+hy project_agent.hy --key-file ../API_KEY \
   --after .articoder-runs/first/report.json \
   --out .articoder-runs/second --branch articoder/second
 ```
+
+The target commit supplies the code being developed and tested. To run a reviewed change to the project driver itself, launch `project_agent.hy` from a checkout containing that change.
 
 In the first two live milestones, Sol wrote `(common-ancestor store left right)`, then used it to implement `(revision-diff store left right)`. Both functions are available from `releases.hy`. The latter returns the common base ID and two ordered lists of unified-diff lines, one for each tip. Its acceptance test opens SQLite in query-only mode to check the read-only contract. The next goal Sol recorded was a three-way merge preview that reports conflicts.
 
