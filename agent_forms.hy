@@ -4,7 +4,7 @@
 (import hy.models [Expression String Symbol List])
 (import owners [owner-address])
 (import work [document-forms examples :as work-forms goal-description queries is-work-query observe])
-(import list_forms [compile-value compile-write literal-form mutations reads :as list-reads writes :as list-writes])
+(import list_forms [compile-value compile-write literal-form mutations reads :as list-reads sequence-items writes :as list-writes])
 (import repo_files [read-file])
 (import programs [satisfies? diagnose revise! test! first-failing-goal])
 (import releases [intern-revision! revision])
@@ -14,15 +14,16 @@
 (setv grammar
   (+ "Return one bare (defagent name [repo param ...] Action* Result). Preserve the supplied signature when revising an agent.
 Action := (until (satisfies? repo G) Action+) | (unless (satisfies? repo G) Action+)
-       | (if (list? G) Action Action) | (for [part G] Action+) | (coder repo G) | (worker repo V ...)
+       | (if (list? G) Action Action) | (if (empty? V) Action Action) | (for [part G] Action+) | (coder repo G) | (worker repo V ...)
        | (revise! repo G Evidence) | (test! repo) | (evolve-coder! repo G) | (resolve! V V) | (send! Address '(note \"text\"))
 Result := repo | a bound repository | (worker V V ...) | (let [name V] Action* Result)
-V := a literal, a bound argument, [V ...], (issues), (first-failing-goal repo G), an agent call, (fork V) or (agent-at V 'coder).
+V := a literal, a bound argument, [V ...], (issues), (mail), (mail 'Pattern), (first-failing-goal repo G), an agent call, (fork V) or (agent-at V 'coder).
 (issues) lists the current actor's open private blockers. (resolve! id decision) resolves one as that actor.
 A Git project supplies fork and agent-at. Agent-at loads the checked coder definition from its revision.
 G is a goal value. (goal) yields the current goal. A worker is an agent supplied by the caller. A coder can call itself on a list element.
-Address := (identity), (identity worker), (supervisor), a bound address or a quoted email string. (identity) is the current actor. (supervisor) yields the immediate calling checked agent's effective address, or None at the outermost call. (mail) reads the current actor's recent private deliveries.
-Evidence := (mail) | (issues) | (identity) | (diagnose repo) | (first-failure repo) | (examples G) | (read-file repo \"path\") | (context Evidence Evidence)
+Address := (identity), (identity worker), (supervisor), a bound address or a quoted email string. (identity) is the current actor. (supervisor) yields the immediate calling checked agent's effective address, or None at the outermost call. (mail) reads the current actor's recent private deliveries; (mail 'Pattern) keeps only notices whose body matches the quoted pattern.
+Worker example: (defagent worker [repo goal] (if (empty? (mail '(resolved _))) (send! (supervisor) '(blocked \"Review needed\" \"How should I proceed?\")) (revise! repo goal (mail '(resolved _)))) repo)
+Evidence := (mail) | (mail 'Pattern) | (issues) | (identity) | (diagnose repo) | (first-failure repo) | (examples G) | (read-file repo \"path\") | (context Evidence Evidence)
 On a coder repository, (evolve-coder! repo G) calls the current coder on the first failing benchmark goal.
 unless tries once; until repeats while failing. Each repair receives the goal, current code and grammar.\nRead-only work values (or a local bound to one) can be repair evidence. Optional numeric arguments select a 1-based start and count: " (.join " " (map source-of work-forms))
      "\nList operations and writable project fork actions: " (.join " " (map source-of (+ list-reads list-writes)))))
@@ -34,6 +35,17 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
 (defn call? [form prefix arity]
   (and (isinstance form Expression) (= (len form) arity)
        (= (cut form 0 (len prefix)) prefix)))
+
+(defn compile-mail [form]
+  (when (= form '(mail))
+    (return (fn [repo env] (private-mail (.get current)))))
+  (when (not (and (call? form '(mail) 2) (call? (get form 1) '(quote) 2)))
+    (raise (ValueError "Expected (mail) or (mail 'pattern).")))
+  (import abstract.mail [matches?])
+  (setv pattern (get form 1 1))
+  (fn [repo env]
+    (lfor notice (private-mail (.get current))
+          :if (matches? pattern (get notice -1)) notice)))
 
 (defn data-evidence [value]
   (defn public [v]
@@ -61,7 +73,9 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
       (fn [repo goal [env None]]
         (when (in (get form 0) document-forms) (setv (get repo :read-document) True))
         (source-of (observe form repo :goal goal :plan plan :step step)))
-    (= form '(mail)) (fn [repo goal [env None]] (source-of (hy.as-model (private-mail (.get current)))))
+    (and (isinstance form Expression) form (= (get form 0) 'mail))
+      (do (setv getter (compile-mail form))
+          (fn [repo goal [env None]] (source-of (hy.as-model (getter repo env)))))
     (= form '(issues)) (fn [repo goal [env None]] (source-of (hy.as-model (open-issues (.get current)))))
     (= form '(identity)) (fn [repo goal [env None]] (. (.get current) address))
     (= form '(diagnose repo)) (fn [repo goal [env None]] (diagnose repo))
@@ -164,7 +178,7 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
               (when (not (isinstance worker Agent)) (raise (ValueError "Expected an agent.")))
               (or worker.address (. (.get current) address)))
             worker-address)
-      (= expr '(mail)) (fn [repo env] (private-mail (.get current)))
+      (= op 'mail) (compile-mail expr)
       (= expr '(issues)) (fn [repo env] (open-issues (.get current)))
       (call? expr '(resolve!) 3)
         (do (setv ident (operand (get args 0)) decision (operand (get args 1)))
@@ -192,6 +206,9 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
                 (when (is before (get repo :history -1))
                   (raise (ValueError "Repair made no revision.")))))
             guard)
+      (and (= op 'if) (= (len args) 3) (call? (get args 0) '(empty?) 2))
+        (do (setv value (operand (get args 0 1)) yes (action (get args 1) scope) no (action (get args 2) scope))
+            (fn [repo env] ((if (not (sequence-items (value repo env))) yes no) repo env)))
       (and (= op 'if) (= (len args) 3) (call? (get args 0) '(list?) 2) (bound (get args 0 1)))
         (do (setv subject (get args 0 1) yes (action (get args 1) scope) no (action (get args 2) scope))
             (fn [repo env] ((if (isinstance (get env subject) list) yes no) repo env)))
@@ -269,7 +286,7 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
 (defn read-agent [source]
   ;; Address and note strings may contain punctuation. Outside literals only the plan alphabet is valid.
   (when (not (and (<= (len source) 1024) (<= (.count source "(") 48)
-                  (re.fullmatch #[[(?:[a-z!?()'\[\]\s-]|(?<![\w-])[0-9]+(?![\w-])|(?<![\w-])"(?:[^"\\]|\\.)*")+]] source)))
+                  (re.fullmatch #[[(?:[a-z_!?()'\[\]\s-]|(?<![\w-])[0-9]+(?![\w-])|(?<![\w-])"(?:[^"\\]|\\.)*")+]] source)))
     (raise (ValueError "Expected bare coder source in the harness grammar.")))
   (try (setv forms (list (hy.read-many source)))
        (except [error hy.errors.HySyntaxError] (raise (ValueError (str error)))))
