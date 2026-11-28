@@ -438,7 +438,13 @@ The store content-addresses program revisions and links evaluations to the teste
 
 Suppose a call to a missing implementation suspends. The debugger receives the requested contract, arguments, trace and dependency versions. It can reproduce the failure in a disposable environment and try several repairs from the same checkpoint. A passing repair can be merged into the repository. The suspended caller can opt into that revision at a compatible restart point. The proposed Python runtime would instrument explicit checkpoints, for example with coroutines. An arbitrary unwound Python stack offers no such restart point.
 
-The prototype supports local CI/CD for integer programs through the Hy release policy above. A proposed simulation policy could activate a candidate after a local test, run broader regressions asynchronously and revert the active revision on failure. Extending activation to suspended computations or to the coding harness itself would require compatible checkpoints and a representation for the harness.
+Run the offline suspend/repair/resume benchmark from this directory:
+
+```sh
+hy suspend_repair_resume.hy
+```
+
+In a fresh in-memory store, the initial clamp passes diagnostic CI but returns 9 instead of 5 for `[9, 0, 5]`. The demo saves the revision and arguments at call entry, commits a deterministic child repair, and checks the child against all six clamp cases. Replaying the checkpoint returns 9 on the original revision and 5 on the child without changing the route. Only after the child passes full CI is it deployed; the next routed call returns 5. The report includes both revision IDs, CI results, and deployment history. This is replay from an explicit entry boundary, not continuation of an unwound stack.
 
 Speculative execution needs an environment that supports isolation. Two repairs can replay one simulated scene independently. A physical gripper has only one position, and rolling back its controller cannot put a dropped object back on the table. A small trusted substrate would own device access, actuator limits, resource budgets and the authority to activate on hardware. Generated Python would interact with devices through that boundary. A mutable agent could propose changes to deployment policy within those limits.
 
