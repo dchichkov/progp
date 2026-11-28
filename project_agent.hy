@@ -7,7 +7,7 @@
 (import inference [meter standard])
 (import project_ci [check-project])
 (import project_forms [acceptance context-paths edits literal milestone parts read-response])
-(import repo_files [project-root read-file snapshot])
+(import repo_files [project-root read-file snapshot staged-paths])
 (import runtime [backend-options live-client])
 (import audit [Journal disposition model-call recent-project-activity])
 
@@ -117,6 +117,7 @@
            (.append (get report "attempts") {"rejected" (str error)}) (continue)))
     (when changed
       (git root "add" "--" name #* changed)
+      (setv (get report "changed_paths") (staged-paths root (get report "base")))
       (setv patch (.decode (subprocess.check-output ["git" "-C" (str root) "diff" "--no-ext-diff"
                                                      "--no-textconv" "--cached" "--binary"])))
       (git root "read-tree" (get report "base"))
@@ -213,12 +214,16 @@
   (.add-argument goals "--review-run" :type Path :metavar "REPORT"
                  :help "run or resume a coder/reviewer exchange for an already verified project report")
   (.add-argument cli "--mail-review" :action "store_true" :help "follow this milestone with a durable coder/reviewer exchange")
+  (.add-argument cli "--review-member" :action "append" :default [] :metavar "ADDRESS"
+                 :help "admit an additional agent to the repository review board (repeatable)")
   (.add-argument cli "--out" :required True :type Path
                  :help "new milestone directory, or the mailbox directory to create or resume with --review-run")
   (.add-argument cli "--branch" :help "also publish the tested patch to a local review branch")
   (.add-argument mode "--fixture" :nargs "?" :const "coder" :choices ["coder" "ancestor"]
                  :help "run an offline rehearsal (default: improve the coder)")
   (setv args (.parse-args cli))
+  (when (and args.review-member (not (or args.review-run args.mail-review)))
+    (.error cli "--review-member requires --mail-review or --review-run."))
   (when (and args.review_run (or args.branch args.ref args.doc))
     (.error cli "--review-run takes its revision and documents from the saved report."))
   (if args.fixture
@@ -237,8 +242,8 @@
     (import project_review [review-run])
     (when args.fixture (import project_fixture [mail-fixture]) (setv invoke mail-fixture))
     (setv previous (or args.review_run (/ args.out "report.json")))
-    (try (review-run args.root previous args.out backend invoke)
-         (except [error [OSError RuntimeError ValueError KeyError sqlite3.Error]]
+    (try (review-run args.root previous args.out backend invoke args.review-member)
+         (except [error [OSError RuntimeError ValueError KeyError sqlite3.Error subprocess.SubprocessError]]
            (.exit cli 1 f"Review failed: {error}\nReport: {previous}\nMailbox directory: {args.out}\n")))
     (print (/ (.resolve args.out) "mail-review.json"))))
 

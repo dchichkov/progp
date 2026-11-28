@@ -1,4 +1,5 @@
-(import subprocess)
+(import os subprocess)
+(import tempfile [TemporaryDirectory])
 (import pathlib [Path])
 
 (setv project-root (. (.resolve (Path __file__)) parent))
@@ -26,3 +27,19 @@
   (setv data (subprocess.check-output [#* git "blob" oid]))
   (when (in b"\x00" data) (raise (ValueError f"Expected a text file: {path}")))
   (.decode data "utf-8"))
+
+(defn staged-paths [root base [env None]]
+  (setv names (subprocess.check-output
+    ["git" "-C" (str root) "diff" "--cached" "--no-renames" "--name-only" "-z" base "--"] :env env))
+  (lfor name (.split names b"\x00") :if name (.decode name "utf-8" "surrogateescape")))
+
+(defn changed-paths [root base patch [commit None]]
+  "Compare the verified patch's actual trees, including both sides of moves."
+  (with [directory (TemporaryDirectory)]
+    (setv env (dict os.environ :GIT_INDEX_FILE (str (/ (Path directory) "index"))))
+    (defn git [args [data None]]
+      (subprocess.check-output ["git" "-C" (str root) #* args] :input data :env env :stderr subprocess.PIPE))
+    (git ["read-tree" base])
+    (git ["apply" "--cached" "--whitespace=nowarn" "-"] patch)
+    (when commit (git ["diff" "--cached" "--quiet" commit "--"]))
+    (staged-paths root base env)))

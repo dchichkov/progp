@@ -31,7 +31,7 @@
 (defn member? [db actor topic]
   (bool (.fetchone (.execute db "SELECT 1 FROM members WHERE topic=? AND actor=?" [topic actor]))))
 
-(defn send! [db event sender destination body [parent None]]
+(defn send! [db event sender destination body [parent None] * [notify #()]]
   "Append and enqueue inside the caller's write transaction."
   (setv body (hy.as-model body) route (source-of destination) source (source-of body)
         topic? (isinstance destination hy.models.Expression)
@@ -42,8 +42,11 @@
     (return (get existing 0)))
   (if topic?
     (do (when (not (member? db sender route)) (raise (ValueError "Sender is outside this board.")))
-        (setv recipients (sfor [actor pattern] (.execute db "SELECT actor,pattern FROM subscriptions WHERE topic=?" [route])
-                               :if (matches? (hy.read pattern) body) actor)))
+        (setv recipients (set notify))
+        (for [actor recipients]
+          (when (not (member? db actor route)) (raise (ValueError f"Owner {actor} is outside this board."))))
+        (.update recipients (gfor [actor pattern] (.execute db "SELECT actor,pattern FROM subscriptions WHERE topic=?" [route])
+                                  :if (matches? (hy.read pattern) body) actor)))
     (setv recipients [(str destination)]))
   (setv ident (. (.execute db "INSERT INTO messages(sender,destination,body,parent,event) VALUES (?,?,?,?,?)"
                            [sender route source parent event]) lastrowid))
@@ -84,8 +87,11 @@
       (when (!= actor (get old 0)) (raise (ValueError "Turn belongs to another agent.")))
       (return (get old 1)))
     (.execute db "INSERT INTO turns(name,actor,prompt) VALUES (?,?, '')" [name actor])
-    (if (is message-id None)
+    (cond
+      (= message-id :empty) None
+      (is message-id None)
       (.execute db "UPDATE inbox SET turn=? WHERE actor=? AND turn IS NULL" [name actor])
+      True
       (when (!= 1 (. (.execute db "UPDATE inbox SET turn=? WHERE actor=? AND message=? AND turn IS NULL"
                                 [name actor message-id]) rowcount))
         (raise (ValueError "The requested notice is unavailable for this turn."))))

@@ -1,0 +1,8 @@
+(((path "mail_store.hy")       "mail@progp.test")
+ ((path "project_review.hy")   "mail@progp.test")
+ ((path "test_mail_review.hy") "mail@progp.test")
+ ((path "coder.arti")          "runtime@progp.test")
+ ((path "programs.hy")         "runtime@progp.test")
+ ((path "releases.hy")         "runtime@progp.test")
+ ((path "OWNERS.arti")         "reviewer@progp.test")
+ (_                            "reviewer@progp.test"))

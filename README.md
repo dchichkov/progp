@@ -293,36 +293,45 @@ Each run handles one milestone with at most seven model calls, including one opt
 
 ### Topics, direct messages and notifications
 
-The project harness can ask a second agent to review a CI-verified patch. Add `--mail-review` to a milestone run, or give it a previously passed report. The default backend uses the signed-in ChatGPT subscription for three model turns. Use `--fixture` for an offline rehearsal.
+Add `--mail-review` to send a CI-verified milestone for review, or point the harness at a saved report. The default backend uses the signed-in ChatGPT subscription. Use `--fixture` for an offline rehearsal.
 
 ```sh
 hy project_agent.hy --review-run .articoder-runs/first/report.json --out .articoder-runs/first-review
 ```
 
-The coder posts to a topic. The reviewer subscribes to the Lisp pattern `(review-request _ _)`, where each wildcard matches one form. A matching post puts a notice in the reviewer’s model context. An unrelated CI status on the same topic stays out. The reviewer sends a private reply and the coder acknowledges it. The following forms illustrate the wire format.
+[OWNERS.arti](OWNERS.arti) is a Lisp table read from the proposal’s base revision. For each changed path, the first matching row names one or more reviewers. A final `_` supplies the default. Paths are exact and repository-relative. A rename consults both paths.
+
+```lisp
+(((path "coder.arti")    "runtime@progp.test")
+ ((path "mail_store.hy") "mail@progp.test")
+ (_                      "reviewer@progp.test"))
+```
+
+The coder posts **one** `(review-request …)` to the review topic. Each owner and each matching subscriber receives one notice, even when several rules or subscriptions select the same agent. The harness runs one private reply per owner, with their paths in the evidence, and one coder acknowledgement per reply. Other subscribers can consume their queued notice on a later turn. The host controls board membership. Use `--review-member ADDRESS` to admit an additional owner. Ownership routes review and leaves merge authority with the project.
+
+For example, a review of `coder.arti` could produce these three model outputs. IDs and hashes are illustrative.
 
 ```lisp
 (send! (topic "patches@progp.test" review)
-       '(review-request (revision "b21c6c5") "Does the test cover an already-correct revision?"))
+       '(review-request (change (base "b21c6c5") (patch "2d46…"))
+                        "Does the test cover an already-correct revision?"))
 (send! "coder@progp.test" '(review "Add a case that expects zero backend calls." 9)
        :in-reply-to 2)
 (acknowledge 3 9 "Exercise the guard with an already-correct revision.")
 ```
 
-Each mail turn declares its interface in Hy. The reviewer’s declaration pins the destination and request ID and leaves two choices to the model.
+Each turn declares its interface in Hy. For example, `(reply 2 "runtime@progp.test")` pins the sender, destination and parent message. The model receives one Lisp expression containing the allowed reply form, notices and evidence. It supplies the review sentence and score. The host validates the form before delivery.
 
 ```hy
-(defturn reply [request-id] reviewer-address
+(defturn reply [request-id [actor reviewer-address]] actor
   "Answer the topic notice privately. Use the patch and guidelines to give one specific sentence and a score."
   `(send! ~coder-address '(review (text sentence) (integer score 1 10)) :in-reply-to ~request-id)
   deliver!)
 ```
 
-Calling `(reply 2)` resolves the address and ID. The harness sends Sol one Lisp expression, `(turn reply (as …) (effect …) (reply-with …) (syntax …) (notices …) (evidence …))`. Sol fills the text and integer slots and returns a bare `send!` form. The host matches the reply against that same pattern before calling `deliver!`. The operator transcript records the exact expression in each turn’s `input` field.
+SQLite stores the board under `articoder-boards/` in the repository’s common Git directory, with a separate database per backend. Linked worktrees share it. Repeating a review of the same artifact resumes its first unfinished turn, including from a different output directory. An interrupted model call can repeat inference. A completed send appears once. Revisions predating `OWNERS.arti` retain their original single reviewer and per-run `mail.sqlite3`; resume those reviews in the original output directory.
 
-The runtime supplies each sender’s address. `mail.sqlite3` records each message and its recipients together, then freezes pending notices into the next turn’s input. Repeating the review command with the same output directory resumes the first unfinished turn. For mail started by a fresh milestone in `DIR`, resume with `--review-run DIR/report.json --out DIR`. An interruption during a model call can repeat inference. A completed send appears once. Board replay requires membership, and direct-message replay is scoped to the two participants.
-
-The harness prints the exchange and writes an operator transcript, `mail-review.json`, with the exact notices, replies and usage. Its `board` list contains only topic posts. The [abstract example](abstract/README.md#a-goal-arrives-by-mail) shows how the same pattern can feed a goal to `prog`. Git export of shared boards remains a proposal inspired by [lore’s archives](https://www.kernel.org/lore.html).
+The operator transcript, `mail-review.json`, records the owner-to-path mapping, public request, exact turn inputs, private exchanges and usage for the reviewed artifact. Only topic posts appear in its `board` list. The [abstract example](abstract/README.md#a-goal-arrives-by-mail) shows how a notice can feed a goal to `prog`. Git export of shared boards remains a proposal inspired by [lore’s archives](https://www.kernel.org/lore.html).
 
 ### Operator mail in the Codex terminal
 
