@@ -1,5 +1,5 @@
 (import hy re)
-(import identity [acting current fresh-address private-mail resident send-private!])
+(import identity [acting current fresh-address open-issues private-mail resident resolve-issue! send-private!])
 (import contextvars [ContextVar])
 (import hy.models [Expression String Symbol List])
 (import owners [owner-address])
@@ -15,13 +15,14 @@
   (+ "Return one bare (defagent name [repo param ...] Action* Result). Preserve the supplied signature when revising an agent.
 Action := (until (satisfies? repo G) Action+) | (unless (satisfies? repo G) Action+)
        | (if (list? G) Action Action) | (for [part G] Action+) | (coder repo G) | (worker repo V ...)
-       | (revise! repo G Evidence) | (test! repo) | (evolve-coder! repo G) | (send! Address '(note \"text\"))
+       | (revise! repo G Evidence) | (test! repo) | (evolve-coder! repo G) | (resolve! V V) | (send! Address '(note \"text\"))
 Result := repo | a bound repository | (worker V V ...) | (let [name V] Action* Result)
-V := a bound argument, [V ...], (first-failing-goal repo G), an agent call, (fork V) or (agent-at V 'coder).
+V := a literal, a bound argument, [V ...], (issues), (first-failing-goal repo G), an agent call, (fork V) or (agent-at V 'coder).
+(issues) lists the current actor's open private blockers. (resolve! id decision) resolves one as that actor.
 A Git project supplies fork and agent-at. Agent-at loads the checked coder definition from its revision.
 G is a goal value. (goal) yields the current goal. A worker is an agent supplied by the caller. A coder can call itself on a list element.
 Address := (identity), (identity worker), (supervisor), a bound address or a quoted email string. (identity) is the current actor. (supervisor) yields the immediate calling checked agent's effective address, or None at the outermost call. (mail) reads the current actor's recent private deliveries.
-Evidence := (mail) | (identity) | (diagnose repo) | (first-failure repo) | (examples G) | (read-file repo \"path\") | (context Evidence Evidence)
+Evidence := (mail) | (issues) | (identity) | (diagnose repo) | (first-failure repo) | (examples G) | (read-file repo \"path\") | (context Evidence Evidence)
 On a coder repository, (evolve-coder! repo G) calls the current coder on the first failing benchmark goal.
 unless tries once; until repeats while failing. Each repair receives the goal, current code and grammar.\nRead-only work values (or a local bound to one) can be repair evidence. Optional numeric arguments select a 1-based start and count: " (.join " " (map source-of work-forms))
      "\nList operations and writable project fork actions: " (.join " " (map source-of (+ list-reads list-writes)))))
@@ -61,6 +62,7 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
         (when (in (get form 0) document-forms) (setv (get repo :read-document) True))
         (source-of (observe form repo :goal goal :plan plan :step step)))
     (= form '(mail)) (fn [repo goal [env None]] (source-of (hy.as-model (private-mail (.get current)))))
+    (= form '(issues)) (fn [repo goal [env None]] (source-of (hy.as-model (open-issues (.get current)))))
     (= form '(identity)) (fn [repo goal [env None]] (. (.get current) address))
     (= form '(diagnose repo)) (fn [repo goal [env None]] (diagnose repo))
     (= form '(first-failure repo)) (fn [repo goal [env None]] (next (iter (get repo :failures)) ""))
@@ -163,6 +165,10 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
               (or worker.address (. (.get current) address)))
             worker-address)
       (= expr '(mail)) (fn [repo env] (private-mail (.get current)))
+      (= expr '(issues)) (fn [repo env] (open-issues (.get current)))
+      (call? expr '(resolve!) 3)
+        (do (setv ident (operand (get args 0)) decision (operand (get args 1)))
+            (fn [repo env] (resolve-issue! (.get current) (ident repo env) (decision repo env))))
       (and (= op 'send!) (= (len args) 2))
         (do (setv [to body] args
                   target (if (isinstance to String) (fn [repo env] (str to)) (operand to)))
