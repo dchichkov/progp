@@ -1,16 +1,17 @@
 (import hy re)
 (import hy.models [Expression String])
 (import repo_files [read-file])
-(import programs [satisfies? diagnose revise! test!])
+(import programs [satisfies? diagnose previous-attempt-source revise! test!])
 (import releases [intern-revision! revision])
 
 (setv grammar
   "Agent := (defagent coder [repo goal] Guard+ repo)
 Guard := (until (satisfies? repo goal) Step+) | (unless (satisfies? repo goal) Step+)
 Step := (revise! repo goal Evidence) | (test! repo)
-Evidence := (diagnose repo) | (first-failure repo) | (examples goal) | (read-file repo \"path\") | (context Evidence Evidence)
+Evidence := (diagnose repo) | (first-failure repo) | (examples goal) | (read-file repo \"path\") | (previous-attempt-source repo) | (context Evidence Evidence)
 Each guard must contain a revise! step. unless tries once; until repeats while failing.
 diagnose gives all observed failures; first-failure gives one; examples gives visible input/output cases.
+previous-attempt-source gives the exact last proposal, or empty text before a proposal.
 context joins two pieces of evidence. Each repair call already receives the goal, current code and grammar.")
 
 (defn source-of [form] (.removeprefix (hy.repr form) "'"))
@@ -18,6 +19,7 @@ context joins two pieces of evidence. Each repair call already receives the goal
 (defn compile-evidence [form]
   (cond
     (= form '(diagnose repo)) (fn [repo goal] (diagnose repo))
+    (= form '(previous-attempt-source repo)) (fn [repo goal] (previous-attempt-source repo))
     (= form '(first-failure repo)) (fn [repo goal] (next (iter (get repo :failures)) ""))
     (= form '(examples goal)) (fn [repo goal] (str (get goal :examples)))
     (and (isinstance form Expression) (= (len form) 3) (= (cut form 0 2) '(read-file repo))

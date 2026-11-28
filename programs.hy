@@ -115,13 +115,21 @@
 
 (defn diagnose [repo] (.join "\n" (get repo :failures)))
 
+(defn previous-attempt-source [repo]
+  (setv history (get repo :history))
+  (if (> (- (len history) 1) (get repo :base-index))
+      (get history -1 :source)
+      ""))
+
 (defclass RepairLimit [RuntimeError])
 
 (defn revise! [repo goal diagnosis]
   (setv history (get repo :history))
   (when (> (- (len history) (get repo :base-index)) 3)
     (raise (RepairLimit "Repair limit reached after three proposals.")))
-  (setv source (get (get history -1) :source)
+  (setv source (next (gfor attempt (reversed history)
+                            :if (not (in :error attempt))
+                            (get attempt :source)))
         names (.join " | " (map str (get goal :params)))
         prompt (.join "\n" [f"Repair the function body for this goal: {(get goal :contract)}"
                             "Reply with one bare form using this grammar:"
