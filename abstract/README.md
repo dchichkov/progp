@@ -32,6 +32,14 @@ Now ask the writer to **repair the target in one edit**. In the following call, 
 
 The writer applies the remaining gap to its own source, changing `(min gap 1)` to `(min gap 2)`. The judge runs the revised writer on the original target to verify it. That writer produces `(fn [x] (+ x 2))`. The ability to shift a literal was supplied up front. The size of the edit came from running the program.
 
+## A writer deploys its successor
+
+[process.hy](process.hy) keeps an append-only history of forms in one event loop. `(active history)` gives the revision index and its form. `(develop! history judge edit fuel)` pins that revision and runs `prog`. `deploy!` appends the accepted form if the pinned revision is still active. The new form becomes active and earlier revisions stay in the history.
+
+`all-judges` returns the first non-`None` evidence, including `0`. The writer example composes the one-edit goal as CI, a review of the writer's source, and an A/B judge that prefers a smaller remaining gap on a second task. `ab-judge` runs the baseline trial once and uses the supplied preference to compare each candidate. The writer edits and deploys its own form. The next development call takes its editor from that active revision and repairs the target in one edit.
+
+`advance!` runs the active development form on itself and deploys the successor when an independent guard accepts it. The example increases its own fuel from one edit to two, then uses the new active form to solve a goal that takes two edits.
+
 ## A goal arrives by mail
 
 A selection pairs a mailbox with a Lisp pattern. When a message arrives, the subscription replays that selection from its cursor into the recipient’s context. The judge can take its goal from that context.
@@ -61,5 +69,6 @@ Run the examples and tests from this directory with Hy installed.
 
 ```sh
 hy self_edit.hy
-hy -m unittest test_prog test_mail
+hy process.hy
+hy -m unittest test_prog test_mail test_process
 ```
