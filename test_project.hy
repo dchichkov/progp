@@ -1,4 +1,4 @@
-(import json shutil subprocess unittest)
+(import argparse json os shutil subprocess unittest)
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory])
 (import unittest.mock [patch])
@@ -10,6 +10,31 @@
 (import project_ci [runner])
 (import project_forms [edits read-response])
 (import repo_files [read-file])
+(import runtime [backend-options live-client])
+
+(defclass Backend [unittest.TestCase]
+  (defn test-project-default-and-explicit-api [self]
+    (setv cli (argparse.ArgumentParser))
+    (backend-options cli :allow_subscription True)
+    (with [plan (patch "subscription.subscription_client")
+           api (patch "runtime.sol_client")
+           _ (patch.dict os.environ {"OPENAI_API_KEY" "test-key"})]
+      (for [flags [[] ["--subscription"]]]
+        (setv [backend _] (live-client (.parse-args cli flags) :prompt_limit 98304))
+        (.assertEqual self backend "subscription")
+        (.assert_called_with plan :prompt_limit 98304))
+      (setv plan.side_effect (RuntimeError "Sign in"))
+      (with [(.assertRaisesRegex self RuntimeError "Sign in")]
+        (live-client (.parse-args cli [])))
+      (.assert_not_called api)
+      (setv [backend _] (live-client (.parse-args cli ["--api-key"]) :prompt_limit 98304 :output_limit 4096))
+      (.assertEqual self backend "api")
+      (.assert_called_once_with api "test-key" :prompt_limit 98304 :output_limit 4096)
+      (with [folder (TemporaryDirectory)]
+        (setv key (/ (Path folder) "example-key"))
+        (.write-text key "test-file-key")
+        (live-client (.parse-args cli ["--key-file" (str key)]))
+        (.assert_called_with api "test-file-key" :prompt_limit 4096 :output_limit 1024)))))
 
 (defclass Project [unittest.TestCase]
   (defn setUp [self]
@@ -100,7 +125,8 @@
     (setv out (/ self.folder "run") calls [])
     (defn propose [policy prompt]
       (.append calls prompt)
-      {"fixture" True "source" (get ["(inspect [\"code.hy\"])"
+      {"subscription" True "usage" {"input_tokens" 100 "output_tokens" 10}
+       "source" (get ["(inspect [\"code.hy\"])"
         "(milestone \"Return two\" [\"code.hy\"] \"Then return three\")"
         "(acceptance \"test_goal.hy\" \"frozen test\")"
         "(edits (replace \"code.hy\" \"1\" \"0\"))"
@@ -112,8 +138,13 @@
             passes (or regression (= (.read-text (/ root "code.hy")) "(setv value 2)\n")))
       {"tests" 1 "passed" passes "failed" (not passes) "log" (if passes "OK" "value differs")})
     (with [(patch "project_agent.check_project" :side_effect check)]
-      (setv report (experiment self.root "HEAD" None "Return two" propose out :branch "review/result")))
+      (setv report (experiment self.root "HEAD" None "Return two" propose out :branch "review/result" :backend "subscription")))
     (.assertEqual self "passed" (get report "status") report)
+    (.assertEqual self "subscription" (get report "backend"))
+    (.assertIsNone self (get report "estimated_usd"))
+    (for [receipt (get report "requests")]
+      (.assertIsNone self (get receipt "estimated_usd"))
+      (.assertEqual self 100 (get receipt "usage" "input_tokens")))
     (.assertEqual self 2 (len (get report "attempts")))
     (.assertIn self "(setv value 1)" (get calls 1))
     (.assertEqual self "main" (git self.root "branch" "--show-current"))

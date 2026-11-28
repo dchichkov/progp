@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 
-def subscription_client():
+def subscription_client(*, prompt_limit=4096):
     env = os.environ.copy()
     for key in ("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN",
                 "OPENAI_BASE_URL", "OPENAI_API_BASE"):
@@ -22,7 +22,7 @@ def subscription_client():
     instructions = Path(__file__).resolve().with_name("proposal-instructions.txt")
 
     def invoke(policy, prompt):
-        limit = 98304 if policy.get("document_context") else 4096
+        limit = 98304 if policy.get("document_context") else prompt_limit
         if len(prompt.encode()) > limit:
             raise RuntimeError(f"Prompt exceeds the experiment's {limit}-byte limit.")
         args = ["codex", "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",

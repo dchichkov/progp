@@ -45,17 +45,36 @@ def sol_client(key, *, prompt_limit=4096, output_limit=1024):
     return invoke
 
 
-def run_demo(run, description, fixture, *, allow_subscription=False):
-    parser = argparse.ArgumentParser(description=description)
+def backend_options(parser, *, allow_subscription=False):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--key-file", type=Path, help="read the OpenAI API key from this file")
-    mode.add_argument("--fixture", action="store_true", help="use a fixed repair for an offline check")
     parser.set_defaults(backend="subscription" if allow_subscription else "api")
     if allow_subscription:
         mode.add_argument("--subscription", dest="backend", action="store_const", const="subscription",
                           help="use the Codex CLI ChatGPT sign-in (default)")
         mode.add_argument("--api-key", dest="backend", action="store_const", const="api",
                           help="use the OpenAI Responses API with OPENAI_API_KEY")
+    return mode
+
+
+def live_client(args, *, prompt_limit=4096, output_limit=1024):
+    if args.backend == "subscription" and args.key_file is None:
+        from subscription import subscription_client
+        return "subscription", subscription_client(prompt_limit=prompt_limit)
+
+    try:
+        key = args.key_file.read_text().strip() if args.key_file else os.getenv("OPENAI_API_KEY")
+    except OSError as error:
+        raise RuntimeError(f"Cannot read key file: {error.strerror}") from error
+    if not key:
+        raise RuntimeError("Set OPENAI_API_KEY or pass --key-file PATH to call Sol.")
+    return "api", sol_client(key, prompt_limit=prompt_limit, output_limit=output_limit)
+
+
+def run_demo(run, description, fixture, *, allow_subscription=False):
+    parser = argparse.ArgumentParser(description=description)
+    mode = backend_options(parser, allow_subscription=allow_subscription)
+    mode.add_argument("--fixture", action="store_true", help="use a fixed repair for an offline check")
     args = parser.parse_args()
     if args.fixture:
         print("Offline fixture")
@@ -63,22 +82,12 @@ def run_demo(run, description, fixture, *, allow_subscription=False):
         def invoke(policy, prompt):
             source = fixture(policy, prompt) if callable(fixture) else fixture
             return {"source": source, "fixture": True}
-    elif args.backend == "subscription" and args.key_file is None:
-        from subscription import subscription_client
-        try:
-            invoke = subscription_client()
-        except RuntimeError as error:
-            parser.error(str(error))
-        print("Live repair using ChatGPT subscription", flush=True)
     else:
         try:
-            key = args.key_file.read_text().strip() if args.key_file else os.getenv("OPENAI_API_KEY")
-        except OSError as error:
-            parser.error(f"Cannot read key file: {error.strerror}")
-        if not key:
-            parser.error("Set OPENAI_API_KEY or pass --key-file PATH to call Sol.")
-        invoke = sol_client(key)
-        print("Live Sol repair", flush=True)
+            backend, invoke = live_client(args)
+        except RuntimeError as error:
+            parser.error(str(error))
+        print("Live repair using ChatGPT subscription" if backend == "subscription" else "Live Sol repair", flush=True)
     try:
         run(invoke)
     except RuntimeError as error:

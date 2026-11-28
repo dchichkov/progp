@@ -8,7 +8,7 @@
 (import project_ci [check-project])
 (import project_forms [acceptance context-paths edits literal milestone parts read-response])
 (import repo_files [project-root read-file snapshot])
-(import runtime [sol-client])
+(import runtime [backend-options live-client])
 
 (setv policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."
@@ -18,12 +18,14 @@
   (setv prompt (.join "\n" [syntax contract (json.dumps context :ensure_ascii False)])
         start (time.monotonic))
   (when (> (len (.encode prompt)) 98304) (raise (ValueError "Selected context exceeds 96 KiB.")))
-  (setv reply ((get run :invoke) policy prompt)
+  (setv reply (try ((get run :invoke) policy prompt)
+                   (except [error RuntimeError] {"error" (str error)}))
         cost (meter reply policy)
         receipt (| reply {"stage" stage "seconds" (- (time.monotonic) start) "estimated_usd" cost}))
   (.append (get run :report "requests") receipt)
   (when (in "error" reply) (raise (RuntimeError (get reply "error"))))
-  (when (is cost None) (raise (RuntimeError "Missing inference price or usage.")))
+  (when (and (is cost None) (not (.get reply "subscription")))
+    (raise (RuntimeError "Missing inference price or usage.")))
   (read-response (get reply "source")))
 
 (defn attempt! [run context name modules]
@@ -131,10 +133,11 @@
     (git root "apply" "--cached" "--whitespace=nowarn" "-" :data patch :env env)
     (publish-branch root (+ "refs/heads/" branch) base (git root "write-tree" :env env) message)))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None]]
   (.mkdir out :parents True :exist_ok False)
   (setv report {"goal" goal "policy" policy
                 "requests" [] "attempts" [] "status" "failed"})
+  (when backend (setv (get report "backend") backend))
   (try
     (setv prior (if after (json.loads (.read-text after)) {}))
     (when after
@@ -168,15 +171,15 @@
     (except [error [OSError ValueError KeyError RuntimeError subprocess.SubprocessError]]
       (setv (get report "error") (str error)))
     (finally
-      (setv (get report "estimated_usd")
-            (sum (gfor item (get report "requests") :if (is-not (get item "estimated_usd") None)
-                       (get item "estimated_usd"))))
+      (setv estimates (lfor item (get report "requests") (get item "estimated_usd"))
+            (get report "estimated_usd") (when (and (!= backend "subscription") (not (in None estimates)))
+                                          (sum estimates)))
       (.write-text (/ out "report.json") (+ (json.dumps report :indent 2) "\n"))))
   report)
 
 (defn main []
   (setv cli (argparse.ArgumentParser :description "Develop one testable milestone from a pinned Git tree.")
-        mode (.add-mutually-exclusive-group cli :required True)
+        mode (backend-options cli :allow_subscription True)
         goals (.add-mutually-exclusive-group cli))
   (.add-argument cli "--root" :type Path :default project-root)
   (.add-argument cli "--ref" :help "target commit (defaults to the previous published commit or HEAD)")
@@ -187,13 +190,14 @@
   (.add-argument cli "--branch" :help "also publish the tested patch to a local review branch")
   (.add-argument mode "--fixture" :nargs "?" :const "coder" :choices ["coder" "ancestor"]
                  :help "run an offline rehearsal (default: improve the coder)")
-  (.add-argument mode "--key-file" :type Path)
   (setv args (.parse-args cli))
   (if args.fixture
       (do (import project_fixture [coder-fixture fixture])
-          (setv invoke (if (= args.fixture "ancestor") fixture coder-fixture)))
-      (setv invoke (sol-client (.strip (.read-text args.key_file)) :prompt_limit 98304 :output_limit 4096)))
-  (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch))
+          (setv backend "fixture" invoke (if (= args.fixture "ancestor") fixture coder-fixture)))
+      (try (setv [backend invoke] (live-client args :prompt_limit 98304 :output_limit 4096))
+           (except [error RuntimeError] (.error cli (str error)))))
+  (print f"Project milestone using {backend}" :flush True)
+  (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch backend))
   (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))
   (print (/ (.resolve args.out) "report.json"))
   (when (!= (get report "status") "passed") (raise (SystemExit 1))))

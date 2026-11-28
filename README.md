@@ -25,7 +25,7 @@ python -m pip install hy==1.3.1
 hy coder.hy --fixture
 ```
 
-The fixture starts with a failing clamp function, applies a fixed repair, and prints `PASS (6/6)`. The serial clamp harness also supports live proposals through your ChatGPT subscription or an OpenAI API key.
+The fixture starts with a failing clamp function, applies a fixed repair, and prints `PASS (6/6)`. The serial clamp harness and the project bootstrap both use your ChatGPT subscription by default for live proposals.
 
 ## Foundational design principles
 
@@ -254,20 +254,20 @@ hy project_agent.hy --fixture --out .articoder-runs/rehearsal --branch articoder
 git diff HEAD...articoder/rehearsal -- coder.arti test_coder_retry.hy
 ```
 
-For a live milestone, give Sol a goal from the project directory.
+For a live milestone, sign in once with `codex login`, then give Sol a goal from the project directory. The default uses the ChatGPT plan even when `OPENAI_API_KEY` is set. Use `--api-key` or `--key-file PATH` to select API billing explicitly.
 
 ```sh
-hy project_agent.hy --key-file ../API_KEY \
+hy project_agent.hy \
   --goal "Take one testable step toward the revision operations in README.md" \
   --out .articoder-runs/first --branch articoder/first
 ```
 
-The run directory contains the base commit, model usage, test evidence and proposed next goal in `report.json`. The agent checks that the frozen acceptance suite runs the same number of cases before and after the edit and that all base regressions still pass. It writes the verified `change.patch` and, when requested, publishes it to a local review branch. Each invocation needs a fresh output directory. The historical fixture can be replayed with `hy project_agent.hy --fixture ancestor --ref 18307df --out .articoder-runs/ancestor`.
+The run directory contains the base commit, backend, test evidence and proposed next goal in `report.json`. Subscription receipts include the token counts reported by Codex. Their `estimated_usd` is `null` because the plan supplies no per-call dollar price. The agent checks that the frozen acceptance suite runs the same number of cases before and after the edit and that all base regressions still pass. It writes the verified `change.patch` and, when requested, publishes it to a local review branch. Each invocation needs a fresh output directory. The historical fixture can be replayed with `hy project_agent.hy --fixture ancestor --ref 18307df --out .articoder-runs/ancestor`.
 
 A second run can take its goal and exact starting commit from the previous report. Even if the review branch moves, `--after` uses the recorded commit. For a patch-only report, apply and commit the patch first. The default target in that case is `HEAD`. An explicit `--ref` selects another target. The harness checks ancestry and patch presence before calling the model.
 
 ```sh
-hy project_agent.hy --key-file ../API_KEY \
+hy project_agent.hy \
   --after .articoder-runs/first/report.json \
   --out .articoder-runs/second --branch articoder/second
 ```
@@ -276,7 +276,7 @@ The target commit supplies the code being developed and tested. To run a reviewe
 
 In the first two live milestones, Sol wrote `(common-ancestor store left right)`, then used it to implement `(revision-diff store left right)`. Both functions are available from `releases.hy`. The latter returns the common base ID and two ordered lists of unified-diff lines, one for each tip. Its acceptance test opens SQLite in query-only mode to check the read-only contract. The next goal Sol recorded was a three-way merge preview that reports conflicts.
 
-Each run handles one milestone with at most seven model calls, including one optional source inspection, a second attempt to establish the failing test and a second implementation attempt. Each call allows 96 KiB of input and 4,096 output tokens. Candidate tests run in a temporary checkout, read-only to the child interpreter, with private scratch space and network access disabled. The implementation currently targets projects with this repository’s top-level unittest layout. Passing establishes the behavior exercised by those tests. Choosing which review branch to integrate remains a project decision.
+Each run handles one milestone with at most seven model calls, including one optional source inspection, a second attempt to establish the failing test and a second implementation attempt. Each project prompt can include up to 96 KiB. The reader accepts one Lisp reply of up to 65,536 characters. API requests also set a 4,096-token output limit. Candidate tests run in a temporary checkout, read-only to the child interpreter, with private scratch space and network access disabled. The implementation currently targets projects with this repository’s top-level unittest layout. Passing establishes the behavior exercised by those tests. Choosing which review branch to integrate remains a project decision.
 
 ### Further language sketches
 
