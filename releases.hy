@@ -125,16 +125,51 @@
     (raise (ValueError "Expected a revision reference such as self.")))
   target.id)
 
+(defn same-form-shape? [old new]
+  (and (isinstance old #(Expression List)) (is (type old) (type new))
+       (= (len old) (len new))))
+
 (defn form-diff [before after]
   (setv edits [])
   (defn walk [old new path]
     (when (!= old new)
-      (if (and (isinstance old #(Expression List)) (is (type old) (type new)) (= (len old) (len new)))
+      (if (same-form-shape? old new)
           (for [[index [left right]] (enumerate (zip old new))]
             (walk left right [#* path index]))
           (.append edits {:path path :before old :after new}))))
   (walk before after [])
   edits)
+
+(defn merge-preview [store left right]
+  "Preview the merge of two stored revision IDs without writing to the store.
+
+  Return :base (the nearest shared revision ID), :form (a parsed Hy form
+  when clean, None otherwise), and :conflicts (empty when clean). Unrelated
+  roots raise ValueError. Disjoint edits combine and identical edits coalesce.
+  As in form-diff, a type or arity change replaces the whole subtree.
+  Overlaps are reported once at the outermost replaced path, with :path,
+  :base, :left and :right subtrees in depth-first child-index order. Paths
+  are zero-based, include the operator, and use [] for the root. The preview
+  is structural only; it does not validate, commit or deploy the result."
+  (setv base (common-ancestor store left right))
+  (when (is base None)
+    (raise (ValueError "Revisions have no common ancestor.")))
+  (setv conflicts [])
+  (defn walk [old a b path]
+    (cond
+      (= a b) a
+      (= old a) b
+      (= old b) a
+      (and (same-form-shape? old a) (same-form-shape? old b))
+        ((type old) (lfor [i [child x y]] (enumerate (zip old a b))
+                     (walk child x y [#* path i])))
+      True (do
+             (.append conflicts {:path path :base old :left a :right b})
+             old)))
+  (setv merged (walk (get (revision store base) :form)
+                     (get (revision store left) :form)
+                     (get (revision store right) :form) []))
+  {:base base :form (if conflicts None merged) :conflicts conflicts})
 
 (defn introspection [store ident proposals]
   (defn lookup [target]
