@@ -19,4 +19,4 @@
 (when (= __name__ "__main__")
   (run-demo (fn [invoke] (coder (configure (repository None clamp-goal) invoke standard) clamp-goal))
             (get clamp-goal :contract)
-            "(min upper (max lower value))"))
+            "(min upper (max lower value))" :allow-subscription True))

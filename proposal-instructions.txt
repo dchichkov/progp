@@ -1,0 +1,1 @@
+Return exactly one bare Articoder S-expression using the grammar in the request. Use no tools, Markdown, or commentary.

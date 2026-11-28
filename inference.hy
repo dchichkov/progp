@@ -10,6 +10,7 @@
    #("gpt-6-sol" "flex")      [1.00 0.10 1.25 5.00]})
 
 (defn meter [call policy]
+  (when (.get call "subscription") (return None))
   (setv usage (.get call "usage")
         tier (or (.get call "service_tier") (get policy "tier"))
         rates (.get prices #((get policy "model") tier)))
@@ -40,8 +41,9 @@
           details (or (.get usage "input_tokens_details") {})
           actual (or (.get call "service_tier") "unreported")
           cost (get call "usd")
-          estimate (if (is cost None) "unknown" f"${cost :.6f}"))
-    (print f"{label}{(get policy "model")} ({(get policy "effort")}) tier={(get policy "tier")}/{actual} input={(.get usage "input_tokens" "-")} cache-read={(.get details "cached_tokens" "-")} cache-write={(.get details "cache_write_tokens" "-")} output={(.get usage "output_tokens" "-")} {(get call "seconds") :.2f}s estimate={estimate}" :flush True)
+          estimate (if (is cost None) "unknown" f"${cost :.6f}")
+          billing (if (.get call "subscription") "billing=ChatGPT plan" f"estimate={estimate}"))
+    (print f"{label}{(get policy "model")} ({(get policy "effort")}) tier={(get policy "tier")}/{actual} input={(.get usage "input_tokens" "-")} cache-read={(.get details "cached_tokens" "-")} cache-write={(.get details "cache_write_tokens" "-")} output={(.get usage "output_tokens" "-")} {(get call "seconds") :.2f}s {billing}" :flush True)
     (when (in "error" call) (raise (RuntimeError (get call "error"))))
     (read-revision (get call "source") (get repo :goal :params)))
   (setv (get repo :propose) propose)
