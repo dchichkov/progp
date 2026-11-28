@@ -1,4 +1,7 @@
 (defagent coder [repo goal]
+  (unless (satisfies? repo goal)
+    (revise! repo goal (first-failure repo))
+    (test! repo))
   (until (satisfies? repo goal)
     (revise! repo goal (diagnose repo))
     (test! repo))
