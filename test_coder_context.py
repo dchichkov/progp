@@ -165,6 +165,19 @@ class CoderContextTest(unittest.TestCase):
                              hy.read("(done)"))
         self.assertEqual(len(prompts), 6)
 
+    def test_acceptance_writer_can_read_a_second_page(self):
+        prompts = []
+        pages = iter(['(context-read "sources" "work.hy" 1 80)',
+                      '(context-read "sources" "work.hy" 81 42)', '(done)'])
+        def backend(_, prompt):
+            prompts.append(json.loads(prompt.split("\n", 2)[2]))
+            return {"source": next(pages), "fixture": True}
+        ask(run_with(backend), "test", "Return (done).",
+            {"sources": {"work.hy": "line\n" * 80 + "the implementation"}})
+        self.assertEqual(prompts[-1]["previous_excerpts"][0]["start"], 1)
+        self.assertEqual(prompts[-1]["requested_excerpt"]["text"], "the implementation")
+        self.assertEqual(prompts[-1]["requested_excerpt"]["remaining_reads"], 2)
+
     def test_repeated_invalid_reads_stop_with_the_validation_error(self):
         replies = iter(['(context-read "sources" "missing" 1 1)', '(context-read "sources" "" 0 1)'])
         run = run_with(lambda *_: {"fixture": True, "source": next(replies)})

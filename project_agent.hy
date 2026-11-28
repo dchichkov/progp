@@ -23,9 +23,9 @@
       policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."
       syntax "Return one bare Lisp form. Use double-quoted strings, escaping embedded quotes and newlines."
-      read-syntax (+ syntax " For one original excerpt, return (context-read \"field\" \"member or empty\" start count). "
+      read-syntax (+ syntax " For up to four original excerpts per stage response, return (context-read \"field\" \"member or empty\" start count). "
                      "Use a 1-based start and a count of 1 to 80. For a single source file use its path as member. "
-                     "After receiving requested_excerpt, return the stage response."))
+                     "Use another range if needed. After the last excerpt return the stage response."))
 
 (defclass ProjectContextError [ValueError])
 
@@ -138,9 +138,9 @@
   (ctx.read view (str field) (str member) (int start) (int count)))
 
 (defn ask [run stage contract context]
-  (setv can-read (or (= stage "edit") (not (.get run ':context-read-used)))
+  (setv excerpts [] corrected False
         can-inspect True
-        protocol (+ (if can-read read-syntax syntax)
+        protocol (+ read-syntax
                     " You may inspect work once on this turn, individually or together: "
                     (source-of `(inspect ~@queries))
                     ". List operations include (first (todo)) and (nth 0 (guidelines)). Use (todo 1 3) for entries or (guidelines 1 10) for lines. Then return the stage response.")
@@ -161,17 +161,20 @@
       (continue))
     (when (not (and (isinstance result Expression) result (= (get result 0) 'context-read)))
       (return result))
-    (when (not can-read) (raise (ProjectContextError "This stage already used its available context read.")))
+    (when (>= (len excerpts) 4) (raise (ProjectContextError "This stage already read four source excerpts.")))
     (try (setv excerpt (read-excerpt view result))
          (except [error ValueError]
-           (when (.get run ':context-read-corrected)
+           (when corrected
              (raise (ProjectContextError (+ "Invalid context read after correction: " (str error))) :from error))
-           (setv (get run :context-read-corrected) True
+           (setv corrected True
                  view (ctx.put view "context_read_error" (str error)))
            (continue)))
-    (setv view (ctx.put view "requested_excerpt" excerpt)
-          (get run :context-read-used) True
-          can-read False)))
+    (when (any (gfor old excerpts (= excerpt (dfor [k v] (.items old) :if (!= k "remaining_reads") k v))))
+      (raise (ProjectContextError "This stage already used that source excerpt.")))
+    (when excerpts (setv view (ctx.put view "previous_excerpts" excerpts)))
+    (setv (get excerpt "remaining_reads") (- 3 (len excerpts))
+          view (ctx.put view "requested_excerpt" excerpt))
+    (.append excerpts excerpt)))
 
 (defn summarize-context [run selection purpose [budget 400]]
   "Explicit model-backed handoff; repeated requests on a run reuse the recorded result."
