@@ -21,7 +21,11 @@
     (.assertEqual self selected "base")
     (.assertEqual self (len search) 2)
     (.assertTrue self (get search 0 "error"))
-    (.assertEqual self (len fresh) 2))
+    (.assertEqual self (len fresh) 2)
+    (setv [selected search fresh] (discover "base" ["rejected"] (fn [_] None) (fn [_] 0)))
+    (.assertEqual self selected "base")
+    (.assertIsNone self (get search 0 "result"))
+    (.assertEqual self (len fresh) 1))
 
   (defn test-model-plan-on-two-project-forks [self]
     (with [scratch (TemporaryDirectory) _ (patch.dict os.environ {"XDG_STATE_HOME" scratch})]
