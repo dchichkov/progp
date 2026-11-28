@@ -1,9 +1,11 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from activity import demo_journal, transport_event
 
 
 def read_reply(result):
@@ -32,14 +34,26 @@ def sol_client(key, *, prompt_limit=4096, output_limit=1024):
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             method="POST",
         )
+        transport_event("api.request", **{k: v for k, v in payload.items() if k != "input"})
         try:
             with urlopen(request, timeout=90) as response:
+                transport_event("api.http", status=getattr(response, "status", None),
+                                request_id=getattr(response, "headers", {}).get("x-request-id"))
                 result = json.load(response)
         except HTTPError as error:
+            transport_event("api.http_error", status=error.code, request_id=(error.headers or {}).get("x-request-id"))
             return {"error": f"OpenAI HTTP {error.code} ({error.reason})"}
         except (URLError, TimeoutError) as error:
             return {"error": f"OpenAI connection failed: {error}"}
         call = {name: result.get(name) for name in ("model", "service_tier", "usage", "id")}
+        transport_event("api.response", status=result.get("status"), **call)
+        for item in result.get("output", []):
+            transport_event("api.item", type=item.get("type"), id=item.get("id"))
+            if item.get("type") == "message":
+                for part in item.get("content", []):
+                    kind = part.get("type")
+                    if kind in ("output_text", "refusal"):
+                        transport_event("api.message", type=kind, text=part.get("text" if kind == "output_text" else "refusal"))
         return {**call, **read_reply(result)}
 
     return invoke
@@ -77,6 +91,7 @@ def run_demo(run, description, fixture, *, allow_subscription=False):
     mode.add_argument("--fixture", action="store_true", help="use a fixed repair for an offline check")
     args = parser.parse_args()
     if args.fixture:
+        backend = "fixture"
         print("Offline fixture")
 
         def invoke(policy, prompt):
@@ -89,6 +104,6 @@ def run_demo(run, description, fixture, *, allow_subscription=False):
             parser.error(str(error))
         print("Live repair using ChatGPT subscription" if backend == "subscription" else "Live Sol repair", flush=True)
     try:
-        run(invoke)
+        run(demo_journal(invoke, backend, Path(sys.argv[0]).stem))
     except RuntimeError as error:
         raise SystemExit(str(error)) from None

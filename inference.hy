@@ -1,4 +1,5 @@
 (import time)
+(import activity [model-call disposition])
 (import programs [read-revision])
 
 (setv standard {"model" "gpt-6.2-sol" "tier" "default" "effort" "low"
@@ -32,7 +33,7 @@
   (defn propose [prompt]
     (setv start (time.monotonic)
           request-policy (if (.pop repo ':read-document False) (dict policy :document_context True) policy)
-          call (invoke request-policy prompt)
+          call (model-call invoke request-policy prompt (or (.strip (get repo :label)) "coder") "repair")
           (get call "seconds") (- (time.monotonic) start)
           (get call "usd") (meter call policy))
     (.append calls call)
@@ -45,6 +46,10 @@
           billing (if (.get call "subscription") "billing=ChatGPT plan" f"estimate={estimate}"))
     (print f"{label}{(get policy "model")} ({(get policy "effort")}) tier={(get policy "tier")}/{actual} input={(.get usage "input_tokens" "-")} cache-read={(.get details "cached_tokens" "-")} cache-write={(.get details "cache_write_tokens" "-")} output={(.get usage "output_tokens" "-")} {(get call "seconds") :.2f}s {billing}" :flush True)
     (when (in "error" call) (raise (RuntimeError (get call "error"))))
-    (read-revision (get call "source") (get repo :goal :params)))
+    (setv parsed (read-revision (get call "source") (get repo :goal :params)))
+    (if (in :error parsed)
+        (disposition invoke call "rejected" (get parsed :error))
+        (disposition invoke call "parsed"))
+    parsed)
   (setv (get repo :propose) propose)
   repo)

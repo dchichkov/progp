@@ -2,6 +2,7 @@
 (import releases [open-store commit! revision lineage evidence version deployments rollback! pin inspect-revision])
 (import parallel [median-goal demo])
 (import runtime [sol-client])
+(import activity [demo-journal])
 (import argparse sqlite3)
 (import contextlib [closing])
 (import pathlib [Path])
@@ -18,7 +19,7 @@
   (setv expected (version store "local" "median")
         root (commit! store median-goal (get median-goal :initial))
         parent (if source (or expected root) root)
-        candidate (cond key-file (demo (sol-client (.strip (.read-text key-file))))
+        candidate (cond key-file (demo (demo-journal (sol-client (.strip (.read-text key-file))) "api" "median-release"))
                         (is-not source None) source
                         True recorded-winner)
         ident (commit! store median-goal candidate parent))

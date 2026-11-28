@@ -2,12 +2,13 @@
 (import hy.models [Expression List String])
 (import pathlib [Path])
 
-(defn read-response [text]
-  ;; Only ordinary strings, form names, lists and parentheses reach the Hy reader.
+(defn read-response [text [mail False]]
+  ;; Mail additionally admits quoted bodies, send! and :in-reply-to.
   (setv skeleton (re.sub #[["(?:[^"\\]|\\.)*"]] "@" text))
   (when (or (> (len text) 65536) (> (+ (.count skeleton "(") (.count skeleton "[")) 32)
             (re.search r"[\w-]@" skeleton)
-            (not (re.fullmatch r"[a-z0-9@()\[\]\s-]+" skeleton)))
+            (and mail (re.search r"'(?!\()" skeleton))
+            (not (re.fullmatch (if mail r"[a-z0-9@()\[\]\s!:'-]+" r"[a-z0-9@()\[\]\s-]+") skeleton)))
     (raise (ValueError "Expected a bare project form with quoted text arguments.")))
   (try (setv forms (list (hy.read-many text)))
        (except [error hy.errors.HySyntaxError] (raise (ValueError (str error)))))

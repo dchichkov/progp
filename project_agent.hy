@@ -9,6 +9,7 @@
 (import project_forms [acceptance context-paths edits literal milestone parts read-response])
 (import repo_files [project-root read-file snapshot])
 (import runtime [backend-options live-client])
+(import activity [Journal disposition model-call])
 
 (setv policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."
@@ -18,15 +19,21 @@
   (setv prompt (.join "\n" [syntax contract (json.dumps context :ensure_ascii False)])
         start (time.monotonic))
   (when (> (len (.encode prompt)) 98304) (raise (ValueError "Selected context exceeds 96 KiB.")))
-  (setv reply (try ((get run :invoke) policy prompt)
-                   (except [error RuntimeError] {"error" (str error)}))
+  (setv invoke (get run :invoke)
+        reply (try (model-call invoke policy prompt "project-coder" stage)
+                   (except [error RuntimeError]
+                     (| {"error" (str error)} (if (hasattr error "activity_id") {"activity_id" error.activity_id} {}))))
         cost (meter reply policy)
         receipt (| reply {"stage" stage "seconds" (- (time.monotonic) start) "estimated_usd" cost}))
   (.append (get run :report "requests") receipt)
   (when (in "error" reply) (raise (RuntimeError (get reply "error"))))
   (when (and (is cost None) (not (.get reply "subscription")))
+    (disposition invoke reply "rejected" "Missing inference price or usage.")
     (raise (RuntimeError "Missing inference price or usage.")))
-  (read-response (get reply "source")))
+  (try (setv form (read-response (get reply "source")))
+       (except [error ValueError] (disposition invoke reply "rejected" (str error)) (raise)))
+  (disposition invoke reply "parsed")
+  form)
 
 (defn attempt! [run context name modules]
   (setv root (get run :checkout) selected (get context "sources")
@@ -161,7 +168,8 @@
         (git checkout "apply" "--reverse" "--check" "-" :data previous-patch)
         (setv goal (get prior "milestone" "next_goal") (get report "goal") goal
               (get report "previous_patch") (get prior "patch_sha256")))
-      (setv patch (project-coder {:snapshot tree :checkout checkout :invoke invoke :report report} goal))
+      (setv audited (Journal invoke (/ out "activity.sqlite3") (or backend "injected"))
+            patch (project-coder {:snapshot tree :checkout checkout :invoke audited :report report} goal))
       (.write-bytes (/ out "change.patch") (.encode patch))
       (setv (get report "patch_sha256") (digest patch))
       (when branch
@@ -186,20 +194,36 @@
   (.add-argument cli "--doc" :action "append")
   (.add-argument goals "--goal" :default default-goal)
   (.add-argument goals "--after" :type Path :help "previous report whose patch is already in --ref")
-  (.add-argument cli "--out" :required True :type Path :help "new directory for the report and accepted patch")
+  (.add-argument goals "--review-run" :type Path :metavar "REPORT"
+                 :help "run or resume a coder/reviewer exchange for an already verified project report")
+  (.add-argument cli "--mail-review" :action "store_true" :help "follow this milestone with a durable coder/reviewer exchange")
+  (.add-argument cli "--out" :required True :type Path
+                 :help "new milestone directory, or the mailbox directory to create or resume with --review-run")
   (.add-argument cli "--branch" :help "also publish the tested patch to a local review branch")
   (.add-argument mode "--fixture" :nargs "?" :const "coder" :choices ["coder" "ancestor"]
                  :help "run an offline rehearsal (default: improve the coder)")
   (setv args (.parse-args cli))
+  (when (and args.review_run (or args.branch args.ref args.doc))
+    (.error cli "--review-run takes its revision and documents from the saved report."))
   (if args.fixture
       (do (import project_fixture [coder-fixture fixture])
           (setv backend "fixture" invoke (if (= args.fixture "ancestor") fixture coder-fixture)))
       (try (setv [backend invoke] (live-client args :prompt_limit 98304 :output_limit 4096))
            (except [error RuntimeError] (.error cli (str error)))))
-  (print f"Project milestone using {backend}" :flush True)
-  (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch backend))
-  (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))
-  (print (/ (.resolve args.out) "report.json"))
-  (when (!= (get report "status") "passed") (raise (SystemExit 1))))
+  (print f"Project harness using {backend}" :flush True)
+  (when (not args.review_run)
+    (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch backend))
+    (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))
+    (print (/ (.resolve args.out) "report.json"))
+    (when (!= (get report "status") "passed") (raise (SystemExit 1))))
+  (when (or args.mail_review args.review_run)
+    (import sqlite3)
+    (import project_review [review-run])
+    (when args.fixture (import project_fixture [mail-fixture]) (setv invoke mail-fixture))
+    (setv previous (or args.review_run (/ args.out "report.json")))
+    (try (review-run args.root previous args.out backend invoke)
+         (except [error [OSError RuntimeError ValueError KeyError sqlite3.Error]]
+           (.exit cli 1 f"Review failed: {error}\nReport: {previous}\nMailbox directory: {args.out}\n")))
+    (print (/ (.resolve args.out) "mail-review.json"))))
 
 (when (= __name__ "__main__") (main))

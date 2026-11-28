@@ -1,0 +1,92 @@
+(import hy sqlite3)
+(import abstract.mail [matches?])
+(import agent_forms [source-of])
+
+(defn open-mail [path identity]
+  (setv db (sqlite3.connect path :timeout 15))
+  (.execute db "PRAGMA foreign_keys=ON")
+  (try
+    (.executescript db "
+      CREATE TABLE IF NOT EXISTS run (singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS members (topic TEXT, actor TEXT, PRIMARY KEY(topic,actor));
+      CREATE TABLE IF NOT EXISTS subscriptions (topic TEXT, actor TEXT, pattern TEXT,
+        PRIMARY KEY(topic,actor,pattern), FOREIGN KEY(topic,actor) REFERENCES members);
+      CREATE TABLE IF NOT EXISTS turns (name TEXT PRIMARY KEY, actor TEXT NOT NULL, prompt TEXT NOT NULL, receipt TEXT);
+      CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, sender TEXT NOT NULL, destination TEXT NOT NULL,
+        body TEXT NOT NULL, parent INTEGER REFERENCES messages, event TEXT UNIQUE NOT NULL);
+      CREATE TABLE IF NOT EXISTS inbox (actor TEXT, message INTEGER REFERENCES messages,
+        turn TEXT REFERENCES turns, PRIMARY KEY(actor,message));")
+    (with [db]
+      (.execute db "INSERT OR IGNORE INTO run VALUES (1,?)" [identity])
+      (when (!= #(identity) (.fetchone (.execute db "SELECT identity FROM run")))
+        (raise (ValueError "This mailbox belongs to another review or backend."))))
+    (except [Exception] (.close db) (raise)))
+  db)
+
+(defn subscribe! [db actor topic pattern]
+  ;; Only the host grants membership. The foreign key enforces it for subscriptions.
+  (.execute db "INSERT OR IGNORE INTO subscriptions VALUES (?,?,?)"
+            [(source-of topic) actor (source-of pattern)]))
+
+(defn member? [db actor topic]
+  (bool (.fetchone (.execute db "SELECT 1 FROM members WHERE topic=? AND actor=?" [topic actor]))))
+
+(defn send! [db event sender destination body [parent None]]
+  "Append and enqueue inside the caller's write transaction."
+  (setv body (hy.as-model body) route (source-of destination) source (source-of body)
+        topic? (isinstance destination hy.models.Expression)
+        existing (.fetchone (.execute db "SELECT id,sender,destination,body,parent FROM messages WHERE event=?" [event])))
+  (when existing
+    (when (!= (cut existing 1 None) #(sender route source parent))
+      (raise (ValueError "A committed send cannot change on retry.")))
+    (return (get existing 0)))
+  (if topic?
+    (do (when (not (member? db sender route)) (raise (ValueError "Sender is outside this board.")))
+        (setv recipients (sfor [actor pattern] (.execute db "SELECT actor,pattern FROM subscriptions WHERE topic=?" [route])
+                               :if (matches? (hy.read pattern) body) actor)))
+    (setv recipients [(str destination)]))
+  (setv ident (. (.execute db "INSERT INTO messages(sender,destination,body,parent,event) VALUES (?,?,?,?,?)"
+                           [sender route source parent event]) lastrowid))
+  (.executemany db "INSERT INTO inbox(actor,message) VALUES (?,?)" (gfor actor recipients #(actor ident)))
+  ident)
+
+(defn notice [row]
+  (setv [ident sender destination body parent] row)
+  (source-of (hy.as-model `(notice ~ident :from ~sender :to ~(hy.read destination)
+                                   :in-reply-to ~parent :body ~(hy.read body)))))
+
+(setv fields "m.id,m.sender,m.destination,m.body,m.parent")
+
+(defn read-since [db actor destination cursor [pattern '_]]
+  "Replay a topic or the caller's conversation with a peer. The cursor is a message ID."
+  (when (or (is-not (type cursor) int) (< cursor 0)) (raise (ValueError "Expected a nonnegative message ID.")))
+  (setv route (source-of destination) pattern (hy.as-model pattern))
+  (if (isinstance destination hy.models.Expression)
+      (do (when (not (member? db actor route)) (raise (ValueError "Reader is outside this board.")))
+          (setv clause "m.destination=?" args [route]))
+      (setv clause "((m.sender=? AND m.destination=?) OR (m.sender=? AND m.destination=?))"
+            args [actor route (str destination) (source-of actor)]))
+  (setv rows (list (.execute db f"SELECT {fields} FROM messages m WHERE {clause} AND m.id>? ORDER BY m.id"
+                             [#* args cursor])))
+  [(lfor row rows :if (matches? pattern (hy.read (get row 3))) (notice row))
+   (if rows (get rows -1 0) cursor)])
+
+(defn turn-notices [db name]
+  (lfor row (.execute db (+ f"SELECT {fields} FROM messages m JOIN inbox i ON i.message=m.id "
+                            "WHERE i.turn=? ORDER BY m.id") [name]) (notice row)))
+
+(defn prepare-turn! [db name actor render]
+  "Freeze pending notices and the exact model input together; a retry reuses the snapshot."
+  (with [db]
+    (.execute db "BEGIN IMMEDIATE")
+    (setv old (.fetchone (.execute db "SELECT actor,prompt FROM turns WHERE name=?" [name])))
+    (when old
+      (when (!= actor (get old 0)) (raise (ValueError "Turn belongs to another agent.")))
+      (return (get old 1)))
+    (.execute db "INSERT INTO turns(name,actor,prompt) VALUES (?,?, '')" [name actor])
+    (.execute db "UPDATE inbox SET turn=? WHERE actor=? AND turn IS NULL" [name actor])
+    (setv notices (lfor source (turn-notices db name) (hy.read source))
+          prompt (source-of (render notices)))
+    (when (> (len (.encode prompt)) 98304) (raise (ValueError "Review context exceeds 96 KiB.")))
+    (.execute db "UPDATE turns SET prompt=? WHERE name=?" [prompt name]))
+  prompt)

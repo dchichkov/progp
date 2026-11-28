@@ -278,6 +278,56 @@ In the first two live milestones, Sol wrote `(common-ancestor store left right)`
 
 Each run handles one milestone with at most seven model calls, including one optional source inspection, a second attempt to establish the failing test and a second implementation attempt. Each project prompt can include up to 96 KiB. The reader accepts one Lisp reply of up to 65,536 characters. API requests also set a 4,096-token output limit. Candidate tests run in a temporary checkout, read-only to the child interpreter, with private scratch space and network access disabled. The implementation currently targets projects with this repository’s top-level unittest layout. Passing establishes the behavior exercised by those tests. Choosing which review branch to integrate remains a project decision.
 
+### Topics, direct messages and notifications
+
+The project harness can ask a second agent to review a CI-verified patch. Add `--mail-review` to a milestone run, or give it a previously passed report. The default backend uses the signed-in ChatGPT subscription for three model turns. Use `--fixture` for an offline rehearsal.
+
+```sh
+hy project_agent.hy --review-run .articoder-runs/first/report.json --out .articoder-runs/first-review
+```
+
+The coder posts to a topic. The reviewer subscribes to the Lisp pattern `(review-request _ _)`, where each wildcard matches one form. A matching post puts a notice in the reviewer’s model context. An unrelated CI status on the same topic stays out. The reviewer sends a private reply and the coder acknowledges it. The following forms illustrate the wire format.
+
+```lisp
+(send! (topic "patches@progp.test" review)
+       '(review-request (revision "b21c6c5") "Does the test cover an already-correct revision?"))
+(send! "coder@progp.test" '(review "Add a case that expects zero backend calls." 9)
+       :in-reply-to 2)
+(acknowledge 3 9 "Exercise the guard with an already-correct revision.")
+```
+
+Each mail turn declares its interface in Hy. The reviewer’s declaration pins the destination and request ID and leaves two choices to the model.
+
+```hy
+(defturn reply [request-id] reviewer-address
+  "Answer the topic notice privately. Use the patch and guidelines to give one specific sentence and a score."
+  `(send! ~coder-address '(review (text sentence) (integer score 1 10)) :in-reply-to ~request-id)
+  deliver!)
+```
+
+Calling `(reply 2)` resolves the address and ID. The harness sends Sol one Lisp expression, `(turn reply (as …) (effect …) (reply-with …) (syntax …) (notices …) (evidence …))`. Sol fills the text and integer slots and returns a bare `send!` form. The host matches the reply against that same pattern before calling `deliver!`. The operator transcript records the exact expression in each turn’s `input` field.
+
+The runtime supplies each sender’s address. `mail.sqlite3` records each message and its recipients together, then freezes pending notices into the next turn’s input. Repeating the review command with the same output directory resumes the first unfinished turn. For mail started by a fresh milestone in `DIR`, resume with `--review-run DIR/report.json --out DIR`. An interruption during a model call can repeat inference. A completed send appears once. Board replay requires membership, and direct-message replay is scoped to the two participants.
+
+The harness prints the exchange and writes an operator transcript, `mail-review.json`, with the exact notices, replies and usage. Its `board` list contains only topic posts. The [abstract example](abstract/README.md#a-goal-arrives-by-mail) shows how the same pattern can feed a goal to `prog`. Git export of shared boards remains a proposal inspired by [lore’s archives](https://www.kernel.org/lore.html).
+
+### Inspect model activity
+
+The project harness writes `activity.sqlite3` in its output directory. The serial, parallel and researcher commands print the path to their own run journal. Fixtures use the same format and carry the `fixture` backend label.
+
+```sh
+python activity.py .articoder-runs/first-review/activity.sqlite3
+python activity.py .articoder-runs/first-review/activity.sqlite3 --id CALL_ID
+```
+
+The first command lists attempts in order. The second shows the exact harness input, backend, actor, stage, model settings, UTC times, elapsed time, reply or error, reported token usage and public protocol events. Each attempt is committed to SQLite before inference starts. A retry gets a new ID. A hard stop can leave a call marked `started` with its final outcome unknown.
+
+The summary shows input and output token counts and the cached portion of input. A dash means the provider omitted the count. The detailed record preserves the usage breakdown it supplied, including reasoning-token counts when available. Counts can include provider context beyond the visible Articoder prompt. Message text and aggregate counts are the finest level of detail this journal captures.
+
+A mail turn’s receipt links its winning call through `activity_id`. Rejected replies keep their text and validation error. Concurrent proposals that lose the commit race are marked `superseded`. For a project milestone, `parsed` means the reader accepted the Lisp syntax. The run report records the subsequent CI and publication decisions.
+
+The journal is local operator data and includes private notices and source code sent as evidence. New journal files are readable and writable by their owner. The adapters record Articoder’s instructions, public assistant output and provider event metadata. Credentials, HTTP authorization headers and hidden reasoning are outside the capture. Codex event timestamps reflect when the adapter reads the CLI output. Earlier runs retain the transcripts and receipts they originally saved.
+
 ### Further language sketches
 
 **A continuously self-programming system** runs three loops concurrently. One acts in the world and calls for help when a skill is missing or fails. The second improves the skills. The third improves the developer that writes them.
@@ -311,6 +361,8 @@ Direct generation by a language model is a design objective. A model should be a
 - Explicit holes for incomplete programs, so an agent can work on one missing capability at a time.
 - Compact execution context, such as the failing form, relevant bindings and observed result.
 - Machine-checkable contracts and compositional semantics, so a replacement can be checked where it will be used.
+
+We prefer to show the model the Lisp forms available to its role on the current turn. Lisp is concise, the model can read it directly, and the form already shows the syntax of the reply. A reviewer sees a `send!` form with the recipient and thread filled in, supplies a sentence and a score, and returns the completed form. The harness checks it against the same pattern. When English helps explain what to review or why, `defturn` keeps that guidance beside the form so both can be revised together.
 
 Grammar-constrained decoding could let a model emit a well-formed Articoder edit directly. The runtime would resolve its references and test its behavior. A later experiment could fine-tune an open-weight model on Articoder programs and the transformations that succeeded, using revision history and evaluation results as training data.
 

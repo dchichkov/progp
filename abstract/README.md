@@ -32,9 +32,34 @@ Now ask the writer to **repair the target in one edit**. In the following call, 
 
 The writer applies the remaining gap to its own source, changing `(min gap 1)` to `(min gap 2)`. The judge runs the revised writer on the original target to verify it. That writer produces `(fn [x] (+ x 2))`. The ability to shift a literal was supplied up front. The size of the edit came from running the program.
 
-Run the example and its tests from this directory with Hy installed.
+## A goal arrives by mail
+
+A selection pairs a mailbox with a Lisp pattern. When a message arrives, the subscription replays that selection from its cursor into the recipient’s context. The judge can take its goal from that context.
+
+```hy
+(import hy)
+(import mail [mailbox where subscribe! send!])
+(import prog [prog])
+(import self_edit [seed shift])
+
+(setv board (mailbox '(topic "patches@progp.test" goals))
+      goals (where board '(goal (at _ _))))
+(with [turn (subscribe! goals)]
+  (send! board "dev@progp.test" '(update "Build is green"))
+  (send! board "dev@progp.test" '(goal (at 3 5)))
+  (setv [notice] (get turn :notices)
+        [_ [_ x target]] (get notice -1))
+  (defn judge [form] (or (- target ((hy.eval form) x)) None))
+  (prog seed judge shift 1))  ; (fn [x] (+ x 2))
+```
+
+`_` matches one form. The update never enters the turn. Leaving `with` disconnects the listener. Pass its saved cursor to `subscribe!` to catch up, or use `(read-since goals cursor)` for one batch. A private reply uses a mailbox shared by the two participants and can cite the ID returned by `send!`.
+
+[mail.hy](mail.hy) models one in-memory event loop. The host supplies the sender, creates one mailbox per address and gives it to its participants. The [project harness](../README.md#topics-direct-messages-and-notifications) uses SQLite to deliver a matching notice to a reviewer’s next model turn.
+
+Run the examples and tests from this directory with Hy installed.
 
 ```sh
 hy self_edit.hy
-hy -m unittest test_prog
+hy -m unittest test_prog test_mail
 ```

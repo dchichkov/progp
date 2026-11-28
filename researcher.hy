@@ -7,6 +7,7 @@
 (import releases [open-store revision encode])
 (import git_publish [experiment-base project])
 (import runtime [run-demo])
+(import activity [model-call disposition])
 (import concurrent.futures [ThreadPoolExecutor])
 (import contextlib [closing])
 (import itertools [product])
@@ -40,21 +41,25 @@
   (defn propose [direction]
     (setv prompt (.join "\n" ["Revise the coding agent itself. Return its complete modified definition."
                             grammar "Parent:" original direction])
-          call ((get bench :invoke) variation-policy prompt))
+          call (model-call (get bench :invoke) variation-policy prompt "researcher" "revise-coder"))
     (when (in "error" call) (raise (RuntimeError (get call "error"))))
     (setv usd (meter call variation-policy))
     (when (is usd None) (raise (RuntimeError "Missing inference price for a researcher call.")))
-    {"direction" direction "source" (get call "source") "usd" usd "usage" (.get call "usage")
-     "fixture" (.get call "fixture" False)})
+    (| {"direction" direction "source" (get call "source") "usd" usd "usage" (.get call "usage")
+        "fixture" (.get call "fixture" False)}
+       (if (in "activity_id" call) {"activity_id" (get call "activity_id")} {})))
   (with [pool (ThreadPoolExecutor :max-workers (len directions))]
     (setv forks (list (.map pool propose directions))))
   (for [fork forks]
     (try
       (setv ident (commit-agent! store (get fork "source") agent))
+      (disposition (get bench :invoke) fork "stored")
       (if (= original (get (revision store ident) :source))
           (setv (get fork "skipped") "unchanged source")
           (setv (get fork "revision") ident))
-      (except [error ValueError] (setv (get fork "skipped") (str error)))))
+      (except [error ValueError]
+        (disposition (get bench :invoke) fork "rejected" (str error))
+        (setv (get fork "skipped") (str error)))))
   forks)
 
 (defn trial [run goal invoke]

@@ -66,3 +66,26 @@
     (revise! repo goal (first-failure repo)))
   (until"))
         '(review "The first-failure clause shortens the first prompt while the existing loop still explains every failing case on retry." 8)))
+
+(defn mail-fixture [policy prompt]
+  (import hy json)
+  (import turn_forms [turn-field])
+  (if (.startswith prompt "(turn ")
+      (setv turn (hy.read prompt) stage (str (get turn 1)) inbox (turn-field turn 'notices)
+            [facts] (turn-field turn 'evidence) evidence (dfor [k v] (.items facts) (str k) v))
+      ;; An interrupted pre-declaration fixture run keeps its original input.
+      (do (setv [_ instruction notices encoded] (.splitlines prompt)
+                inbox (cut (hy.read notices) 1 None) evidence (json.loads encoded)
+                stage (get {"Ask" "request" "Answer" "reply" "Read" "acknowledge"}
+                           (get (.split instruction) 0)))))
+  (setv form (cond
+    (= stage "request")
+      `(send! (topic "patches@progp.test" review)
+              (quote (review-request ~(hy.read (get evidence "artifact")) "Which case proves the change?")))
+    (= stage "reply")
+      `(send! "coder@progp.test" (quote (review "The frozen acceptance case exercises the change." 8))
+              :in-reply-to ~(get inbox 0 1))
+    (= stage "acknowledge")
+      `(acknowledge ~(get inbox 0 1) ~(get inbox 0 -1 2) "Keep the frozen acceptance case.")
+    True (raise (ValueError "Unexpected mail stage."))))
+  {"fixture" True "source" (source-of form)})
