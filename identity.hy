@@ -87,6 +87,7 @@
   (import mail_store [send!])
   (when (or (not (or (is (type ident) int) (isinstance ident hy.models.Integer))) (not (<= 1 ident 9223372036854775807)))
     (raise (ValueError "Expected a positive mail ID.")))
+  (setv ident (int ident))
   (when (not (and (isinstance decision str) (.strip decision)))
     (raise (ValueError "Expected a nonblank decision.")))
   (when (not (.exists who.mailbox))
