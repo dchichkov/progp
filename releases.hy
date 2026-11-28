@@ -103,6 +103,51 @@
       (return ident)))
   None)
 
+(defn invocation-revision [store ident]
+  (when (or (not (isinstance ident str)) (not ident))
+    (raise (ValueError "Expected a stored revision ID.")))
+  (revision store ident))
+
+(defn invocation-args [candidate args]
+  (when (not (and (isinstance args #(list tuple))
+                  (= (len args) (len (get candidate :params)))
+                  (all (gfor value args (is (type value) int)))))
+    (raise (ValueError "Expected one integer argument per stored parameter.")))
+  (list args))
+
+(defn compile-invocation [candidate]
+  (setv parsed (read-revision (get candidate :source)))
+  (when (in :error parsed)
+    (raise (ValueError (get parsed :error))))
+  (compile-form (get parsed :form) (get candidate :params) :lifecycle False))
+
+(defn checkpoint-invocation [store ident args]
+  "Capture a pure invocation at entry, before evaluating its body."
+  (setv candidate (invocation-revision store ident)
+        saved-args (invocation-args candidate args))
+  (compile-invocation candidate)
+  {"revision" (get candidate :id) "args" saved-args})
+
+(defn resume-invocation [store checkpoint [replacement None]]
+  "Replay from entry on the pinned revision or a compatible descendant."
+  (when (not (and (isinstance checkpoint dict)
+                  (in "revision" checkpoint) (in "args" checkpoint)))
+    (raise (ValueError "Expected an invocation checkpoint with revision and args.")))
+  (setv ident (get checkpoint "revision")
+        base (invocation-revision store ident)
+        params (get base :params)
+        args (invocation-args base (get checkpoint "args"))
+        run (compile-invocation base))
+  (when (and (is-not replacement None) (!= replacement ident))
+    (setv target (invocation-revision store replacement))
+    (when (or (!= (get target :name) (get base :name))
+              (!= (get target :params) params))
+      (raise (ValueError "Replacement has a different program or ordered signature.")))
+    (when (not (in ident (lineage store replacement)))
+      (raise (ValueError "Replacement is not a descendant of the pinned revision.")))
+    (setv run (compile-invocation target)))
+  (run (dict (zip params args)) None))
+
 (defn revision-diff [store left right]
   "Return the shared base ID and ordered unified patches from it to each tip."
   (setv base (common-ancestor store left right))
