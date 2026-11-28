@@ -1,0 +1,4 @@
+(defprog search [program goal n worker judge]
+  (best (pmap (fn [branch] (worker branch goal))
+              (fork program n))
+        judge))

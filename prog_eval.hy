@@ -1,0 +1,338 @@
+"""A checked, lexically scoped evaluator for a small subset of Hy.
+
+Host-provided callables are trusted. The language has no ambient capabilities.
+Fuel counts evaluator instructions, not work performed inside a host callable.
+"""
+
+(import hy)
+(import hy.models [Expression Integer List String Symbol])
+(import collections.abc [Mapping])
+(import re)
+(import threading [local])
+(import types [MappingProxyType])
+
+(setv _max-source 65536
+      _max-depth 64
+      _max-nodes 16384
+      _invocation (local)
+      _identifier (re.compile "[A-Za-z_+*/%<>=!?&|^@-][A-Za-z_0-9+*/%<>=!?&|^@-]*")
+      _literals (MappingProxyType {"True" True "False" False "None" None})
+      _reserved (frozenset ["defprog" "fn" "let" "do" "if" "quote"
+                           "import" "require" "defmacro" "defreader" "py" "pys"]))
+
+(defclass FuelExhausted [RuntimeError])
+
+(defn _scan [source]
+  ;; Run before the Hy reader. Only plain double-quoted strings, comments,
+  ;; parentheses, brackets and the apostrophe shorthand can affect nesting.
+  (setv delimiters [] depth 0 pending 0 atom False
+        quoted False escaped False comment False
+        newline (chr 10) double-quote (chr 34) backslash (chr 92))
+  (for [c source]
+    (cond
+      comment
+      (when (= c newline) (setv comment False))
+
+      quoted
+      (cond
+        escaped (setv escaped False)
+        (= c backslash) (setv escaped True)
+        (= c double-quote) (setv quoted False))
+
+      (.isspace c)
+      (setv atom False)
+
+      (= c ";")
+      (setv comment True atom False)
+
+      (= c double-quote)
+      (do
+        (when atom (raise (ValueError "Only unprefixed strings are allowed.")))
+        (setv quoted True pending 0))
+
+      (in c "#`~{}")
+      (raise (ValueError "Unsupported reader syntax."))
+
+      (= c "'")
+      (setv pending (+ pending 1) atom False)
+
+      (in c "([")
+      (do
+        (.append delimiters #((if (= c "(") ")" "]") depth))
+        (setv depth (+ depth pending 1) pending 0 atom False))
+
+      (in c ")]")
+      (do
+        (when (or pending (not delimiters))
+          (raise (ValueError "Unexpected closing delimiter.")))
+        (setv [closing depth] (.pop delimiters))
+        (when (!= closing c) (raise (ValueError "Mismatched delimiters.")))
+        (setv atom False))
+
+      True
+      (setv atom True pending 0))
+    (when (> (+ depth pending) _max-depth)
+      (raise (ValueError "Source nesting limit exceeded."))))
+  (when (or quoted pending delimiters)
+    (raise (ValueError "Incomplete program source."))))
+
+(defn _symbol-spelling [name]
+  (and (not (.startswith name "__")) (_identifier.fullmatch name)))
+
+(defn _binding-spelling [name]
+  (and (_symbol-spelling name) (not (in name _reserved)) (not (in name _literals))))
+
+(defn _binding-name [node]
+  (when (not (and (is (type node) Symbol) (_binding-spelling (str node))))
+    (raise (ValueError "Expected a valid binding name.")))
+  (str node))
+
+(defn _parameters [node]
+  (when (is-not (type node) List)
+    (raise (ValueError "Parameters must be a vector of names.")))
+  (setv names [] seen (set))
+  (for [item node]
+    (setv name (_binding-name item))
+    (when (in name seen) (raise (ValueError (+ "Duplicate parameter: " name))))
+    (.add seen name)
+    (.append names name))
+  (tuple names))
+
+(defn _signature [form]
+  (when (not (and (is (type form) Expression) (>= (len form) 4)
+                  (is (type (get form 0)) Symbol) (= (str (get form 0)) "defprog")))
+    (raise (ValueError "Expected (defprog name [parameters] expression ...).")))
+  #((_binding-name (get form 1)) (_parameters (get form 2)) (cut form 3 None)))
+
+(defn _check-tree [form]
+  ;; Also check callers that supply a Hy model directly. Under quote, nodes
+  ;; are inert data, but the same model whitelist and limits still apply.
+  (setv remaining _max-nodes)
+  (defn visit [node depth]
+    (nonlocal remaining)
+    (setv remaining (- remaining 1))
+    (when (< remaining 0) (raise (ValueError "Form node limit exceeded.")))
+    (when (> depth _max-depth) (raise (ValueError "Form nesting limit exceeded.")))
+    (setv kind (type node))
+    (cond
+      (in kind #(Expression List))
+      (for [child node] (visit child (+ depth 1)))
+
+      (is kind Symbol)
+      (when (not (_symbol-spelling (str node)))
+        (raise (ValueError "Unsupported symbol syntax.")))
+
+      (not (in kind #(Integer String)))
+      (raise (ValueError "Unsupported form or literal type."))))
+  (visit form 1))
+
+(defn read-prog [source]
+  "Read exactly one defprog form without installing or invoking reader macros."
+  (when (not (and (is (type source) str) (<= (len source) _max-source)))
+    (raise (ValueError "Expected a source string within the size limit.")))
+  ;; Scan and read the same text, with the same comment line endings.
+  (setv cr (chr 13) lf (chr 10)
+        source (.replace (.replace source (+ cr lf) lf) cr lf))
+  (_scan source)
+  (setv end (object))
+  (try
+    (setv forms (iter (hy.read-many source))
+          form (next forms end)
+          extra (next forms end))
+    (except [err Exception]
+      (raise (ValueError "Invalid program reader syntax.") :from err)))
+  (when (or (is form end) (is-not extra end))
+    (raise (ValueError "Expected exactly one program form.")))
+  (_check-tree form)
+  (_signature form)
+  form)
+
+(defn _emit [code op [operand None]]
+  (setv index (len code))
+  (.append code #(op operand))
+  index)
+
+(defn _sequence [body scope code]
+  (if body
+    (do
+      (for [expr (cut body 0 -1)]
+        (_compile-expr expr scope code)
+        (_emit code "drop"))
+      (_compile-expr (get body -1) scope code))
+    (_emit code "constant" None)))
+
+(defn _compile-body [body scope]
+  (setv code [])
+  (_sequence body scope code)
+  (_emit code "return")
+  (tuple code))
+
+(defn _compile-expr [node scope code]
+  (setv kind (type node))
+  (cond
+    (is kind Integer) (_emit code "constant" (int node))
+    (is kind String) (_emit code "constant" (str node))
+    (is kind Symbol)
+    (do
+      (setv name (str node))
+      (if (in name _literals)
+        (_emit code "constant" (get _literals name))
+        (do
+          (when (not (in name scope)) (raise (ValueError (+ "Unbound name: " name))))
+          (_emit code "load" name))))
+
+    (is kind List)
+    (do
+      (for [item node] (_compile-expr item scope code))
+      (_emit code "vector" (len node)))
+
+    True
+    (do
+      (when (not node) (raise (ValueError "An application needs an operator.")))
+      (setv head (get node 0)
+            tag (if (is (type head) Symbol) (str head) None))
+      (cond
+        (= tag "quote")
+        (do
+          (when (!= (len node) 2) (raise (ValueError "quote takes one form.")))
+          (_emit code "constant" (get node 1)))
+
+        (= tag "if")
+        (do
+          (when (!= (len node) 4) (raise (ValueError "if takes a test and two arms.")))
+          (_compile-expr (get node 1) scope code)
+          (setv branch (_emit code "jump-if-false"))
+          (_compile-expr (get node 2) scope code)
+          (setv done (_emit code "jump"))
+          (setv (get code branch) #("jump-if-false" (len code)))
+          (_compile-expr (get node 3) scope code)
+          (setv (get code done) #("jump" (len code))))
+
+        (= tag "do")
+        (_sequence (cut node 1 None) scope code)
+
+        (= tag "fn")
+        (do
+          (when (< (len node) 3) (raise (ValueError "fn needs parameters and a body.")))
+          (setv params (_parameters (get node 1))
+                body (_compile-body (cut node 2 None) (.union scope params)))
+          (_emit code "closure" #(params body)))
+
+        (= tag "let")
+        (do
+          (when (< (len node) 3) (raise (ValueError "let needs bindings and a body.")))
+          (setv bindings (get node 1))
+          (when (not (and (is (type bindings) List) (= (% (len bindings) 2) 0)))
+            (raise (ValueError "let bindings must be a vector of name/value pairs.")))
+          (setv inner (set scope))
+          (for [i (range 0 (len bindings) 2)]
+            (setv name (_binding-name (get bindings i)))
+            (_compile-expr (get bindings (+ i 1)) inner code)
+            (_emit code "bind" name)
+            (.add inner name))
+          (_sequence (cut node 2 None) inner code)
+          (_emit code "unbind" (// (len bindings) 2)))
+
+        True
+        (do
+          (for [item node] (_compile-expr item scope code))
+          (_emit code "apply" (- (len node) 1)))))))
+
+(defclass _Closure []
+  (defn __init__ [self params code env fuel [name None] [form None]]
+    (setv self._params params self._code code self._env env
+          self._fuel fuel self._name name self.form form))
+
+  (defn __call__ [self #* args]
+    ;; A synchronous callback from host code shares the outer invocation's
+    ;; fuel. Independent invocations, including on other threads, start fresh.
+    (setv active (getattr _invocation "budget" None))
+    (if (is-not active None)
+      (_run self args active)
+      (do
+        (setv budget [self._fuel] _invocation.budget budget)
+        (try
+          (_run self args budget)
+          (finally (del _invocation.budget)))))))
+
+(defn _call-env [closure args]
+  (when (!= (len args) (len closure._params))
+    (raise (TypeError (.format "Expected {} arguments, got {}."
+                              (len closure._params) (len args)))))
+  (setv frame (dict (zip closure._params args)))
+  (when (is-not closure._name None)
+    (.setdefault frame closure._name closure))
+  #((MappingProxyType frame) closure._env))
+
+(defn _lookup [env name]
+  (while (is-not env None)
+    (setv [frame env] env)
+    (when (in name frame) (return (get frame name))))
+  (raise (RuntimeError "Checked name missing from lexical environment.")))
+
+(defn _take [stack count]
+  (setv start (- (len stack) count) items (cut stack start None))
+  (del (cut stack start None))
+  items)
+
+(defn _run [closure args budget]
+  ;; Checked-to-checked calls use explicit return frames, not the Python stack.
+  (setv env (_call-env closure args) code closure._code fuel closure._fuel
+        pc 0 stack [] callers [])
+  (while True
+    (when (<= (get budget 0) 0)
+      (raise (FuelExhausted "Program evaluation fuel exhausted.")))
+    (setv (get budget 0) (- (get budget 0) 1)
+          [op operand] (get code pc)
+          pc (+ pc 1))
+    (cond
+      (= op "constant") (.append stack operand)
+      (= op "load") (.append stack (_lookup env operand))
+      (= op "drop") (.pop stack)
+      (= op "vector") (.append stack (_take stack operand))
+      (= op "jump") (setv pc operand)
+      (= op "jump-if-false") (when (not (.pop stack)) (setv pc operand))
+      (= op "bind") (setv env #((MappingProxyType {operand (.pop stack)}) env))
+      (= op "unbind") (for [_ (range operand)] (setv env (get env 1)))
+      (= op "closure")
+      (do
+        (setv [params body] operand)
+        (.append stack (_Closure params body env fuel)))
+      (= op "apply")
+      (do
+        (setv actuals (_take stack operand) callee (.pop stack))
+        (if (is (type callee) _Closure)
+          (do
+            (.append callers #(code pc env fuel))
+            (setv env (_call-env callee actuals) code callee._code
+                  pc 0 fuel callee._fuel))
+          (do
+            (when (not (callable callee)) (raise (TypeError "Operator is not callable.")))
+            (.append stack (callee #* actuals)))))
+      (= op "return")
+      (if callers
+        (setv [code pc env fuel] (.pop callers))
+        (return (.pop stack)))
+      True (raise (RuntimeError "Invalid evaluator instruction.")))))
+
+(defn compile-prog [form caps [fuel 4096]]
+  "Check a Hy defprog form, then return a callable exposing it as .form.
+
+  The capability mapping is snapshotted. Vectors evaluate to Python lists;
+  quote returns inert Hy models. Fuel is shared by checked calls within one
+  invocation. A closure called independently starts with its configured fuel.
+  "
+  (when (not (and (is (type fuel) int) (>= fuel 0)))
+    (raise (ValueError "fuel must be a nonnegative integer.")))
+  (when (not (isinstance caps Mapping))
+    (raise (TypeError "caps must be a mapping from string names to values.")))
+  (_check-tree form)
+  (setv [name params body] (_signature form) values {})
+  (for [[key value] (.items caps)]
+    (when (not (and (is (type key) str) (_binding-spelling key)))
+      (raise (ValueError "Each capability key must be a valid string name.")))
+    (setv (get values key) value))
+  (setv scope (.union (set values) params [name])
+        code (_compile-body body scope)
+        env #((MappingProxyType values) None))
+  (_Closure params code env fuel name form))

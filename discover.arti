@@ -1,0 +1,9 @@
+(defprog discover [incumbent candidates search-score fresh-score]
+  (let [trials (fn [score pool]
+                 (map (fn [p] (attempt score p)) (distinct pool)))
+        rank (fn [trial] (get trial "result"))
+        search (trials search-score (rest (distinct (cons incumbent candidates))))
+        ranked (filter (fn [row] (nil? (get row "error"))) search)
+        challenger (if (positive? (len ranked)) (get (best ranked rank) "value") incumbent)
+        fresh (trials fresh-score [incumbent challenger])]
+    [(get (best fresh rank) "value") search fresh]))

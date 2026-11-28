@@ -1,0 +1,7 @@
+(defprog develop [program judge edit fuel]
+  (let [evidence (judge program)]
+    (if (nil? evidence)
+      program
+      (if (positive? fuel)
+        (develop (edit program evidence) judge edit (dec fuel))
+        (out-of-fuel evidence)))))

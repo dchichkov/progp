@@ -1,0 +1,34 @@
+"General data operations used by checked program-processing strategies."
+(import operator)
+(import pathlib [Path])
+(import hy.models [Expression Symbol])
+(import prog_eval [compile-prog read-prog])
+(import prog_search [attempt best pmap])
+
+(setv root (.resolve (. (Path __file__) parent)))
+
+(defn exhausted [evidence]
+  (raise (ValueError f"Edit budget exhausted: {evidence}")))
+
+(defn distinct [items]
+  (setv seen [] keys (set))
+  (for [item items]
+    (setv key (getattr item "id" item))
+    (when (not (in key keys))
+      (.add keys key)
+      (.append seen item)))
+  seen)
+
+(setv data { "+" operator.add "-" operator.sub "*" operator.mul "=" operator.eq "<" operator.lt
+             "min" min "max" max "nil?" (fn [x] (is x None)) "positive?" (fn [x] (> x 0))
+             "dec" (fn [x] (- x 1)) "get" operator.getitem "len" len
+             "out-of-fuel" exhausted "map" (fn [f xs] (list (map f xs)))
+             "filter" (fn [f xs] (list (filter f xs))) "rest" (fn [xs] (cut xs 1 None))
+             "cons" (fn [x xs] [x #* xs]) "distinct" distinct "pmap" pmap "best" best "attempt" attempt
+             "expr" (fn [#* xs] (hy.as-model (Expression xs))) "symbol" Symbol})
+
+(defn library [name [caps None]]
+  "Load a checked strategy shipped with this harness. Callers select additional capabilities."
+  (when (not (in name ["develop" "search" "discover" "developer" "world-task" "learn-policy"]))
+    (raise (ValueError "Unknown program library entry.")))
+  (compile-prog (read-prog (.read-text (/ root (+ name ".arti")))) (| data (or caps {}))))
