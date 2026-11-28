@@ -99,19 +99,26 @@
         children (lfor c (.get report "children" []) (.get c "cost" {"estimated-usd" (.get c "estimated_usd")})))
   (dfor k cost-fields k (known-sum [(get local k) #* (gfor c children (.get c k))])))
 
+(defn progress-fields [actor goal status step]
+  #(`(actor ~actor) `(goal ~(goal-description goal)) `(status ~status) `(step ~step)))
+
 (defn observe [form repo * [goal None] [plan None] [step None]]
   (setv report (.get repo ':report {}))
-  (when (= form '(progress))
-    (defn model-value [value]
-      (when (is-not value None) (hy.as-model value)))
-    (return `(progress (actor ~(.get report "actor"))
-                       (goal ~(if (is goal None)
-                                (goal-description (.get report "goal"))
-                                (model-value (goal-description goal))))
-                       (status ~(model-value (.get report "status")))
-                       (step ~(model-value (if (is step None) (.get report "step") step))))))
   (hy.as-model
     (cond
+      (= form '(progress))
+        (do (import identity [current])
+            (setv who (.get current)
+                  actor (if (is-not who None) who.address
+                            (or (.get report "identity") (getattr (.get repo ':principal) "address" None)))
+                  fields (progress-fields actor
+                           (if (is-not goal None) goal (.get report "goal" (.get repo ':goal)))
+                           (.get report "status")
+                           (if (is-not step None) step (.get report "step")))
+                  children (lfor child (.get report "children" [])
+                             `(child ~@(progress-fields (.get child "identity") (.get child "goal")
+                                                         (.get child "status") (.get child "step")))))
+            `(progress ~@fields ~@children))
       (and (is-work-query form) (in (get form 0) document-forms))
         (document-view form (document repo (get documents (get form 0))))
       (= form '(goal)) `(goal ~(goal-description (if (is-not goal None) goal (.get report "goal" (.get repo ':goal)))))

@@ -147,7 +147,10 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
       (in op mutations) (compile-write expr operand)
       (literal-form expr) (compile-value expr operand)
       (= expr '(goal)) (fn [repo env] (current-goal repo env))
-      (is-work-query expr) (fn [repo env] (observe expr repo :plan form :step (or enclosing expr)))
+      (is-work-query expr)
+        (fn [repo env]
+          (observe expr repo :goal (when (= expr '(progress)) (current-goal repo env))
+                   :plan form :step (or enclosing expr)))
       (= expr '(identity)) (fn [repo env] (. (.get current) address))
       (= expr '(supervisor))
         (fn [repo env]
