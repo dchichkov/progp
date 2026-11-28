@@ -185,6 +185,34 @@
   (walk before after [])
   edits)
 
+(defn revise-subtree! [store revision-id path expected-old replacement]
+  "Commit a guarded subtree replacement as a child of revision-id.
+
+  Like form-diff, paths include the operator at index 0 and use [] for
+  the root. The expected and replacement values are forms, not source."
+  (when (not (isinstance path #(list tuple List)))
+    (raise (ValueError "Expected a sequence of subtree indices.")))
+  (setv base (invocation-revision store revision-id)
+        node (get base :form)
+        ancestors [])
+  (for [index path]
+    (when (or (not (isinstance index int)) (isinstance index bool) (< index 0))
+      (raise (ValueError "Subtree indices must be nonnegative integers.")))
+    (when (not (isinstance node #(Expression List)))
+      (raise (ValueError "Subtree path descends through a leaf.")))
+    (when (>= index (len node))
+      (raise (ValueError "Subtree index is out of range.")))
+    (.append ancestors #(node index))
+    (setv node (get node index)))
+  (when (!= node expected-old)
+    (raise (ValueError "Expected old form does not match the stored subtree.")))
+  (setv edited replacement)
+  (for [[container index] (reversed ancestors)]
+    (setv children (list container)
+          (get children index) edited
+          edited ((type container) children)))
+  (commit! store base (.removeprefix (hy.repr edited) "'") revision-id))
+
 (defn merge-preview [store left right]
   "Preview the merge of two stored revision IDs without writing to the store.
 
