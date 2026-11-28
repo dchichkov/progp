@@ -7,12 +7,10 @@ Run these experiments from the repository root. The measurements below come from
 **A massively parallel coding harness** runs that same coder on independent forks and selects the result that best meets the goal.
 
 ```lisp
-(defagent parallel-coder [repo goal n]
-  (best
-    (parallel-map
-      (fn [branch] (coder branch goal))
-      (fork repo n))
-    (evaluator goal)))
+(defprog search [program goal n worker judge]
+  (best (pmap (fn [branch] (worker branch goal))
+              (fork program n))
+        judge))
 ```
 
 Run `hy parallel.hy --fixture` for an offline check or `hy parallel.hy --key-file /path/to/key` for three live Sol workers. Each in-memory fork starts from the same revision of a median-of-three function. Five visible cases guide repair. The evaluator then checks all 125 triples of integers from −2 to 2, including every permutation and tie pattern. A fork must pass every case to qualify. Fewer `min`/`max` operations win, then lower estimated development cost, then fork order. The winner carries its parsed form, parent source, rank, inference policy and call records. The parent repository keeps its starting revision.

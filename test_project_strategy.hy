@@ -35,4 +35,26 @@
           (finally (.reset strategy-route token)))
         (.assertEqual self (get result "status") "failed")
         (.assertIn self reason (get result "error"))
-        (.assertEqual self (git root "branch" "--list" tag) "")))))
+        (.assertEqual self (git root "branch" "--list" tag) ""))))
+
+  (defn test-reopened-route-follows-activation-and-retains-a-pin [self]
+    (import releases [open-store])
+    (import prog_store [Space])
+    (import prog_eval [read-prog])
+    (import project_agent [deployed-strategy])
+    (with [scratch (TemporaryDirectory)]
+      (setv path (/ (Path scratch) "programs.sqlite3") route (deployed-strategy path "qa"))
+      (with [(.assertRaises self ValueError)] (route))
+      (.assertFalse self (.exists path))
+      (setv db (open-store (str path)) space (Space db {})
+            old (.commit space (read-prog "(defprog develop [files] 1)"))
+            new (.edit space old [3] '1 '2))
+      (try
+        (with [(.assertRaises self ValueError)] (route))
+        (.authorize space "qa" "develop" "route-test" (fn [p] (in (p []) [1 2])))
+        (.activate space "qa" old None)
+        (setv pinned (route))
+        (.activate space "qa" new old.id)
+        (.assertEqual self pinned.id old.id)
+        (.assertEqual self (. (route) id) new.id)
+        (finally (.close db))))))

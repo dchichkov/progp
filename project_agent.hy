@@ -32,6 +32,30 @@
 
 (defclass ProjectContextError [ValueError])
 
+(defn deployed-strategy [path [environment "project"]]
+  "Return a route that reads the active develop revision from the selected store."
+  (import sqlite3)
+  (import releases [revision version])
+  (import types [SimpleNamespace])
+  (setv path (.resolve (Path path)) uri (+ (.as-uri path) "?mode=ro"))
+  (defn lookup []
+    (try
+      (with [store (closing (sqlite3.connect uri :uri True))]
+        (setv ident (version store environment "develop"))
+        (when (is ident None)
+          (raise (ValueError f"No active develop revision in strategy environment {environment}.")))
+        (setv candidate (revision store ident)))
+      (except [error [sqlite3.Error SyntaxError EOFError]]
+        (raise (ValueError f"Cannot read strategy store {path}: {error}") :from error)))
+    (setv form (get candidate :form))
+    (when (not (and (= (get candidate :name) "develop")
+                    (= (get candidate :params) ['files])
+                    (isinstance form Expression)
+                    (= (list (cut form 0 3)) ['defprog 'develop '[files]])))
+      (raise (ValueError "Active project strategy must declare develop with signature [files].")))
+    (SimpleNamespace :source (get candidate :source) :id (get candidate :id)))
+  lookup)
+
 (defn context-profile [run view [reserve 4096]]
   (setv invoke (get run :invoke)
         transport (getattr (getattr invoke "invoke" invoke) "context_instructions" None)
@@ -475,6 +499,8 @@
         mode (backend-options cli :allow_subscription True)
         goals (.add-mutually-exclusive-group cli))
   (.add-argument cli "--root" :type Path :default project-root)
+  (.add-argument cli "--strategy-store" :type Path :help "existing SQLite store containing the deployed project strategy")
+  (.add-argument cli "--strategy-environment" :default "project" :help "deployment environment in --strategy-store (default: project)")
   (.add-argument cli "--identity" :help "host-assigned agent email (defaults to a fresh identity or the follow-up's author)")
   (.add-argument cli "--ref" :help "target commit (defaults to the previous published commit or HEAD)")
   (.add-argument cli "--doc" :action "append")
@@ -502,6 +528,8 @@
     (.error cli "--review-member requires --mail-review or --review-run."))
   (when (and args.review_run (or args.branch args.ref args.doc args.identity))
     (.error cli "--review-run takes its revision and documents from the saved report."))
+  (when (and args.review_run (is-not args.strategy-store None))
+    (.error cli "--strategy-store cannot be used with --review-run."))
   (if args.fixture
       (do (import project_fixture [coder-fixture fixture])
           (setv backend "fixture" invoke (if (= args.fixture "ancestor") fixture coder-fixture)))
@@ -509,7 +537,12 @@
            (except [error RuntimeError] (.error cli (str error)))))
   (print f"Project harness using {backend}" :flush True)
   (when (not args.review_run)
-    (setv report (experiment args.root args.ref args.doc (if args.plan "Execute the submitted Articoder plan." args.goal) invoke args.out args.after args.branch backend args.keep-checkout args.confirm-tokens args.context-tokens args.plan args.identity))
+    (setv token (when (is-not args.strategy-store None)
+                  (.set strategy-route (deployed-strategy args.strategy-store args.strategy-environment))))
+    (try
+      (setv report (experiment args.root args.ref args.doc (if args.plan "Execute the submitted Articoder plan." args.goal) invoke args.out args.after args.branch backend args.keep-checkout args.confirm-tokens args.context-tokens args.plan args.identity))
+      (finally
+        (when (is-not token None) (.reset strategy-route token))))
     (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))
     (print (/ (.resolve args.out) "report.json"))
     (when (!= (get report "status") "passed") (raise (SystemExit 1))))

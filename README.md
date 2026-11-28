@@ -18,18 +18,18 @@ Artificial programmers are themselves programmable objects. The same coder that 
   repo)
 ```
 
-Try `hy coder.hy --fixture`. The starting clamp returns 9 for an upper bound of 5. The fixture supplies one Lisp repair and all six cases pass. The checked-in coder also accepts a list of goals and calls itself on each part. [Installation](doc/getting-started.md#installation) · [Recursive coder and supervisors](doc/agent-plans.md)
+Try `hy coder.hy --fixture`. The starting clamp returns 9 for an upper bound of 5. The fixture supplies one Lisp repair and all six cases pass. The same loop accepts a nested list of goals. It repairs the first failing leaf and rechecks the whole list. [Installation](doc/getting-started.md#installation) · [Recursive coder and supervisors](doc/agent-plans.md)
 
-**A parallel coder searches several revisions.** Each fork starts with the same median function. The evaluator checks every triple of integers from −2 to 2 before choosing a winner. This example runs in the Hy host with `hy parallel.hy --fixture`.
+**A parallel coder searches several revisions.** Each fork starts with the same median function. The evaluator checks every triple of integers from −2 to 2 before choosing a winner. Run `hy parallel.hy --fixture` to exercise the checked search strategy. The same operations are available in submitted project plans.
 
-```hy
-(defagent parallel-coder [repo goal n]
-  (best
-    (parallel-map
-      (fn [branch] (coder branch goal))
-      (fork repo n))
-    (evaluator goal)))
+```lisp
+(defprog search [program goal n worker judge]
+  (best (pmap (fn [branch] (worker branch goal))
+              (fork program n))
+        judge))
 ```
+
+**The project coder can develop its own strategy.** Its ordinary Git development loop lives in [project-strategy.arti](project-strategy.arti). Articoder edited the strategy as Lisp, compared the candidate with the incumbent, and deployed the winner for its next job. [Run the experiment](doc/developing-the-harness.md)
 
 **A coder improves a coder.** Here the repository contains the developer itself. Each iteration loads the coder at the current revision and gives it a repair benchmark it still fails. Its edit becomes the coder that runs on the next iteration.
 
@@ -42,13 +42,10 @@ Try `hy coder.hy --fixture`. The starting clamp returns 9 for an upper bound of 
 
 Run `hy evolve_coder.hy --fixture` for two generations. The driver uses `evolve-coder!`, a macro for the loop above. The first child learns to send a counterexample. The second sends enough evidence to solve both clamp and median in one repair call each.
 
-**A researcher compares developers.** Where the parallel coder forks a median function, this one forks the coder itself. Here is a single round in host Hy. Each accepted proposal contributes a revision to the tournament alongside its parent.
+**A researcher compares developers.** Where the parallel coder forks a median function, this one forks the coder itself. The checked researcher scores challengers on search tasks and compares the finalist with its parent on fresh tasks. The first candidate wins a tie.
 
-```hy
-(defagent researcher [agent benchmark]
-  (setv variants (lfor proposal (propose-forks agent benchmark)
-                       :if (in "revision" proposal) (get proposal "revision")))
-  (best-agent (tournament [agent #* variants] (get benchmark :search) benchmark)))
+```lisp
+(discover incumbent candidates search-score fresh-score)
 ```
 
 The full researcher confirms the strongest challenger against its parent on fresh tasks. Run `hy researcher.hy --fixture` to reproduce a tie that keeps the parent. In a recorded live run, a coder that sent only the first failure solved both fresh tasks with 46 fewer input tokens. [Coder experiments](doc/experiments.md#a-researcher-revises-the-coder)
@@ -76,7 +73,7 @@ Every running coder has an identity and a private mailbox. A coder can leave its
 
 ## Designing for language models
 
-On a model turn, Articoder supplies the Lisp forms available to that role and reads the reply as Lisp. English can explain the goal alongside the forms. A project coder can return a whole supervisor as a `defagent` inside `run-plan`. The host validates the plan and binds it to a checkout. Parallel search and the researcher currently run in host Hy. [A model-submitted plan](doc/agent-plans.md#what-the-model-can-emit)
+On a model turn, Articoder supplies the Lisp forms available to that role and reads the reply as Lisp. English can explain the goal alongside the forms. A project coder can return a whole supervisor as a `defagent` inside `run-plan`. The host validates the plan and binds it to a checkout. A submitted `defprog` can fork and compare project branches using lexical functions, `pmap`, and `best`. [A model-submitted plan](doc/agent-plans.md#what-the-model-can-emit)
 
 A coder can inspect its work directly with `(todo)`, `(guidelines)`, `(plan)`, `(step)`, `(goal)`, `(budget)`, and `(cost)`. For example, `(revise! repo goal (todo 1 1))` passes the first backlog entry to the repair. On a writable project fork, `(push '(item open "Review mail") (todo))` adds an entry in a signed revision. [Work inspection and editing](doc/agent-plans.md#inspect-the-work)
 

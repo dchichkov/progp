@@ -1,13 +1,11 @@
 # Compose agents in Lisp
 
-**A coder can call itself.** A leaf goal supplies a contract and test cases. A list asks the same coder to repair each part on the same revision history. The outer loop checks the whole list again, since fixing one part can break another.
+**A list of goals shares a revision.** A leaf goal supplies a contract and test cases. A list asks the same coder to repair each part on the same revision history. The outer loop checks the whole list again, since fixing one part can break another.
 
 ```lisp
 (defagent coder [repo goal]
   (until (satisfies? repo goal)
-    (if (list? goal)
-      (for [part goal] (coder repo part))
-      (revise! repo goal (diagnose repo)))
+    (revise! repo goal (diagnose repo))
     (test! repo))
   repo)
 ```
@@ -60,7 +58,7 @@ Writable Desktop chat and the project coder's planning turn receive the same `(p
 
 A worker argument can be the bundled `coder` or an inline `defagent`. Each goal names a new top-level acceptance module. On an edit turn, `(create "coder.arti" (defagent …))` writes a checked agent definition directly. The next `agent-at` loads it from the committed fork.
 
-Desktop runs the submitted form as a coding job. `(code-status)` gives its review branch and report. The project CLI accepts the same form through `--plan`. The report identifies the submitted definition, worker revisions, child reports, and returned checkout. The host reruns each declared acceptance module and the baseline tests on the returned revision before publishing. Nested execution shares an allowance of 32 provider calls, eight forks, eight milestones and 4,096 evaluation steps.
+Desktop runs the submitted form as a coding job. `(code-status)` gives its review branch and report. The project CLI accepts the same form through `--plan`. The report identifies the submitted definition, worker revisions, child reports, and returned checkout. The host reruns each declared acceptance module and the baseline tests on the returned revision before publishing. Nested execution shares an allowance of 32 provider calls, eight milestones and 4,096 plan steps. A legacy plan has eight Git forks. A top-level `defprog` plan can use its working fork plus 128 experiment forks. `pmap` runs at most eight workers at once.
 
 ## Inspect the work
 

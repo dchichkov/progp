@@ -1,5 +1,8 @@
 # Why do these examples take this much Lisp?
 
+**Working proof.** The project coder now runs its own versionable Lisp strategy. The serial coder handles a joint goal in its original loop, and the parallel coder and researcher use checked higher-order programs. The development experiment records a real Git repair by a benchmark-selected successor. The architectural review below describes its original baseline at `cbc6f1e`. [Runnable proof, measurements and remaining questions](doc/developing-the-harness.md)
+
+
 - **Repairing a list of goals.** The five-line coder grows an `if`, a `for`, and a recursive call in `coder.arti`. The outer pass matters because fixing the second goal can break the first. Can the goal representation express that joint check while leaving the single-goal loop intact? [Recursive coder](doc/agent-plans.md)
 - **Forking and choosing.** The original `parallel-coder` still fits in six lines of Hy. Why can a model submit a plan with `(fork repo)`, yet needs the host to express `(fork repo n)`, `parallel-map`, and `best`? What would let a submitted plan share the same call budget and return a reproducible winner? [Parallel search](doc/experiments.md#fork-evaluate-and-select) · [Submitted plans](doc/agent-plans.md#what-the-model-can-emit)
 - **Editing the editor.** In the self-editing loop, `((agent-at repo 'coder) repo (first-failing-goal repo suite))` repeats the repository three times. The three occurrences choose the developer revision, name what it may edit, and evaluate the current candidate. Can a shorter form preserve the ability to choose three different values? [Self-editing example](doc/experiments.md#a-coder-edits-its-own-definition)

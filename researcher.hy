@@ -1,3 +1,4 @@
+(import prog_library [library])
 (require coder [defagent])
 (import identity [principal])
 (import coder [coder])
@@ -99,13 +100,23 @@
 
 (defagent researcher [agent benchmark]
   (setv forks (propose-forks agent benchmark)
-        candidates (dict.fromkeys [agent #* (gfor fork forks :if (in "revision" fork) (get fork "revision"))])
-        search (tournament candidates (get benchmark :search) benchmark)
-        challenger (best-agent (or (cut search 1 None) search))
-        finalists (dict.fromkeys [agent challenger])
-        confirmation (tournament finalists (get benchmark :fresh) benchmark))
-  {"identity" (. (get benchmark :principal) address) "incumbent" agent "forks" forks "search" search "challenger" challenger
-   "confirmation" confirmation "winner" (best-agent confirmation)})
+        candidates (lfor fork forks :if (in "revision" fork) (get fork "revision"))
+        search [] confirmation [])
+  (defn judge [tasks results]
+    (defn score [ident]
+      (setv [row] (tournament [ident] tasks benchmark))
+      (.append results row)
+      #((get row "solved") (- (get row "calls")) (- (get row "usd"))))
+    score)
+  (setv search-score (judge (get benchmark :search) search)
+        fresh-score (judge (get benchmark :fresh) confirmation))
+  ;; Keep the incumbent search measurement in the historical report.
+  (search-score agent)
+  (setv [winner search-trials fresh-trials] ((library "discover") agent candidates search-score fresh-score)
+        challenger (get fresh-trials -1 "value"))
+  {"identity" (. (get benchmark :principal) address) "incumbent" agent "forks" forks
+   "search" search "challenger" challenger "confirmation" confirmation "winner" winner
+   "rejected" (lfor row [#* search-trials #* fresh-trials] :if (get row "error") row)})
 
 (defn experiment [store invoke]
   (setv base (experiment-base project)
