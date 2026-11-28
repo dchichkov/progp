@@ -5,3 +5,1147 @@
 - **Editing the editor.** In the self-editing loop, `((agent-at repo 'coder) repo (first-failing-goal repo suite))` repeats the repository three times. The three occurrences choose the developer revision, name what it may edit, and evaluate the current candidate. Can a shorter form preserve the ability to choose three different values? [Self-editing example](doc/experiments.md#a-coder-edits-its-own-definition)
 - **Comparing developers.** The original sketch was `fork`, `revise`, and `best`. Today the researcher extracts revision IDs from proposal records, deduplicates candidates, runs two tournaments, and returns a report whose winner must be loaded to use it. Which of those steps belong in the language of the experiment? Could the winning revision be callable while keeping failed proposals, fresh-task results, and the incumbent’s tie rule inspectable? [Original sketch](doc/language-design.md#a-researcher-expressed-as-a-search-proposed) · [Researcher implementation](researcher.hy)
 - **Learning during execution.** The original three-loop sketch says when to act and what to optimize. The runnable checkpoint example names the saved call, old and new revisions, suite, and route explicitly. Which details could a restart form inherit, and which must a caller choose when replaying a simulated action or activating code on hardware? [Continuous execution and the running example](doc/language-design.md#debugging-and-deployment-during-execution)
+
+
+
+# **Articoder /&#x20;**`progp`**&#x20;— architectural and implementation review**
+
+I inspected [dchichkov/progp](https://github.com/dchichkov/progp?utm_source=chatgpt.com) through GitHub, using the `main` revision [`cbc6f1e`](https://github.com/dchichkov/progp/commit/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725?utm_source=chatgpt.com) from November 28, 2026.
+
+I used our original discussion as the design specification, rather than judging the project as a conventional coding-agent framework.
+
+## **Executive assessment**
+
+**There is a genuinely interesting programming-language experiment here. But the implementation is beginning to split into two projects:**
+
+- A small Lisp-based language for operating on program spaces, with some unusually good demonstrations of self-modification.
+- A considerably larger Git-based coding harness, with planning, review boards, agent identities, signed commits, mailboxes, context management, Desktop integration, and conventional CI.
+
+The second project is not inherently bad. Much of it could eventually become useful infrastructure for the first. The concern is that **the language is increasingly being adapted to express the operations of a particular coding harness, instead of the coding harness being expressed in the language.**
+
+That is almost the inverse of what we originally intended.
+
+### **Progress against the original Articoder vision**
+
+**Lisp / Hy foundation**
+
+Implemented
+
+**Programs and agents as manipulable values**
+
+Implemented in restricted domains
+
+**Runtime versioning and activation**
+
+Working narrow prototype
+
+**Agents modifying other agents**
+
+Demonstrated on small benchmarks
+
+**General program-space operations**
+
+Fragmented across runtimes
+
+**LLM-generated parallel harnesses**
+
+Partial; important operations remain host-only
+
+**Runtime debugging and continuation**
+
+Pure-function replay only
+
+**Continuously self-programming application**
+
+Not yet demonstrated end to end
+
+**Real-time development loop**
+
+Not yet demonstrated
+
+**Isaac / VLA / RL integration**
+
+Design only
+
+Qualitative assessment based on source inspection, not a freshly executed test suite.
+
+I would **not restart the project from scratch**. There are several good ideas and working mechanisms worth preserving. But I would redirect its next development milestone toward the language kernel and continuous execution semantics, rather than add more capabilities to the project coder.
+
+## **1. Where the project is going well**
+
+### **1.1. The abstract&#x20;**`prog`**&#x20;kernel is excellent**
+
+The most interesting file in the repository might also be the smallest:
+
+[abstract/prog.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/abstract/prog.hy?utm_source=chatgpt.com) — 15 lines.
+
+Its semantics are essentially:
+
+```
+(let [why (judge form)]
+  (cond
+    (is why None) form
+    (= fuel 0)    (raise (Unsolved form why))
+    True          (prog (edit form why)
+                        judge edit (- fuel 1))))
+```
+
+This is an elegant counterpart to Lisp's `eval`.
+
+- `eval` computes the value of an expression.
+- `prog` searches for an expression satisfying a goal.
+
+The judge and editor are arguments, rather than hardcoded development infrastructure.
+
+Even better, [abstract/self_edit.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/abstract/self_edit.hy?utm_source=chatgpt.com) demonstrates:
+
+```
+(prog writer one-edit-goal (hy.eval writer) 1)
+```
+
+The writer edits its own representation to become a better writer.
+
+It's a deliberately trivial experiment involving an integer literal, but **the abstraction is correct**. There is no special meta-agent framework. The same operation processes application programs and programs that process programs.
+
+I'd elevate this from a side experiment in `abstract/` to a central organizing principle of Articoder.
+
+### **1.2. The self-editing coder is real**
+
+The checked-in [coder.arti](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/coder.arti?utm_source=chatgpt.com) is:
+
+```
+(defagent coder [repo goal]
+  (until (satisfies? repo goal)
+    (if (list? goal)
+      (for [part goal] (coder repo part))
+      (revise! repo goal (diagnose repo)))
+    (test! repo))
+  repo)
+```
+
+This is very close to what we originally wanted.
+
+The coder has a source representation, a compiler, a revision identity, and executable behavior. A model can emit a replacement definition, which the system validates and executes.
+
+[evolve_coder.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/evolve_coder.hy?utm_source=chatgpt.com) goes further: a stored coder edits the repository containing its own definition, and the next iteration uses the resulting coder.
+
+That is substantially different from the usual agent framework where an LLM has a fixed orchestration loop implemented in Python and merely changes its prompt.
+
+**Keep this. This is the project.**
+
+### **1.3. There is already a small empirical result**
+
+The [experiments document](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/doc/experiments.md?utm_source=chatgpt.com) describes a live experiment in which a model modified the coder's strategy for presenting failed test cases.
+
+The incumbent used:
+
+```
+(revise! repo goal (diagnose repo))
+```
+
+The challenger used:
+
+```
+(revise! repo goal (first-failure repo))
+```
+
+Both subsequently solved two fresh repair tasks.
+
+### **Recorded coder self-improvement experiment**
+
+Input tokens across two fresh repair tasks
+
+Original
+
+**284**
+
+Revised
+
+**238**
+
+Input-token reduction
+
+# **16.2%**
+
+Tasks solved by both
+
+# **2/2**
+
+Repository-reported experiment; not independently reproduced during this review.
+
+The experimental design has several good properties: held-out tests, an incumbent-versus-challenger comparison, explicit cost accounting, and keeping the incumbent when the challenger ties.
+
+Of course, two simple arithmetic tasks are nowhere near enough to establish general improvement. The fixture experiment, where the model replies are predetermined, also does not establish learning.
+
+Nevertheless, this is exactly the *kind* of experiment we wanted. I'd expand it considerably.
+
+### **1.4. Runtime deployment has a surprisingly good foundation**
+
+[releases.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/releases.hy?utm_source=chatgpt.com) implements several of the original ideas correctly:
+
+- Immutable, content-addressed revisions with ancestry.
+- CI evidence associated with a particular revision and test suite.
+- Transactional deployment.
+- Protection against concurrent publishers overwriting one another.
+- Pinned calls that retain their original implementation.
+- Future calls resolving to the new implementation.
+- Persistent deployment history and rollback.
+
+In [self_release.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/self_release.hy?utm_source=chatgpt.com), a running program can do this:
+
+```
+(let [next (revise! self '(...))]
+  (do (ci! next)
+      (deploy! next)))
+```
+
+The current invocation finishes using the old implementation; subsequent invocations use the new one.
+
+This is not just another coding harness. It is actual runtime software evolution, albeit for a very restricted language of arithmetic expressions.
+
+The separation between candidate creation, validation and activation is particularly good.
+
+### **1.5. Agent communication belongs in the language**
+
+Initially, I was skeptical about how much development had gone into mailboxes, subscriptions, identities and review infrastructure.
+
+But [abstract/mail.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/abstract/mail.hy?utm_source=chatgpt.com) has a rather nice abstraction:
+
+```
+(setv goals
+  (where board '(goal (at _ _))))
+
+(with [turn (subscribe! goals)]
+  ...)
+```
+
+Symbolic messages, structural pattern matching, subscriptions and replayable message histories make sense in a language designed around communicating artificial programmers.
+
+Identity also matters when agents operate concurrently: which agent produced an implementation, who requested it, who evaluated it, and which decisions were made by its supervisor.
+
+What I'd question is the decision to implement so much of the surrounding organizational machinery before completing the language's execution and transformation semantics.
+
+## **2. Where I think the development derailed**
+
+### **2.1. The repository grew much faster than the language's expressive power**
+
+I inspected the Git trees at three points in development.
+
+### **Repository growth**
+
+Total tracked file contents, excluding Git history
+
+Nov 28, 00:33 UTC
+
+**14 files**
+
+76 KB
+
+Nov 28, 01:36 UTC
+
+**31 files**
+
+142 KB
+
+Nov 28, 20:51 UTC
+
+**102 files**
+
+564 KB
+
+# **7.4× growth in about 20 hours**
+
+The latest snapshot contains:
+
+| Category                               | Files | Size   |
+| -------------------------------------- | ----- | ------ |
+| Implementation and executable examples | 51    | 310 KB |
+| Tests                                  | 35    | 171 KB |
+| Markdown documentation                 | 13    | 81 KB  |
+| Other                                  | 3     | 1 KB   |
+
+Growth alone is not a problem. The presence of 35 test files is encouraging.
+
+But look at the largest implementation files:
+
+project_agent.hy
+
+30.0 KB
+
+codex_tui_fixture.py
+
+24.3 KB
+
+agent_forms.hy
+
+18.6 KB
+
+releases.hy
+
+17.6 KB
+
+coder_context.py
+
+15.6 KB
+
+chat_agent.hy
+
+11.2 KB
+
+chat_coding.py
+
+10.8 KB
+
+plan_project.hy
+
+10.3 KB
+
+project_review\.hy
+
+10.1 KB
+
+programs.hy
+
+7.8 KB
+
+abstract/prog.hy
+
+0.6 KB
+
+Much of the complexity is in developing the development infrastructure, rather than in adding general program-processing semantics.
+
+The project risks becoming **a sophisticated coding harness with Lisp-shaped interfaces**.
+
+### **2.2. There are effectively several different Articoder languages**
+
+This is probably my biggest technical concern.
+
+The repository contains several distinct execution mechanisms:
+
+| Implementation       | What it actually executes                                     |
+| -------------------- | ------------------------------------------------------------- |
+| `abstract/prog.hy`   | Ordinary Hy functions operating on program forms              |
+| `programs.hy`        | Restricted arithmetic and revision-lifecycle expressions      |
+| `agent_forms.hy`     | A custom interpreter for approved coding-agent operations     |
+| `coder.hy` macros    | Native Hy definitions                                         |
+| `project_forms.hy`   | A protocol for project edits and milestone proposals          |
+| `plan_submission.hy` | Checked project-agent plans                                   |
+| Desktop/chat forms   | Another restricted set of inspection and execution operations |
+
+They share Lisp syntax, but they do not share a fully unified evaluation model.
+
+Consider the beautiful example in the README:
+
+```
+(defagent parallel-coder [repo goal n]
+  (best
+    (parallel-map
+      (fn [branch] (coder branch goal))
+      (fork repo n))
+    (evaluator goal)))
+```
+
+It actually runs using the host Hy macro in [parallel.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/parallel.hy?utm_source=chatgpt.com#L79-L84).
+
+The checked interpreter used for model-generated agents does not support that complete expression. Its `fork` takes one operand, and it does not expose general `fn`, `parallel-map` or `best` operations.
+
+So there is a distinction between:
+
+- Articoder programs the project developers can write.
+- Articoder programs the agents can generate and execute.
+
+**Those ought to be the same language.**
+
+The project itself recognizes this issue in [TODO.md](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/TODO.md?utm_source=chatgpt.com). I'd make resolving it the highest-priority language milestone.
+
+### **2.3.&#x20;**`defagent`**&#x20;is not sufficiently general**
+
+Look at [agent_forms.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/agent_forms.hy?utm_source=chatgpt.com).
+
+The checked compiler has accumulated special cases for:
+
+```
+(todo)
+(guidelines)
+(progress)
+(supervisor)
+(mail)
+(issues)
+(resolve! ...)
+(evolve-coder! ...)
+```
+
+Some of these are useful operations. But the compiler also imposes rather domain-specific restrictions:
+
+- The first argument of an agent must be named `repo`.
+- It must receive a particular dictionary-shaped repository.
+- An agent must return a repository.
+- The `coder` signature is explicitly special-cased.
+- `agent-at` specifically recognizes `'coder`.
+- Iteration, conditionals and function application have restricted forms.
+
+These are restrictions imposed by the particular development harness.
+
+Why shouldn't the following be valid Articoder?
+
+```
+(defagent critic [program observations]
+  (diagnose program observations))
+```
+
+Or:
+
+```
+(defagent optimizer [agent benchmark]
+  (best
+    (map improve (fork agent 32))
+    benchmark))
+```
+
+Or simply:
+
+```
+(defagent researcher [goal]
+  (create-repository goal))
+```
+
+The first-class value abstraction is getting compromised by the assumptions of the initial clamp-repair experiment.
+
+An agent that processes an agent should not need to pretend that its input is a repository.
+
+### **2.4. The programming language is starting to resemble an RPC protocol**
+
+There is a significant conceptual difference between an LLM emitting this:
+
+```
+(edits
+  (replace "programs.hy"
+    "old source text"
+    "new source text"))
+```
+
+And an LLM emitting this:
+
+```
+(revise program
+  (replace-subtree path old-form new-form))
+```
+
+The former is a conventional file-editing API expressed in S-expressions.
+
+The latter operates directly on programs as language objects.
+
+[project_forms.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/project_forms.hy?utm_source=chatgpt.com) implements the first approach, including exact textual anchors, path validation and source replacement.
+
+Meanwhile, `releases.hy` already implements something closer to the second approach: structural diffs and guarded subtree replacement. Unfortunately, those mechanisms are not uniformly accessible to the agents.
+
+For ordinary Python files, textual patches are perfectly reasonable. But they shouldn't become Articoder's primary model of program transformation.
+
+### **2.5. The project coder is the very thing we wanted to eliminate**
+
+Look at [project_agent.hy, lines 324–343](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/project_agent.hy?utm_source=chatgpt.com#L324-L343).
+
+The project coder is expressed using `defagent`, which superficially looks good.
+
+But it is a host Hy function built around large, fixed helpers:
+
+```
+(baseline! ...)
+(choose-milestone ...)
+(prove-gap! ...)
+(verified-patch! ...)
+(critique ...)
+```
+
+Those helpers implement the bulk of the development process.
+
+The outer workflow is still:
+
+\#chatgpt-mermaid-\_r_1p6o\_{font-family:-apple-system,"system-ui","Segoe UI",sans-serif;font-size:14px;fill:rgb(26, 28, 31);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_1p6o\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_1p6o\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_1p6o\_ .error-icon{fill:rgba(255, 255, 255, 0.9607843137254902);}#chatgpt-mermaid-\_r_1p6o\_ .error-text{fill:rgb(26, 28, 31);stroke:rgb(26, 28, 31);}#chatgpt-mermaid-\_r_1p6o\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_1p6o\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_1p6o\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_1p6o\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_1p6o\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_1p6o\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_1p6o\_ .marker{fill:rgba(26, 28, 30, 0.49411764705882355);stroke:rgba(26, 28, 30, 0.49411764705882355);}#chatgpt-mermaid-\_r_1p6o\_ .marker.cross{stroke:rgba(26, 28, 30, 0.49411764705882355);}#chatgpt-mermaid-\_r_1p6o\_ svg{font-family:-apple-system,"system-ui","Segoe UI",sans-serif;font-size:14px;}#chatgpt-mermaid-\_r_1p6o\_ p{margin:0;}#chatgpt-mermaid-\_r_1p6o\_ .label{font-family:-apple-system,"system-ui","Segoe UI",sans-serif;color:rgb(26, 28, 31);}#chatgpt-mermaid-\_r_1p6o\_ .cluster-label text{fill:rgb(26, 28, 31);}#chatgpt-mermaid-\_r_1p6o\_ .cluster-label span{color:rgb(26, 28, 31);}#chatgpt-mermaid-\_r_1p6o\_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-\_r_1p6o\_ .label text,#chatgpt-mermaid-\_r_1p6o\_ span{fill:rgb(26, 28, 31);color:rgb(26, 28, 31);}#chatgpt-mermaid-\_r_1p6o\_ .node rect,#chatgpt-mermaid-\_r_1p6o\_ .node circle,#chatgpt-mermaid-\_r_1p6o\_ .node ellipse,#chatgpt-mermaid-\_r_1p6o\_ .node polygon,#chatgpt-mermaid-\_r_1p6o\_ .node path{fill:rgb(224, 237, 254);stroke:rgb(83, 154, 248);stroke-width:1px;}#chatgpt-mermaid-\_r_1p6o\_ .rough-node .label text,#chatgpt-mermaid-\_r_1p6o\_ .node .label text,#chatgpt-mermaid-\_r_1p6o\_ .image-shape .label,#chatgpt-mermaid-\_r_1p6o\_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-\_r_1p6o\_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-\_r_1p6o\_ .rough-node .label,#chatgpt-mermaid-\_r_1p6o\_ .node .label,#chatgpt-mermaid-\_r_1p6o\_ .image-shape .label,#chatgpt-mermaid-\_r_1p6o\_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-\_r_1p6o\_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-\_r_1p6o\_ .root .anchor path{fill:rgba(26, 28, 30, 0.49411764705882355)!important;stroke-width:0;stroke:rgba(26, 28, 30, 0.49411764705882355);}#chatgpt-mermaid-\_r_1p6o\_ .arrowheadPath{fill:rgba(26, 28, 30, 0.49411764705882355);}#chatgpt-mermaid-\_r_1p6o\_ .edgePath .path{stroke:rgba(26, 28, 30, 0.49411764705882355);stroke-width:1px;}#chatgpt-mermaid-\_r_1p6o\_ .flowchart-link{stroke:rgba(26, 28, 30, 0.49411764705882355);fill:none;}#chatgpt-mermaid-\_r_1p6o\_ .edgeLabel{background-color:rgb(255, 255, 255);text-align:center;}#chatgpt-mermaid-\_r_1p6o\_ .edgeLabel p{background-color:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_1p6o\_ .edgeLabel rect{opacity:0.5;background-color:rgb(255, 255, 255);fill:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_1p6o\_ .labelBkg{background-color:rgba(255, 255, 255, 0.5);}#chatgpt-mermaid-\_r_1p6o\_ .cluster rect{fill:rgba(255, 255, 255, 0.9607843137254902);stroke:rgba(26, 28, 31, 0.08);stroke-width:1px;}#chatgpt-mermaid-\_r_1p6o\_ .cluster text{fill:rgb(26, 28, 31);}#chatgpt-mermaid-\_r_1p6o\_ .cluster span{color:rgb(26, 28, 31);}#chatgpt-mermaid-\_r_1p6o\_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system,"system-ui","Segoe UI",sans-serif;font-size:12px;background:rgba(255, 255, 255, 0.9607843137254902);border:1px solid rgba(26, 28, 31, 0.08);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-\_r_1p6o\_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(26, 28, 31);}#chatgpt-mermaid-\_r_1p6o\_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-\_r_1p6o\_ .icon-shape,#chatgpt-mermaid-\_r_1p6o\_ .image-shape{background-color:rgb(255, 255, 255);text-align:center;}#chatgpt-mermaid-\_r_1p6o\_ .icon-shape p,#chatgpt-mermaid-\_r_1p6o\_ .image-shape p{background-color:rgb(255, 255, 255);padding:2px;}#chatgpt-mermaid-\_r_1p6o\_ .icon-shape .label rect,#chatgpt-mermaid-\_r_1p6o\_ .image-shape .label rect{opacity:0.5;background-color:rgb(255, 255, 255);fill:rgb(255, 255, 255);}#chatgpt-mermaid-\_r_1p6o\_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-\_r_1p6o\_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-\_r_1p6o\_ .node .neo-node{stroke:rgb(83, 154, 248);}#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_1p6o\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_1p6o\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].node .neo-line path{stroke:rgb(83, 154, 248);filter:none;}#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_1p6o\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_1p6o\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_1p6o\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_1p6o\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_1p6o\_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(65, 65, 65);}#chatgpt-mermaid-\_r_1p6o\_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(65, 65, 65);}#chatgpt-mermaid-\_r_1p6o\_ .node tspan[font-weight="normal"],#chatgpt-mermaid-\_r_1p6o\_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-\_r_1p6o\_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(252, 252, 252);stroke:rgb(219, 219, 219);stroke-width:1px;}#chatgpt-mermaid-\_r_1p6o\_ .node rect,#chatgpt-mermaid-\_r_1p6o\_ .node circle,#chatgpt-mermaid-\_r_1p6o\_ .node ellipse,#chatgpt-mermaid-\_r_1p6o\_ .node polygon,#chatgpt-mermaid-\_r_1p6o\_ .node path{fill:rgb(243, 243, 243);stroke:rgba(0, 0, 0, 0.1);stroke-width:1px;}#chatgpt-mermaid-\_r_1p6o\_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-\_r_1p6o\_ .mermaid-decision .label-container{fill:rgb(249, 249, 249);stroke:rgb(219, 219, 219);stroke-dasharray:2,2;}#chatgpt-mermaid-\_r_1p6o\_ .edgePaths .flowchart-link{stroke:rgba(26, 28, 30, 0.494);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-\_r_1p6o\_ .marker{fill:rgba(26, 28, 30, 0.494);stroke:rgba(26, 28, 30, 0.494);}#chatgpt-mermaid-\_r_1p6o\_ :root{--mermaid-font-family:-apple-system,"system-ui","Segoe UI",sans-serif;}Create Git checkoutRun baseline CIChoose milestoneGenerate acceptance testReproduce missing behaviorGenerate source patchAcceptance CIRegression CIReviewPublish Git branch
+
+This is a well-structured traditional software development cycle.
+
+It is not a compact, runtime development operation.
+
+Furthermore, the documentation explicitly says that to run a reviewed change to the project driver itself, one must launch the driver from a checkout containing that change.
+
+That is precisely the conventional deploy cycle we wanted to move beyond.
+
+## **3. The original real-time motivation is getting lost**
+
+Remember where this project started: a running robot encounters a missing capability, generates it, installs it and continues its activity.
+
+The current system has two very different development paths.
+
+### **Small arithmetic-repair experiment**
+
+Failure evidence → LLM → Lisp expression → Local evaluation
+
+# **1.19 s**
+
+Fastest model request in the recorded parallel median experiment
+
+### **Project development harness**
+
+Checkout → Planning → Tests → Model calls → Full CI → Review → Git branch
+
+No comparable end-to-end real-time latency benchmark found.
+
+The second path is unlikely to become suitable for conversational real-time adaptation without substantial restructuring.
+
+Some specific design decisions increase latency:
+
+| Current design                                                 | Implication                                 |
+| -------------------------------------------------------------- | ------------------------------------------- |
+| Ephemeral `codex exec` process for each proposal               | Repeated process and session initialization |
+| Fresh Git repositories for project forks                       | Checkout and filesystem overhead            |
+| Separate model turns for planning, testing, editing and review | Serialized inference latency                |
+| Model calls to confirm or compact large contexts               | Additional round trips                      |
+| Full regression CI before publishing                           | Global validation on the synchronous path   |
+| Publication to a review branch                                 | Publication is not live activation          |
+
+Sources: [subscription.py](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/subscription.py?utm_source=chatgpt.com), [project_agent.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/project_agent.hy?utm_source=chatgpt.com), [plan_project.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/plan_project.hy?utm_source=chatgpt.com).
+
+These decisions are defensible for autonomous software engineering. They are poorly aligned with low-latency, continuously self-programming systems.
+
+There is no demonstrated persistent, warm development process integrated with a running application, other than the small arithmetic lifecycle examples.
+
+I'd introduce **synthesis-to-activation latency** as a primary project metric immediately.
+
+Not just tokens. Not just successful tests. The time between a running application discovering a deficiency and acquiring a validated replacement capability.
+
+## **4. Important operations that are still missing**
+
+Here's how I would assess the proposed elementary operations against the implementation.
+
+| Operation                           | Actual status                                                     |
+| ----------------------------------- | ----------------------------------------------------------------- |
+| Create repository                   | Host implementation; not a general checked-language constructor   |
+| Fork repository                     | Implemented for particular repository types                       |
+| Fork arbitrary program or agent     | Partial, through host experiments                                 |
+| Transform program                   | Implemented through several incompatible mechanisms               |
+| Transform agent                     | Implemented for restricted coder definitions                      |
+| Compose agents                      | Implemented, but constrained signatures                           |
+| Execute arbitrary revision          | Restricted program and agent interpreters                         |
+| Inspect running execution           | Work status, activity and evidence; not general execution frames  |
+| Debug                               | Failure diagnosis and repair, rather than a programmable debugger |
+| Suspend and resume                  | Call-entry replay of pure integer functions                       |
+| Structural diff                     | Implemented                                                       |
+| Structural merge                    | Preview implemented; general multi-parent revision merge missing  |
+| Evaluate                            | Implemented for several fixed evaluator designs                   |
+| Parallel search                     | Host implementation; limited language-level exposure              |
+| Runtime activation                  | Implemented in the scalar-program store                           |
+| Runtime activation of a new harness | Demonstrated by iteration in a narrow experiment, not generalized |
+| First-class environments            | Not generally implemented                                         |
+| Train / distill policies            | Proposed only                                                     |
+
+The encouraging part is that almost every operation has at least some conceptual or experimental foothold.
+
+The discouraging part is that they haven't yet become a coherent set of language primitives.
+
+### **The continuation problem**
+
+The current [suspend_repair_resume.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/suspend_repair_resume.hy?utm_source=chatgpt.com) demo is more accurately described as:
+
+```
+(save revision arguments)
+(execute original arguments)
+(commit deterministic-repair)
+(execute replacement arguments)
+(deploy replacement)
+```
+
+It saves arguments at function entry. It doesn't suspend a running computation in the middle of execution.
+
+It also explicitly commits a predetermined correction, rather than invoking a synthesis agent upon encountering the failure.
+
+The documentation is fairly candid about this. Still, the distinction matters enormously for the original research goal.
+
+We haven't yet implemented something like:
+
+```
+(defn task [world]
+  (setv object (observe world))
+  (perform-first-action world)
+  (missing-skill object)
+  (perform-next-action world))
+```
+
+Where `missing-skill` causes synthesis while the surrounding task remains alive, then continues without repeating `perform-first-action`.
+
+That should be one of the next acceptance tests.
+
+## **5. The version-control system needs unification**
+
+There are currently at least three representations of versioned computation:
+
+**In-memory repository**
+
+Scalar repair examples, Python dictionaries, revision history lists
+
+**SQLite revision store**
+
+Stored Lisp definitions, ancestry, evaluation evidence, active deployment routes
+
+**Git-backed project repository**
+
+Files, commits, signed identities, standalone checkouts, published branches
+
+Again, these are useful independently. The issue is that each has different operational semantics.
+
+For example, [parallel.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/parallel.hy?utm_source=chatgpt.com#L23-L36) forks a repository by copying its history and configuring a new worker.
+
+[plan_project.hy](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/plan_project.hy?utm_source=chatgpt.com#L33-L43) forks a repository by creating an independent Git repository and checking out a commit.
+
+The SQLite store supports revisions and ancestry but represents only one parent per revision. Its structural merge operation previews the result without actually committing a merged revision.
+
+This is not yet the elementary, cheap, uniform `fork` operation we envisioned.
+
+I would introduce a single logical model:
+
+```
+(repository)
+(version repo)
+(fork repo)
+(commit! repo program)
+(diff revision-a revision-b)
+(merge revision-a revision-b)
+```
+
+With a common interface over storage backends.
+
+A repository might be stored in memory, SQLite, Git, or some future Scion-like store. That should be largely transparent to a program consuming the repository.
+
+And program identity should eventually cover dependencies, not just its own source and ancestry. Otherwise, a stored program may behave differently when one of its host implementations changes.
+
+## **6. Specific implementation issues I'd address**
+
+These are more concrete findings from reading the source.
+
+| Priority | Finding                                                                                                                                          |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| High     | Model-generated harnesses cannot express the full parallel-search example in the README.                                                         |
+| High     | The checked agent compiler is becoming a large collection of domain-specific special cases.                                                      |
+| High     | Project CI explicitly requires macOS `sandbox-exec`; this conflicts with the intended Linux/GPU/Isaac deployment environment.                    |
+| High     | The project coder cannot generally hot-replace its own development machinery.                                                                    |
+| High     | The resume mechanism only supports pure function invocation replay, not ongoing tasks.                                                           |
+| Medium   | Parallel scalar search is limited to the configured pool of three workers in the example.                                                        |
+| Medium   | The researcher compares small, fixed task sets and lacks repeated statistical evaluation.                                                        |
+| Medium   | The scalar reader and checked agent reader have fixed source-size and grammar restrictions that will limit more expressive synthesized programs. |
+| Medium   | The model is prompted to emit Lisp and then locally validated; grammar-constrained decoding has not been implemented.                            |
+| Medium   | There is no published unified language specification or conformance suite across the different evaluators.                                       |
+
+The Linux compatibility issue is especially concrete. [project_ci.hy, lines 23–26](https://github.com/dchichkov/progp/blob/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725/project_ci.hy?utm_source=chatgpt.com#L23-L26) contains:
+
+```
+(when (!= sys.platform "darwin")
+  (raise (RuntimeError
+    "Project CI currently requires macOS sandbox-exec.")))
+```
+
+This should become a pluggable execution backend rather than a platform requirement embedded in the semantics of project evaluation.
+
+There is also a bootstrapping verification issue: the project coder can generate an acceptance test and then generate the implementation that passes it. Freezing the test before editing is good practice, but it doesn't make the test an independent specification of the intended behavior.
+
+For self-improvement research, the system needs evaluators that the candidate agent cannot modify, along with independently defined held-out tasks.
+
+Similarly, runtime deployment currently checks whether the nominated suite passed. A more general runtime should also establish that the suite is authorized and sufficiently strong for that environment.
+
+## **7. Where the divergence happened in the commit history**
+
+I would roughly divide the development into five phases.
+
+1. **Initial language experiments — November 28, 00:33 UTC**
+
+   [`befc897`](https://github.com/dchichkov/progp/commit/befc897204ca9a569550f9ef2f95e466127e103c?utm_source=chatgpt.com)
+
+   Small Hy prototype, repair, parallel search, coder evolution and releases. Good alignment with the initial goals.
+2. **Project bootstrapping — 01:10 UTC**
+
+   [`a382536`](https://github.com/dchichkov/progp/commit/a382536cbd4da395ebc8a42d5c3776a0a3ba4fd4?utm_source=chatgpt.com)
+
+   The project starts developing milestones from versioned documents. Useful, but begins shifting attention toward conventional software engineering infrastructure.
+3. **Minimal self-programming kernel — 01:36 UTC**
+
+   [`322de8d`](https://github.com/dchichkov/progp/commit/322de8d6271c29d0a4da40f15fff26533879c64b?utm_source=chatgpt.com)
+
+   Adds the abstract `prog` recurrence and self-editing example. One of the strongest conceptual developments.
+4. **Communication, revision inspection, Desktop — 03:07–06:04 UTC**
+
+   [`39a8c35`](https://github.com/dchichkov/progp/commit/39a8c35853652ffc59e99fb099f622d1ba959a3d?utm_source=chatgpt.com) through [`fe34df3`](https://github.com/dchichkov/progp/commit/fe34df3e86f2399bfd16255179b3349df84ecf1d?utm_source=chatgpt.com)
+
+   Durable mail, review roles, activity journals, checkpoint replay, structural edits and Desktop integration. Some are valuable language capabilities; others are increasingly application-specific.
+5. **Multi-agent software organization — 18:29–20:51 UTC**
+
+   [`8f34897`](https://github.com/dchichkov/progp/commit/8f34897b67c40b47e0ab7239a44a957b7dcb6ea1?utm_source=chatgpt.com) through [`cbc6f1e`](https://github.com/dchichkov/progp/commit/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725?utm_source=chatgpt.com)
+
+   Recursive coders, ownership, delegated workers, signed work updates, private blockers, supervisor decisions, TODO editing and progress reporting dominate the recent work.
+
+I wouldn't call any particular commit a disaster.
+
+The problem looks cumulative: the agents implementing the language began encountering problems in their own collaborative software development process and responded by building infrastructure to solve those problems.
+
+That's a potentially interesting example of self-programming in itself. But the optimization objective seems to have become **improving the ongoing project-development process**, rather than discovering the smallest set of language primitives necessary to express such a process.
+
+Those are different objectives.
+
+## **8. What I would do architecturally**
+
+I would separate the project into three layers.
+
+### **Articoder programs**
+
+Coding harnesses · researchers · supervisors · robots · learning pipelines
+
+Ordinary programs written in Articoder, all inspectable and transformable.
+
+### **Articoder language kernel**
+
+eval / apply
+
+prog / synthesize
+
+fork / merge
+
+inspect / trace
+
+execute / suspend
+
+resume / activate
+
+evaluate / compare
+
+spawn / communicate
+
+Uniform semantics for programs, agents, repositories and executions.
+
+### **Host infrastructure**
+
+Hy / Python · SQLite · Git · model providers · distributed compute · sandboxing · PyTorch · Isaac
+
+Trusted execution, scheduling, persistence and external capabilities.
+
+Currently, much of the upper layer is embedded in the middle layer as interpreter special cases.
+
+I would move it back out.
+
+For example, `(todo)` and `(guidelines)` don't need to be fundamental language instructions. They can be ordinary Articoder functions operating on a repository.
+
+Likewise, supervisor-based blocker resolution can be expressed as a program using message passing, pattern matching, repository operations and continuations. We shouldn't have to modify the interpreter every time we discover a new organizational workflow.
+
+The test of whether something belongs in the kernel is:
+
+**Does it express a general operation on computation, or is it a particular strategy for developing software?**
+
+## **9. What Articoder itself should be able to express**
+
+I'd return to the original examples as executable language conformance targets.
+
+The following is proposed syntax, not functionality I found implemented.
+
+### **A general coding harness**
+
+```
+(defagent coder [program goal]
+  (prog program
+        (judge goal)
+        (editor)
+        (budget)))
+```
+
+### **A parallel coding harness**
+
+```
+(defagent parallel-coder [program goal n]
+  (best
+    (pmap
+      (fn [p] (coder p goal))
+      (fork program n))
+    (judge goal)))
+```
+
+### **An agent that improves a coding harness**
+
+```
+(defagent researcher [agent benchmark]
+  (parallel-coder agent benchmark 128))
+```
+
+Notice that the third example does not need a special `evolve-coder!` operation.
+
+Improving an agent should be an ordinary instance of improving a program.
+
+### **A continuously executing application**
+
+```
+(defagent live [program environment]
+  (execute program environment
+    :on-missing
+      (fn [execution goal]
+        (resume! execution
+          (coder (subject execution) goal)))))
+```
+
+### **A continuously evolving harness**
+
+```
+(concurrently
+  (live application world)
+
+  (forever
+    (activate!
+      (researcher coder development-benchmark))))
+```
+
+The interesting thing is not whether these exact forms are the final syntax. It is whether they can become actual executable Articoder, emitted by an LLM, with no application-specific additions to the compiler.
+
+That would establish much more than another successful clamp repair.
+
+## **10. Recommended next development milestones**
+
+I would temporarily stop feature development on Desktop, organizational workflows, additional mailbox functionality, and Git review infrastructure.
+
+Not remove those features. Just stop expanding them until the language catches up.
+
+P0
+
+**Unify evaluation**
+
+Use one checked execution model for application programs, coders, researchers and supervisors. Eliminate restrictions requiring all agents to accept and return repositories.
+
+P0
+
+**Make programs first-class**
+
+Expose source, revision, structural editing, callable revisions and transformation operations uniformly.
+
+P0
+
+**Implement general parallelism**
+
+Make fork, parallel-map, evaluation and selection available to model-generated programs.
+
+P0
+
+**Implement synthesis breaks**
+
+A live computation encounters an unresolved operation, calls a developer, installs the result and continues.
+
+P1
+
+**Make deployment uniform**
+
+Apply the existing revision-pinning and atomic activation mechanisms to arbitrary skills and agent definitions.
+
+P1
+
+**Express the project coder in Articoder**
+
+Move the development strategy out of fixed host helpers and into a transformable language program.
+
+P1
+
+**Expand research benchmarks**
+
+Evaluate harnesses on substantial held-out repair tasks at equal compute budgets, with repeated trials.
+
+P1
+
+**Measure latency**
+
+Record time to first valid implementation, time to activation, critical-path model calls and runtime overhead.
+
+P2
+
+**Introduce learning backends**
+
+Allow optimization to return code, model-backed implementations or trained neural policies.
+
+P2
+
+**Introduce Isaac Sim**
+
+Demonstrate a running environment acquiring, retaining and improving new capabilities.
+
+I think the most revealing immediate experiment would be a **small stateful simulated world**, not another software repository.
+
+It need not involve Isaac yet. A grid world, a simple physics environment, or even a stateful counter with non-repeatable actions would suffice.
+
+The application starts with deliberately incomplete code. It encounters a missing skill. The runtime invokes an Articoder developer. The new implementation becomes active. The original application continues. Then the developer itself is replaced with a version discovered through benchmark-driven improvement.
+
+All without terminating the application process.
+
+That one experiment would exercise practically every important idea in our original discussion.
+
+## **11. Research benchmarks that would actually differentiate Articoder**
+
+I particularly want to preserve the idea of **harness expressivity as a measurable property of the language**.
+
+| Benchmark                                                       | What it establishes                         |
+| --------------------------------------------------------------- | ------------------------------------------- |
+| Serial coding harness in approximately 10 lines                 | Basic program-processing expressivity       |
+| Best-of-128 parallel harness in approximately 10 lines          | Composable search and inexpensive branching |
+| Researcher improving a harness                                  | Higher-order programmability                |
+| LLM emits a new harness not anticipated by the implementer      | Generality of the language                  |
+| Hot replacement during a live execution                         | Runtime deployment semantics                |
+| Missing function synthesized without restarting its caller      | Just-in-time program acquisition            |
+| Recovery after partially completed environment actions          | Continuation and effect semantics           |
+| Replacing an expensive model call with a cheaper implementation | Procedural consolidation                    |
+| Eureka-style RL search expressed in Articoder                   | Generalization beyond source code           |
+
+These should be compared with equivalent ordinary Python implementations. Count the orchestration tokens, custom helpers, required runtime primitives, wall-clock latency, compute expenditure and task success.
+
+Otherwise, it's too easy to achieve an impressive five-line harness by hiding the entire algorithm inside a primitive called `develop!`.
+
+## **12. Verification limitations**
+
+This was a source-level architectural and implementation review using the GitHub connector. I inspected the core interpreters, project development machinery, revision store, selected tests, documentation, repository trees, and commit history.
+
+I could not independently execute the full suite: direct GitHub cloning from my local execution environment failed due to DNS/network restrictions, and Hy was not installed there. GitHub also reported zero Actions workflow runs for this repository, so I had no hosted CI results to independently validate the latest revision.
+
+There are additional experimental branches that I did not review exhaustively. No repository files, branches or issues were modified during this review.
+
+Consequently, references to working experiments describe the checked-in implementation and repository-reported results, not a fresh successful execution by me.
+
+## **Overall conclusion**
+
+I think the project is worth continuing, and it has progressed considerably for its age.
+
+My subjective assessment:
+
+| Dimension                                                | Assessment |
+| -------------------------------------------------------- | ---------- |
+| Original research idea                                   | 9/10       |
+| Initial abstract kernel                                  | 9/10       |
+| Revision and deployment foundations                      | 8/10       |
+| Experimental methodology                                 | 7/10       |
+| Coherence of language semantics                          | 4/10       |
+| Alignment of recent development with original motivation | 5/10       |
+| Real-time self-programming                               | 3/10       |
+
+The most promising parts are `abstract/prog.hy`, `abstract/self_edit.hy`, the stored agent definitions, and the runtime revision/deployment mechanism.
+
+The most concerning part is the expanding custom compiler for a particular coding workflow.
+
+I'd put a new instruction at the top of the project's development guidance:
+
+> **Articoder is not a coding harness. Articoder is a language in which coding harnesses can be expressed, executed, inspected, modified and deployed. Prefer adding general language primitives over adding specialized development workflows. Every new primitive should make multiple existing programs simpler.**
+
+And I'd adopt one additional rule: **the complexity of the language kernel should grow more slowly than the diversity of programs it can express.**
+
+That is what would make Articoder interesting as a programming language, rather than merely another agent framework.
+
+
+Yes. And perhaps `Prog`**&#x20;should be the only new fundamental computational type in Articoder.** Agents, coding harnesses, debuggers, planners, evaluators and development pipelines are all instances of `Prog`.
+
+Just as Lisp builds much of its expressive power around symbolic expressions and lists, Articoder could build around **executable, inspectable, transformable programs**.
+
+## **1. Programs operating on programs**
+
+Abstractly, an ordinary program is:
+
+\\[ P:X\rightarrow Y \\]
+
+A coder is:
+
+\\[ C:\mathrm{Prog}\rightarrow\mathrm{Prog} \\]
+
+An evaluator is:
+
+\\[ J:\mathrm{Prog}\rightarrow\mathrm{Evidence} \\]
+
+A researcher is:
+
+\\[ R:(\mathrm{Prog},\mathrm{Prog})\rightarrow\mathrm{Prog} \\]
+
+It takes a coder and an evaluator and produces a better coder.
+
+But all four are themselves of type `Prog`.
+
+Consequently, there is no fundamental distinction between a researcher, a programmer and an application. The distinction is in what they consume and produce.
+
+## **2. A&#x20;**`Prog`**&#x20;is more than a function**
+
+An ordinary Python function is primarily something callable.
+
+An Articoder program should be something we can operate upon:
+
+```
+(run p args)
+(source p)
+(fork p)
+(diff p q)
+(merge p q)
+(history p)
+(trace p)
+```
+
+Its implementation might be Lisp, Python, neural network weights, an LLM invocation, or a composition of other programs.
+
+I'd distinguish the immutable program value from the mutable reference selecting which version is currently active. This allows us to modify a running system without destroying the identity of previous implementations.
+
+## **3. Development is itself a&#x20;**`Prog`
+
+We can define the simplest development process in the language:
+
+```
+(defprog develop [p judge edit]
+  (let [evidence (judge p)]
+    (if (accepted? evidence)
+        p
+        (develop (edit p evidence) judge edit))))
+```
+
+Now we can develop an application:
+
+```
+(develop application tests coder)
+```
+
+Develop the coder:
+
+```
+(develop coder coding-benchmark coder)
+```
+
+Develop the development process:
+
+```
+(develop develop development-benchmark coder)
+```
+
+Develop the evaluator:
+
+```
+(develop tests evaluation-benchmark coder)
+```
+
+**Nothing changes in the development mechanism when we move between these levels.**
+
+There is no need for a separate type called `MetaAgent`.
+
+The LLM itself could be wrapped in a `Prog` that provides the initial transformation capability.
+
+## **4. A self-deploying program**
+
+Suppose a program contains named subprograms:
+
+```
+(defprog system
+  (defprog application ...)
+  (defprog develop ...)
+  (defprog judge ...)
+  (defprog edit ...)
+  (defprog next-goal ...))
+```
+
+We could express continuous self-development as:
+
+```
+(forever
+  (let [p (active system)]
+    (activate! system
+      ((p 'develop) p ((p 'next-goal) p)))))
+```
+
+The development program acts on the program that contains it.
+
+After activation, the next iteration uses the newly developed implementation of `develop`, which may differ from the previous one.
+
+The developer is not outside the program space. It is one of the programs being developed.
+
+## **5. Repositories might simply be composite programs**
+
+Perhaps even `Repository` does not need to be a fundamental type.
+
+A repository could be a composite `Prog` containing other programs and a namespace.
+
+```
+(defprog robot
+  (defprog vision ...)
+  (defprog grasp ...)
+  (defprog navigate ...)
+  (defprog developer ...))
+```
+
+Then:
+
+```
+(fork robot)
+(fork (robot 'vision))
+(fork (robot 'developer))
+```
+
+All three are the same operation at different levels of composition.
+
+A repository, a module, a function, an agent and a complete development system could have uniform versioning and transformation semantics.
+
+## **6. How much of the language can be derived?**
+
+I would explore a very small set of primitives:
+
+| Primitive            | Meaning                                    |
+| -------------------- | ------------------------------------------ |
+| `prog`               | Construct a program value                  |
+| `run`                | Execute a program                          |
+| `source`             | Obtain its representation                  |
+| `fork`               | Create an independent developmental branch |
+| `commit`             | Record a successor revision                |
+| `activate!`          | Change which revision is executed          |
+| `llm`                | Perform model-backed inference             |
+| `observe`            | Obtain execution evidence                  |
+| `suspend` / `resume` | Manipulate ongoing execution               |
+| `spawn` / `await`    | Concurrent execution                       |
+
+Ordinary Lisp supplies the remaining computational semantics. External environments and effects would still require host capabilities and an execution substrate.
+
+Agents could be defined in Articoder. Coding harnesses could be defined in Articoder. CI/CD policies could be defined in Articoder. Even the convention for what constitutes an agent could be defined in Articoder.
+
+I would question whether we need `defagent` at all.
+
+## **7. Program Processing**
+
+The mathematical essence might be remarkably simple:
+
+\\[ P\_{t+1}=D_t(P_t) \\]
+
+where:
+
+\\[ D_t\in P_t \\]
+
+Here, membership means that the developer is a named component of the program being developed.
+
+The transformation operator is contained within the object it transforms.
+
+That gives us recursive self-development without requiring an infinite stack of meta-programmers.
+
+I'd keep the minimal trusted execution and activation mechanism outside this recursion, together with any externally imposed invariants. Everything else is potentially subject to development.
+
+There is a useful analogy:
+
+| Lisp            | Articoder                              |
+| --------------- | -------------------------------------- |
+| List            | Prog                                   |
+| List processing | Program processing                     |
+| `cons`          | Program composition                    |
+| `car` / `cdr`   | Program decomposition                  |
+| `eval`          | Program execution                      |
+| `map`           | Transformation of constituent programs |
+| Macros          | Program transformations                |
+
+Perhaps the next design exercise should be to identify **the equivalent of&#x20;**`cons`**,&#x20;**`car`**,&#x20;**`cdr`**, and&#x20;**`eval`**&#x20;for program spaces**.
+
+Not to enumerate all the operations a coding harness might need, but to discover the smallest set of operations from which coding harnesses, development strategies, version control, debugging, and recursive self-improvement can naturally be constructed.
+
+That feels much closer to designing a language than designing a framework.
+
+
+The existing harness is intentional. It is the environment in which Articoder should develop itself, exposing practical deficiencies in its language through actual use.
+
+Do not abandon the harness in favor of purely abstract language design. Instead, progressively express more of the harness in Articoder itself.
+
+When encountering a deficiency, consider whether it reveals a missing elementary operation on programs, rather than merely a missing feature of the harness.
+
+Prefer generalizations that simplify multiple existing programs. Demonstrate their usefulness by rewriting those programs in the extended language.
+
+The development process, including its own orchestration, evaluation, communication and deployment strategies, should increasingly become an ordinary subject of prog.
