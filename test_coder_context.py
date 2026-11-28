@@ -64,6 +64,26 @@ class CoderContextTest(unittest.TestCase):
                     self.assertEqual(p["confirmed_ref"], p["ref"] if decision == "confirm" else None)
                     self.assertEqual(ctx.run_profile(db)["context-check"]["observed"]["input"]["tokens"], 1234)
 
+    def test_compacted_view_above_soft_limit_needs_its_own_confirmation(self):
+        profiles = []
+        def backend(policy, prompt):
+            body = json.loads(prompt.split("\n", 2)[2])
+            if "compactable" in body:
+                profiles.append(body)
+                source = ('(compact ["documents"])' if len(profiles) == 1
+                          else f'(confirm "{body["ref"]}")')
+            else:
+                source = "(done)"
+            return {"source": source, "fixture": True}
+        run = run_with(backend, **{"confirm-tokens": 5000})
+        ask(run, "test", "Return (done).", {"documents": {"README.md": "doc" * 2000},
+                                            "sources": {"value.hy": "code" * 4000}})
+        before, after = profiles
+        self.assertNotEqual(before["ref"], after["ref"])
+        self.assertEqual(after["compactable"], [])
+        receipt = run[hy.models.Keyword("report")]["requests"][-1]["context"]
+        self.assertEqual(receipt["confirmed_ref"], after["ref"])
+
     def test_summary_handoff_and_retrieval(self):
         called = []
         def backend(policy, prompt):

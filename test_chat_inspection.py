@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import subprocess
 from unittest.mock import patch
@@ -31,6 +32,20 @@ class ChatInspectionTest(unittest.TestCase):
                                  '(eval 0) (eval 1)', '(eval #macro)', '(eval (max 1 (list 2)))']):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.direct(bad, f"bad-{i}")
+
+    def test_chat_can_inspect_its_active_worker(self):
+        job = self.directory / "job"
+        (job / "run").mkdir(parents=True)
+        (job / "request.json").write_text(json.dumps({"goal": "Ship"}))
+        child = {"identity": "worker@progp.test", "goal": "Verify readiness", "step": "edit",
+                 "status": "running", "report": "/private/child", "evidence": "private decision"}
+        (job / "run" / "report.json").write_text(json.dumps({"children": [child]}))
+        with patch("chat_inspection.latest_job", return_value=job) as latest:
+            result = self.direct("(eval (progress))")
+            latest.assert_called_once_with("test")
+        self.assertIn('(child (actor "worker@progp.test") (goal "Verify readiness")', result)
+        self.assertIn('(status "running") (step "edit")', result)
+        self.assertNotIn("private", result)
 
     def test_model_receives_executed_observation_then_sends_reply(self):
         prompts = []

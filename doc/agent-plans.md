@@ -81,6 +81,7 @@ A coder can bind a work value, pass it to another agent, or use it as repair evi
 | `(plan)` | The executing agent definition inside a checked agent. In a project run, the submitted `run-plan` or the selected `milestone`. Before selection, `(plan None)`. |
 | `(step)` | The current Lisp expression inside a checked agent, or the project stage, such as `"edit"`. Desktop shows the final status when the run ends. |
 | `(goal)` | The bound goal, usable as a worker argument. Inspection and repair evidence show its public contract. A project run exposes its stated objective. |
+| `(progress)` | Actor, public goal, status, and step, followed by the same fields for delegated project runs. Unknown fields are `None`. |
 | `(budget)` | Limits in scope. These can include remaining repairs and provider calls, shared plan counters, and the project’s context and confirmation thresholds in tokens. |
 | `(cost)` | Recorded calls, input tokens, output tokens and estimated USD for the repository or project run. Project totals include reported child runs. Unknown measurements and subscription dollar estimates are `None`. |
 
@@ -112,3 +113,36 @@ A checked agent can change the backlog and guidelines on its project fork. Each 
 In a project coding turn, the planner can select `[(todo)]` or `[(guidelines)]` in its milestone, and the editor can return `(edits (push '(item open "Review mail") (todo)))`. The normal acceptance tests and CI run on the proposed change. In Desktop, `(eval (first (todo)))` previews an entry. Writable chat exposes editing through the project coder and submitted plans.
 
 A run owns its current goal, plan, and step. Budget and cost come from the runtime’s limits and receipts. List operations can build new values from their Lisp representations. The writable document places are `(todo)` and `(guidelines)`.
+
+### Supervising a worker
+
+The [readiness example](../supervised-fix.arti) assigns one worker to one issue on a fresh project fork. The same worker runs twice. On the first call it asks for a fixture. On the second it uses the supervisor's decision as evidence for the repair.
+
+```lisp
+(if (empty? (mail '(resolved _)))
+  (send! (supervisor) '(blocked "Verify readiness" "Which fixture should I use?"))
+  (revise! repo goal (mail '(resolved _))))
+```
+
+- **Inspect progress.** A checked coder reads `(progress)`. From Desktop, `(eval (progress))` shows the latest run in that chat. The parent report updates as the child moves through editing and CI. A child entry contains its actor, goal contract, status, and step. Private repair evidence stays in the child's mailbox and run records.
+- **Escalate a blocker.** `(supervisor)` identifies the immediate checked caller. Addressing a private `(blocked "title" "reason")` to it creates an entry in that caller's `(issues)` list, shaped as `(issue id sender title reason)`. The outermost agent has no caller. Agents can still publish shared work through existing board topics.
+- **Record and close a follow-up.** The supervisor copies the title into `(todo)` on its fork and calls `(resolve! id "decision")`. The worker receives a private reply threaded to the original message. An identical retry reuses the reply. The supervisor marks the TODO done only after `(satisfies? repo goal)` passes. The plan uses a fresh worker address, one outstanding decision, and a newly prepended TODO. The pattern in `(mail 'pattern)` filters the actor's eight most recent deliveries. `(issues)` also includes older unresolved blockers.
+
+To reproduce the example, start with a committed Git project containing `value.hy` with `(defn ready [] False)` and one passing top-level unittest module. For example, save this as `test_base.hy` in that project.
+
+```hy
+(import unittest)
+(import value [ready])
+
+(defclass Base [unittest.TestCase]
+  (defn test-boolean [self] (.assertIsInstance self (ready) bool)))
+```
+
+From the Articoder checkout, run the plan on that project using the signed-in subscription. Choose a new output directory and an unused review branch for each run.
+
+```sh
+hy project_agent.hy --subscription --root /path/to/fixture \
+  --plan "$(cat supervised-fix.arti)" --out /path/to/new-run --branch review/readiness
+```
+
+The review branch contains the passing acceptance test, the change to `value.hy`, and the completed TODO. The parent report records the worker identity, child stages, final status, and returned revision.

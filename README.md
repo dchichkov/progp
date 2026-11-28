@@ -80,6 +80,8 @@ On a model turn, Articoder supplies the Lisp forms available to that role and re
 
 A coder can inspect its work directly with `(todo)`, `(guidelines)`, `(plan)`, `(step)`, `(goal)`, `(budget)`, and `(cost)`. For example, `(revise! repo goal (todo 1 1))` passes the first backlog entry to the repair. On a writable project fork, `(push '(item open "Review mail") (todo))` adds an entry in a signed revision. [Work inspection and editing](doc/agent-plans.md#inspect-the-work)
 
+A supervisor can inspect a child's live goal and stage with `(progress)`. A worker sends a private blocker to `(supervisor)`, and the supervisor can turn its title into a signed TODO, reply, and close the TODO after CI passes. [Runnable Lisp plan](supervised-fix.arti) · [Supervising a worker](doc/agent-plans.md#supervising-a-worker)
+
 The design goal is a small grammar in which a model can name an existing revision, express an incomplete program, or replace one subtree. The execution, environment, specification, and evaluation should be values it can pass to another agent. A robot might run a controller during a grasp, fork an Isaac Sim scene between attempts, then use results across tasks to improve the developer. Replaying a simulation is possible even when a physical action is irreversible. [Language design and robotics](doc/language-design.md)
 
 ## Try the prototype

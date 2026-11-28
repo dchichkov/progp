@@ -1,0 +1,16 @@
+(run-plan
+  (defagent lead [repo worker goal]
+    (worker repo goal)
+    (let [ticket (first (issues))]
+      (push (subst (nth 3 ticket) 'title '(item open title)) (todo))
+      (resolve! (nth 1 ticket) "Use the blue offline fixture."))
+    (until (satisfies? repo goal) (worker repo goal))
+    (setf (nth 0 (todo)) (subst 'done 'open (first (todo))))
+    repo)
+  (defagent worker [repo goal]
+    (if (empty? (mail '(resolved _)))
+      (send! (supervisor) '(blocked "Verify readiness" "Which fixture should I use?"))
+      (revise! repo goal (mail '(resolved _))))
+    repo)
+  (goal "In value.hy make (ready) return True for the offline readiness fixture."
+        "test_offline_readiness"))

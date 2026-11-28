@@ -99,14 +99,14 @@
       (setv largest (get (max (get info "fields") :key (fn [f] (get f "bytes"))) "field"))
       (raise (ProjectContextError f"{stage} request was not sent: {size} bytes, {projected} estimated tokens including output reserve (limits: 96 KiB, {ceiling} tokens); largest field: {largest}.")))
     (when (< projected threshold) (break))
-    (when (= round 1) (raise (ProjectContextError "Requested compaction still exceeds the confirmation threshold.")))
     (setv invoke (get run :invoke))
     (when (isinstance invoke Journal)
       (with [db (closing (.connect invoke))] (ctx.save db view)))
     (setv ident (get info "ref")
-          compactable (lfor f view.fields :if (in f.name ["documents" "sources" "activity" "tracked_files" "previous_attempts"]) f.name)
+          compactable (lfor f view.fields :if (and (= round 0) (in f.name ["documents" "sources" "activity" "tracked_files" "previous_attempts"])) f.name)
           control (ctx.context syntax
-            "Large context. Decide whether this exact request is justified. Return (confirm \"ref\") or (compact [\"field\" ...]) or (cancel)."
+            (if (= round 1) "Large context. Confirm the compacted view with (confirm \"ref\") or (cancel)."
+              "Large context. Decide whether this exact request is justified. Return (confirm \"ref\") or (compact [\"field\" ...]) or (cancel).")
             {"ref" ident "stage" stage
              "goal" (next (gfor f view.fields :if (= f.name "goal") (cut (json.loads f.view) 0 240)) "")
              "threshold" threshold "estimated_input" (get info "estimated_input_tokens")
@@ -331,6 +331,7 @@
         plan (or (.get run ':submission) (choose-milestone run intent files)))
   (if (tagged plan 'run-plan)
     (do (import plan_project [execute-plan])
+        (record-step run "execute-plan")
         (setv patch (execute-plan run plan modules)))
     (do (setv (get run :report "milestone") plan
               sources (dfor path (get plan "files") path (read-file run path))
