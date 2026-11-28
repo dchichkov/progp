@@ -11,7 +11,7 @@
   (defn test-git-and-stored-revision-use-the-same-guarded-subtree [self]
     (with [scratch (TemporaryDirectory)]
       (setv root (.resolve (Path scratch)) path (/ root "sum.arti")
-            source "(defprog sum [x] (+ x x))" selected {"sum.arti" source}
+            source "(defprog sum [x]\n  ; café and a second x\n  (+ x x))\n" selected {"sum.arti" source}
             db (open-store ":memory:") space (Space db {"+" operator.add}))
       (.addCleanup self db.close)
       (.write-text path source)
@@ -19,6 +19,7 @@
             revision (.edit space original [3 2] 'x '1)
             change (read-response "(edits (edit-form \"sum.arti\" [3 2] x 1))" :agents True :project-edits True)
             patched (get (edits change root selected "") "sum.arti"))
+      (.assertEqual self patched (.replace source "(+ x x)" "(+ x 1)"))
       (.assertEqual self revision.form (read-prog patched))
       (.assertEqual self (original 5) 10)
       (.assertEqual self (revision 5) 6)

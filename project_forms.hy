@@ -123,8 +123,18 @@
     (raise (ValueError f"File changed since selection: {name}")))
   (when (not (isinstance indices List))
     (raise (ValueError "Expected a vector of subtree indices.")))
-  (setv form (read-prog (.get pending name pinned))
-        (get pending name) (_prog-source (replace-subtree form (list indices) old new)))
+  (setv text (.get pending name pinned) form (read-prog text)
+        expected (replace-subtree form (list indices) old new)
+        node form)
+  (for [index indices] (setv node (get node index)))
+  ;; Hy spans use one-based inclusive character columns. Preserve surrounding source.
+  (setv lines (.splitlines text True)
+        start (+ (sum (map len (cut lines 0 (- node.start-line 1)))) (- node.start-column 1))
+        stop (+ (sum (map len (cut lines 0 (- node.end-line 1)))) node.end-column)
+        result (+ (cut text 0 start) (.removeprefix (hy.repr new) "'") (cut text stop None)))
+  (when (!= (read-prog result) expected)
+    (raise (ValueError "The source span does not match the selected program subtree.")))
+  (setv (get pending name) result)
   name)
 
 (defn edits [form root selected test-name]
