@@ -30,7 +30,8 @@
         (get repo :calls) calls)
   (defn propose [prompt]
     (setv start (time.monotonic)
-          call (invoke policy prompt)
+          request-policy (if (.pop repo ':read-document False) (dict policy :document_context True) policy)
+          call (invoke request-policy prompt)
           (get call "seconds") (- (time.monotonic) start)
           (get call "usd") (meter call policy))
     (.append calls call)

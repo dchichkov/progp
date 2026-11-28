@@ -1,0 +1,110 @@
+(import unittest)
+(import pathlib [Path])
+(import tempfile [TemporaryDirectory])
+(import unittest.mock [patch])
+(import agent_forms [compile-agent read-agent])
+(import git_publish [git])
+(import inference [configure standard])
+(import programs [clamp-goal repository])
+(import project_agent [experiment prove-gap!])
+(import project_forms [edits read-response])
+(import repo_files [read-file])
+
+(defclass Project [unittest.TestCase]
+  (defn setUp [self]
+    (setv folder (TemporaryDirectory) self.folder (.resolve (Path folder.name))
+          self.root (/ self.folder "project"))
+    (.addCleanup self folder.cleanup)
+    (.mkdir self.root)
+    (git self.root "init" "-b" "main")
+    (git self.root "config" "user.name" "Test")
+    (git self.root "config" "user.email" "test@example.invalid")
+    (for [[name source] (.items {"README.md" "A pinned goal.\r\n" "GUIDELINES.md" "Give one sentence and a score."
+                                 "code.hy" "(setv value 1)\n" "test_base.hy" "(import unittest)\n"})]
+      (.write-bytes (/ self.root name) (.encode source)))
+    (.symlink-to (/ self.root "link.md") "README.md")
+    (git self.root "add" ".")
+    (git self.root "commit" "-m" "Baseline"))
+
+  (defn test-coder-reads-pinned-document [self]
+    (setv repo (repository None clamp-goal self.root) prompts [])
+    (defn propose [policy prompt]
+      (.append prompts [policy prompt])
+      {"fixture" True "source" "(min upper (max lower value))"})
+    (configure repo propose standard)
+    (.write-text (/ self.root "README.md") "Later commit")
+    (git self.root "commit" "-am" "Change document")
+    (.write-text (/ self.root "local.md") "Untracked")
+    (for [name ["link.md" "local.md" "../README.md"]]
+      (with [(.assertRaises self ValueError)] (read-file repo name)))
+    (setv run (compile-agent (read-agent "(defagent coder [repo goal] (until (satisfies? repo goal) (revise! repo goal (read-file repo \"README.md\"))) repo)")))
+    (run repo clamp-goal)
+    (.assertIn self "A pinned goal.\r\n" (get prompts 0 1))
+    (.assertTrue self (get prompts 0 0 "document_context")))
+
+  (defn test-edit-boundaries [self]
+    (setv selected {"code.hy" "(setv value 1)\n"} test "test_new.hy")
+    (for [source ["(edits (create \"../escape.hy\" \"x\"))"
+                  "(edits (create \".git/x.hy\" \"x\"))"
+                  "(edits (replace \"code.hy\" \"missing\" \"2\"))"
+                  "(edits (create \"test_new.hy\" \"x\"))"
+                  "(edits (replace \"link.md\" \"x\" \"y\"))"
+                  "(edits (create \"ok.hy\" \"x\") (unknown))"
+                  "(edits) (edits)" "(edits #_ (discard))" "(edits f\"{x}\")"]]
+      (with [_ (.subTest self :source source) _ (.assertRaises self ValueError)]
+        (edits (read-response source) self.root selected test)))
+    (.assertFalse self (.exists (/ self.root "ok.hy")))
+    (.assertEqual self {"code.hy" "(setv value 2)\n" "extra.hy" "new"}
+                  (edits '(edits (replace "code.hy" "1" "2") (create "extra.hy" "new"))
+                         self.root selected test)))
+
+  (defn test-malformed-test-is-repairable [self]
+    (setv prompts [] replies (iter ["(acceptance \"test_gap.hy\" \"(\")"
+                                    "(acceptance \"test_gap.hy\" \"corrected test\")"]))
+    (defn propose [policy prompt]
+      (.append prompts prompt)
+      {"fixture" True "source" (next replies)})
+    (setv run {:checkout self.root :report {"requests" []} :invoke propose}
+          invalid {"code" 1 "tests" 0 "passed" False "failed" False "log" "hy.PrematureEndOfInput: missing )"}
+          failing {"code" 1 "tests" 1 "passed" False "failed" True "log" "expected 2, got 1"})
+    (with [(patch "project_agent.check_project" :side_effect [invalid failing])]
+      (setv [name context] (prove-gap! run {})))
+    (.assertIn self "missing )" (get prompts 1))
+    (.assertEqual self "corrected test" (.read-text (/ self.root name)))
+    (.assertEqual self "expected 2, got 1" (get context "failure")))
+
+  (defn test-bootstrap-publication-and-continuation [self]
+    (setv out (/ self.folder "run") calls [])
+    (defn propose [policy prompt]
+      (.append calls prompt)
+      {"fixture" True "source" (get ["(inspect [\"code.hy\"])"
+        "(milestone \"Return two\" [\"code.hy\"] \"Then return three\")"
+        "(acceptance \"test_goal.hy\" \"frozen test\")"
+        "(edits (replace \"code.hy\" \"1\" \"0\"))"
+        "(edits (replace \"code.hy\" \"1\" \"2\") (create \"extra.hy\" \"value\"))"
+        "(review \"The constant directly expresses the goal.\" 8)"] (- (len calls) 1))})
+    ;; Supply controlled CI observations to exercise the orchestration independently of macOS.
+    (defn check [root modules]
+      (setv regression (= modules ["test_base"])
+            passes (or regression (= (.read-text (/ root "code.hy")) "(setv value 2)\n")))
+      {"tests" 1 "passed" passes "failed" (not passes) "log" (if passes "OK" "value differs")})
+    (with [(patch "project_agent.check_project" :side_effect check)]
+      (setv report (experiment self.root "HEAD" None "Return two" propose out :branch "review/result")))
+    (.assertEqual self "passed" (get report "status") report)
+    (.assertEqual self 2 (len (get report "attempts")))
+    (.assertIn self "(setv value 1)" (get calls 1))
+    (.assertEqual self "main" (git self.root "branch" "--show-current"))
+    (.assertEqual self "" (git self.root "status" "--porcelain"))
+    (.assertEqual self "value" (git self.root "show" "review/result:extra.hy"))
+    (setv previous (/ out "report.json"))
+    (defn stop [policy prompt]
+      (.assertIn self "Then return three" prompt)
+      {"error" "end of test"})
+    (with [(patch "project_agent.check_project" :return_value {"tests" 1 "passed" True "failed" False "log" "OK"})]
+      (setv early (experiment self.root "HEAD" None "" stop (/ self.folder "early") previous)
+            following (experiment self.root "review/result" None "" stop (/ self.folder "following") previous)))
+    (.assertEqual self [] (get early "requests"))
+    (.assertEqual self "end of test" (get following "error"))
+    (.assertFalse self (.exists (/ self.folder "following" "change.patch")))))
+
+(when (= __name__ "__main__") (unittest.main))

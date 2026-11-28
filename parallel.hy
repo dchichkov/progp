@@ -36,7 +36,7 @@
 (defn parallel-map [develop branches]
   (defn attempt [branch]
     (try (develop branch)
-         (except [error RuntimeError]
+         (except [error [RuntimeError ValueError]]
            (setv (get branch :error) (str error))
            branch)))
   (with [pool (ThreadPoolExecutor :max-workers (len branches))]

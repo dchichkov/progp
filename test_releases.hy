@@ -6,7 +6,8 @@
 (import tempfile [TemporaryDirectory])
 (import threading [Barrier])
 (import unittest)
-(import releases [open-store commit! revision version ci! evidence deploy! rollback! pin lineage deployments])
+(import releases [open-store commit! revision version ci! evidence deploy! rollback! pin lineage deployments
+                  inspect-revision RevisionRef])
 (import median_release [median-checks recorded-winner ship-median])
 (import parallel [median-goal demo])
 (import programs [clamp-goal])
@@ -102,6 +103,40 @@
     (.assertIn self parent failure)
     (.assertEqual self (len (evidence self.store parent)) 1)
     (.assertIsNone self (version self.store "local" "median")))
+
+  (defn test-inspect-revisions [self]
+    (defn query [ident expr] (inspect-revision self.store ident expr))
+    (.assertEqual self (query self.first "(source self)") recorded-winner)
+    (.assertEqual self (query self.first "(parent self)") (RevisionRef self.root))
+    (.assertIsNone self (query self.root "(parent self)"))
+    (.assertEqual self (query self.root "(diff (parent self) self)")
+                  [{:path [] :before None :after (get median-goal :initial)}])
+    (.assertEqual self (query self.first "(diff self self)") [])
+    (setv child (commit! self.store median-goal '(min left middle) self.root))
+    (.assertEqual self (query child "(let [prev (parent self)] (diff prev self))")
+                  [{:path [0] :before 'max :after 'min}])
+    (.assertEqual self (query self.first "(evidence self)") [])
+    (ci! self.store self.first sample)
+    (ci! self.store self.root median-checks)
+    (setv report (get (query self.first "(evidence self)") 0))
+    (.assertTrue self (get report :passed))
+    (.assertEqual self (get report :groups) [{:name "one" :cases 1 :failures 0}])
+    (.assertFalse self (get (query self.first "(evidence (parent self))") 0 :passed))
+    (for [invalid ["(source)" "(parent self self)" "(diff self)" "(source (parent self))"
+                   "(do (source self) (ci! self))" "(deploy! self)" "(revise! self 'left)"]]
+      (with [(.assertRaises self ValueError)] (query self.root invalid))))
+
+  (defn test-inspect-proposed-child-during-ci-and-live [self]
+    (setv body '(let [child (revise! self 'middle)]
+                  (do (source child) (source (parent child)) (diff self child) (evidence child) middle))
+          parent (commit! self.store median-goal body self.root))
+    (ship-sample self.store parent None)
+    (.assertEqual self (.fetchone (.execute self.store "SELECT count(*) FROM revisions WHERE parent=?" [parent])) #(0))
+    (.assertEqual self ((pin self.store "preview" "median") 1 2 3) 2)
+    (setv child (commit! self.store median-goal 'middle parent))
+    (.assertEqual self (inspect-revision self.store child "(source (parent self))") body)
+    (.assertEqual self (inspect-revision self.store child "(diff (parent self) self)")
+                  [{:path [] :before body :after 'middle}]))
 
   (defn test-self-cannot-publish-untested-child [self]
     (for [source ['(do (deploy! (revise! self 'left)) middle)

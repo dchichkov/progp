@@ -15,16 +15,17 @@ def read_reply(result):
     return {"error": "Expected one complete assistant text reply containing an Articoder form."}
 
 
-def sol_client(key):
+def sol_client(key, *, prompt_limit=4096, output_limit=1024):
     def invoke(policy, prompt):
-        if len(prompt.encode()) > 4096:
-            raise RuntimeError("Prompt exceeds the experiment's 4096-byte limit.")
+        limit = 98304 if policy.get("document_context") else prompt_limit
+        if len(prompt.encode()) > limit:
+            raise RuntimeError(f"Prompt exceeds the experiment's {limit}-byte limit.")
         payload = {
             "instructions": "Emit exactly one Articoder expression in the supplied grammar. Return bare Lisp source.",
             "tools": [], "tool_choice": "none", "text": {"format": {"type": "text"}},
             "model": policy["model"], "service_tier": policy["tier"],
             "reasoning": {"effort": policy["effort"]}, "prompt_cache_key": policy["cache_key"],
-            "input": prompt, "store": False, "max_output_tokens": 1024,
+            "input": prompt, "store": False, "max_output_tokens": output_limit,
         }
         request = Request(
             "https://api.openai.com/v1/responses", data=json.dumps(payload).encode(),

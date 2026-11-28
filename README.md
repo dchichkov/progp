@@ -6,6 +6,27 @@
 
 Articoder explores what happens when **artificial programmers are themselves programmable objects**. In this proposed language, the same operations that an agent uses to repair a program would let another agent inspect, fork and improve the repair process.
 
+## Installation
+
+Articoder runs from a Git checkout and requires Git and Python 3.10–3.15. Clone the repository and create a virtual environment. If your Python command is `python3`, use it in place of `python`.
+
+```sh
+git clone https://github.com/dchichkov/progp.git
+cd progp
+python -m venv .venv
+```
+
+Activate `.venv` in your shell. [Activation commands by shell](https://docs.python.org/3/library/venv.html#how-venvs-work)
+
+Install Hy and verify the setup with the offline coding harness.
+
+```sh
+python -m pip install hy==1.3.1
+hy coder.hy --fixture
+```
+
+The fixture starts with a failing clamp function, applies a fixed repair, and prints `PASS (6/6)`. Only live model runs require an OpenAI API key.
+
 ## Foundational design principles
 
 - **Programs as data.** Lisp-style homoiconicity gives an agent access to the forms that make up a program. It can inspect, compose and rewrite them.
@@ -32,18 +53,17 @@ The serial coder, parallel coder and researcher run in the Hy/Python prototype. 
 
 ### Run the coding harness
 
-From this directory, with Python 3.10+ and Hy 1.3.1 installed, run:
+To run the clamp example with Sol, set `OPENAI_API_KEY` in your environment and run the harness from the repository directory.
 
 ```sh
-hy coder.hy --fixture
 hy coder.hy
 ```
 
-The first command exercises the loop with a fixed offline proposal. The second calls Sol through the OpenAI Responses API and reads the key from `OPENAI_API_KEY`. Alternatively, run `hy coder.hy --key-file /path/to/key`. To install Hy in a Python virtual environment, use `python -m pip install hy==1.3.1`.
+The harness calls Sol through the OpenAI Responses API. To read the key from a file instead, run `hy coder.hy --key-file /path/to/key`.
 
 The task is to clamp an integer to an inclusive interval. The starting revision, `(max lower value)`, returns 9 for an upper bound of 5. In `programs.hy`, the goal holds a quoted starting form and six input/output examples. The harness tests the form, asks Sol for a revision, reads the returned S-expression as data, and walks it with bindings for the three parameters and two operators. Each run prints revision hashes, diagnoses and test results. The revision history lives in memory for the duration of the run. Python handles the command-line options and the API request.
 
-A live run allows at most three model requests, each with a 4,096-byte prompt limit and 1,024 output tokens. The program prints usage and estimated cost for each response. At the documented standard rates of $2 per million input tokens and $10 per million output tokens, even three full requests would cost about $0.06 or less. Each invocation starts a fresh run. [GPT-6.2 Sol pricing](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+The default clamp harness allows at most three model requests, each with a 4,096-byte prompt limit and 1,024 output tokens. The program prints usage and estimated cost for each response. At the documented standard rates of $2 per million input tokens and $10 per million output tokens, even three full requests would cost about $0.06 or less. Each invocation starts a fresh run. A harness that explicitly requests file evidence can use up to 96 KiB of input on that request. [GPT-6.2 Sol pricing](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
 
 A live Sol run repaired the two upper-bound failures with `(min upper (max lower value))` on its first proposal. All six cases passed. The API reported 105 input tokens and 11 output tokens, for an estimated $0.00032.
 
@@ -135,6 +155,25 @@ Inside a CI example, `(ci! self)` returns a receipt with `:status :running` for 
 
 Run `hy self_release.hy` for an in-memory demonstration using all 130 median checks. The coding harness still requests the smaller arithmetic grammar for scalar repair tasks. Running stored revisions also supports `self`, `let`, `do` and the lifecycle forms above.
 
+### Inspect a revision from Lisp
+
+A running program can inspect its pinned `self`, its ancestors, and children returned by `revise!`. The same expressions work from the command line. After `hy median_release.hy release`, try:
+
+```sh
+hy median_release.hy inspect '(source self)'
+hy median_release.hy inspect '(let [prev (parent self)] (diff prev self))'
+hy median_release.hy inspect '(evidence self)'
+```
+
+| Form | Returned value |
+| --- | --- |
+| `(source self)` | The parsed Lisp form, as data. |
+| `(parent self)` | A revision reference usable in another form, or `None` at the root. |
+| `(diff (parent self) self)` | A list of subtree replacements with `:path`, `:before` and `:after`. Paths use zero-based child indexes, including the operator at index 0. A change of arity replaces the enclosing subtree. A root compares against empty source, and identical forms return an empty list. |
+| `(evidence self)` | Completed CI reports with suite ID, pass status, and case and failure counts by group. An unchecked revision returns an empty list. |
+
+The command opens SQLite read-only. It defaults to the active local median; pass `--revision ID` to inspect a saved revision, including a researcher’s coder. During CI, introspection can read a prospective child's source and parent from memory before that child has been committed.
+
 ### A researcher revises the coder
 
 The researcher gives Sol the original coder as Lisp data. Two independent forks propose complete replacements for that definition. In the first live experiment, one fork changed a single expression in the repair loop:
@@ -181,6 +220,43 @@ hy coder.hy --fixture
 Publishing uses a private Git index. The branch contains the winning form in `coder.arti`; its commit message records the incumbent, winner, benchmark scores and base commit. Repeating publication returns the existing commit, and a branch edited during review stays protected. After review, `git switch main` and `git merge BRANCH` make the winning coder available to new harness processes. SQLite continues to hold experiment history and local deployment routes.
 
 For a report created before Git integration, supply `--legacy-base COMMIT`. The publisher checks that the commit contains the benchmarked incumbent and marks the base as reconstructed. A run made in a dirty checkout can still be benchmarked locally; start a fresh run after committing the inputs to obtain a publishable result.
+
+### Develop a milestone from the project documents
+
+`(read-file repo "README.md")` reads the text of a tracked file at the Git commit captured when the repository value was created. Forks inherit that commit. A coder can use this expression wherever its harness accepts evidence, including `(context (read-file repo "GUIDELINES.md") (diagnose repo))`. The working directory can have later edits. Reads still resolve to the original blob. The reader accepts regular UTF-8 files up to 128 KiB.
+
+The Hy agent `project-coder` takes a goal and the committed project documents. By default it reads `README.md` and `GUIDELINES.md` when present. Repeat `--doc PATH` to select a different set. Its model interface uses bare Lisp expressions. For example, a planner can inspect source before choosing a milestone.
+
+```clojure
+(inspect ["releases.hy" "test_releases.hy"])
+(milestone "Find the nearest shared revision, including the case of unrelated roots."
+           ["releases.hy" "test_releases.hy"]
+           "Use the shared revision as the base of a diff.")
+```
+
+Each expression is a separate reply. The agent asks for an `(acceptance "test_name.hy" "…")` and runs it on the base commit. A failure inside the test establishes the missing behavior. The agent then freezes the test. An `(edits (replace "path.hy" "unique old text" "new text") (create "other.hy" "source"))` reply can change several files together. A fresh Hy interpreter runs the acceptance test, followed by the base revision’s top-level `test_*.hy` and `test_*.py` modules. When the selected documents include `GUIDELINES.md`, the final `(review "specific observation" 8)` records a qualitative judgment alongside the test results.
+
+Project-level CI uses the isolation runner in `project_ci.hy`, which currently requires `sandbox-exec`. On a supported host, run one live milestone from the project directory.
+
+```sh
+hy project_agent.hy --key-file ../API_KEY \
+  --goal "Take one testable step toward the revision operations in README.md" \
+  --out .articoder-runs/first --branch articoder/first
+```
+
+The run directory contains the base commit, model usage, test evidence and proposed next goal in `report.json`. A passing run also writes `change.patch` and checks that Git can apply it to the base. `--branch` publishes that result to a local review branch while preserving the current checkout and index. Each invocation needs a fresh output directory. To try the common-ancestor example offline, use `hy project_agent.hy --fixture --ref 18307df --out .articoder-runs/example`.
+
+A second run can take the previous agent’s proposed goal directly. It checks that the selected revision descends from the prior base and contains the prior patch before it requests another milestone.
+
+```sh
+hy project_agent.hy --key-file ../API_KEY --ref articoder/first \
+  --after .articoder-runs/first/report.json \
+  --out .articoder-runs/second --branch articoder/second
+```
+
+In the first two live milestones, Sol wrote `(common-ancestor store left right)`, then used it to implement `(revision-diff store left right)`. Both functions are available from `releases.hy`. The latter returns the common base ID and two ordered lists of unified-diff lines, one for each tip. Its acceptance test opens SQLite in query-only mode to check the read-only contract. The next goal Sol recorded was a three-way merge preview that reports conflicts.
+
+Each run handles one milestone with at most seven model calls, including one optional source inspection, a second attempt to establish the failing test and a second implementation attempt. Each call allows 96 KiB of input and 4,096 output tokens. Candidate tests run in a temporary checkout, read-only to the child interpreter, with private scratch space and network access disabled. The implementation currently targets projects with this repository’s top-level unittest layout. Passing establishes the behavior exercised by those tests. Choosing which review branch to integrate remains a project decision.
 
 ### Further language sketches
 

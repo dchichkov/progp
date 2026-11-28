@@ -1,8 +1,8 @@
 (require releases [deftests defrelease])
-(import releases [open-store commit! revision lineage evidence version deployments rollback! pin])
+(import releases [open-store commit! revision lineage evidence version deployments rollback! pin inspect-revision])
 (import parallel [median-goal demo])
 (import runtime [sol-client])
-(import argparse)
+(import argparse sqlite3)
 (import contextlib [closing])
 (import pathlib [Path])
 
@@ -42,9 +42,20 @@
   (.add-argument input-group "--key-file" :type Path :help "use a fresh parallel Sol winner")
   (.add-parser commands "status")
   (.add-argument (.add-parser commands "show") "revision")
+  (setv inspect (.add-parser commands "inspect" :help "evaluate a read-only form with self bound to a revision"))
+  (.add-argument inspect "expression")
+  (.add-argument inspect "--revision" :help "defaults to the active local median")
   (.add-argument (.add-parser commands "call") "values" :type int :nargs 3)
   (.add-argument (.add-parser commands "rollback") "revision")
   (setv args (.parse-args cli))
+  (when (= args.command "inspect")
+    (try
+      (with [store (closing (sqlite3.connect (+ (.as-uri (.resolve (Path args.store))) "?mode=ro") :uri True))]
+        (setv ident (or args.revision (version store "local" "median")))
+        (when (is ident None) (raise (ValueError "No active local median. Supply --revision ID.")))
+        (print (hy.repr (inspect-revision store ident args.expression))))
+      (except [error [sqlite3.Error OSError ValueError]] (.exit cli 1 (+ (str error) "\n"))))
+    (return))
   (with [store (closing (open-store args.store))]
     (try
       (match args.command

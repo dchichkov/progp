@@ -4,3 +4,4 @@ articoder.sqlite3*
 .API_KEY
 API_KEY
 .env
+.articoder-runs/

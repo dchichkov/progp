@@ -59,7 +59,9 @@
 
 (defn trial [run goal invoke]
   (setv repo (configure (repository None goal) invoke repair-policy))
-  (try (run repo goal) (except [RepairLimit] None))
+  (setv agent-error None)
+  (try (run repo goal) (except [RepairLimit] None)
+       (except [error ValueError] (setv agent-error (str error))))
   (setv final (get repo :history -1)
         visible (evaluate final goal)
         hidden (evaluate final (| goal {:examples (get goal :holdout)}))
@@ -67,7 +69,7 @@
   (when (any (gfor call calls (is (get call "usd") None)))
     (raise (RuntimeError "Missing inference price for a benchmark call.")))
   {"task" (get goal :name) "source" (get final :source)
-   "solved" (not (or visible hidden)) "hidden_cases" (len (get goal :holdout))
+   "solved" (not (or visible hidden agent-error)) "agent_error" agent-error "hidden_cases" (len (get goal :holdout))
    "hidden_failures" (len hidden) "calls" (len calls)
    "usd" (sum (gfor call calls (get call "usd"))) "requests" calls})
 

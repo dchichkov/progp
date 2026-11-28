@@ -1,5 +1,6 @@
 (import hy re)
-(import hy.models [Expression])
+(import hy.models [Expression String])
+(import repo_files [read-file])
 (import programs [satisfies? diagnose revise! test!])
 (import releases [intern-revision! revision])
 
@@ -7,7 +8,7 @@
   "Agent := (defagent coder [repo goal] Guard+ repo)
 Guard := (until (satisfies? repo goal) Step+) | (unless (satisfies? repo goal) Step+)
 Step := (revise! repo goal Evidence) | (test! repo)
-Evidence := (diagnose repo) | (first-failure repo) | (examples goal) | (context Evidence Evidence)
+Evidence := (diagnose repo) | (first-failure repo) | (examples goal) | (read-file repo \"path\") | (context Evidence Evidence)
 Each guard must contain a revise! step. unless tries once; until repeats while failing.
 diagnose gives all observed failures; first-failure gives one; examples gives visible input/output cases.
 context joins two pieces of evidence. Each repair call already receives the goal, current code and grammar.")
@@ -19,6 +20,12 @@ context joins two pieces of evidence. Each repair call already receives the goal
     (= form '(diagnose repo)) (fn [repo goal] (diagnose repo))
     (= form '(first-failure repo)) (fn [repo goal] (next (iter (get repo :failures)) ""))
     (= form '(examples goal)) (fn [repo goal] (str (get goal :examples)))
+    (and (isinstance form Expression) (= (len form) 3) (= (cut form 0 2) '(read-file repo))
+         (isinstance (get form 2) String))
+      (do (defn document [repo goal]
+            (setv text (read-file repo (str (get form 2))) (get repo :read-document) True)
+            text)
+          document)
     (and (isinstance form Expression) (= (len form) 3) (= (get form 0) 'context))
       (do (setv left (compile-evidence (get form 1)) right (compile-evidence (get form 2)))
           (fn [repo goal] (.join "\n" [(left repo goal) (right repo goal)])))
@@ -60,7 +67,7 @@ context joins two pieces of evidence. Each repair call already receives the goal
 
 (defn read-agent [source]
   (when (not (and (<= (len source) 1024) (<= (.count source "(") 48)
-                  (re.fullmatch r"[a-z!?()\[\]\s-]+" source)))
+                  (re.fullmatch r"[a-z!?()\[\]\s-]+" (re.sub #[["[a-zA-Z0-9_./ -]+"]] "" source))))
     (raise (ValueError "Expected bare coder source in the harness grammar.")))
   (try (setv forms (list (hy.read-many source)))
        (except [error hy.errors.HySyntaxError] (raise (ValueError (str error)))))

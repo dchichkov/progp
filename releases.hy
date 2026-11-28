@@ -1,6 +1,6 @@
-(import hashlib hy json sqlite3)
+(import difflib hashlib hy json sqlite3)
 (import collections [namedtuple])
-(import hy.models [Symbol])
+(import hy.models [Expression List Symbol])
 (import programs [read-revision evaluate compile-form])
 
 (defn encode [value]
@@ -95,23 +95,80 @@
     (setv ident (get (revision store ident) :parent)))
   parents)
 
+(defn common-ancestor [store left right]
+  "Return the nearest shared revision ID, or None for unrelated roots."
+  (setv ancestors (set (lineage store left)))
+  (for [ident (lineage store right)]
+    (when (in ident ancestors)
+      (return ident)))
+  None)
+
+(defn revision-diff [store left right]
+  "Return the shared base ID and ordered unified patches from it to each tip."
+  (setv base (common-ancestor store left right))
+  (when (is base None)
+    (raise (ValueError "Revisions have no common ancestor.")))
+  (setv original (.splitlines (get (revision store base) :source)))
+  (defn patch [tip label]
+    (list (difflib.unified-diff original
+      (.splitlines (get (revision store tip) :source))
+      :fromfile "base" :tofile label :lineterm "")))
+  {:base base :left (patch left "left") :right (patch right "right")})
+
 (defn evidence [store ident]
   (lfor [sid definition passed results] (.execute store
           "SELECT suite,definition,passed,results FROM checks WHERE revision=? ORDER BY suite" [ident])
     {:suite sid :definition (json.loads definition) :passed (bool passed) :groups (json.loads results)}))
 
+(defn target-id [target]
+  (when (not (isinstance target RevisionRef))
+    (raise (ValueError "Expected a revision reference such as self.")))
+  target.id)
+
+(defn form-diff [before after]
+  (setv edits [])
+  (defn walk [old new path]
+    (when (!= old new)
+      (if (and (isinstance old #(Expression List)) (is (type old) (type new)) (= (len old) (len new)))
+          (for [[index [left right]] (enumerate (zip old new))]
+            (walk left right [#* path index]))
+          (.append edits {:path path :before old :after new}))))
+  (walk before after [])
+  edits)
+
+(defn introspection [store ident proposals]
+  (defn lookup [target]
+    (setv key (target-id target))
+    (if (in key proposals) (get proposals key) (revision store key)))
+  (defn source [target] (get (lookup target) :form))
+  (defn parent [target]
+    (setv key (get (lookup target) :parent))
+    (when key (RevisionRef key)))
+  (defn diff [before after]
+    (form-diff (when (is-not before None) (source before)) (source after)))
+  (defn reports [target]
+    (lfor report (evidence store (target-id target))
+      {:suite (get report :suite) :passed (get report :passed)
+       :groups (lfor group (get report :groups)
+                 {:name (get group "group") :cases (get group "cases") :failures (len (get group "failures"))})}))
+  {:self (RevisionRef ident) 'source source 'parent parent 'diff diff 'evidence reports})
+
+(defn inspect-revision [store ident expression]
+  (revision store ident)
+  (setv parsed (read-revision expression :lifecycle True))
+  (when (in :error parsed) (raise (ValueError (get parsed :error))))
+  (setv run (compile-form (get parsed :form) [] :lifecycle True :inspect-only True))
+  (run {} (introspection store ident {})))
+
 (defn execution-context [store ident suite [environment None]]
-  (setv checking (is environment None) sid (suite-id suite)
+  (setv checking (is environment None) sid (suite-id suite) proposals {}
         goal {:name suite.program :params (lfor name suite.params (Symbol name))})
-  (defn target-id [target]
-    (when (not (isinstance target RevisionRef))
-      (raise (ValueError "Expected a revision reference such as self.")))
-    target.id)
   (defn propose [target form]
     (setv parent (target-id target))
-    (RevisionRef (if checking
-      (revision-id suite.program suite.params (.removeprefix (hy.repr form) "'") parent)
-      (commit! store goal form parent))))
+    (when (not checking) (return (RevisionRef (commit! store goal form parent))))
+    (setv child (revision-id suite.program suite.params (.removeprefix (hy.repr form) "'") parent)
+          (get proposals child) {:form form :parent parent})
+    (RevisionRef child))
   (defn check [target]
     (setv requested (target-id target))
     (if checking
@@ -121,7 +178,7 @@
     (setv requested (target-id target))
     (when (not checking) (deploy! store environment requested suite ident))
     target)
-  {:self (RevisionRef ident) 'revise! propose 'ci! check 'deploy! deploy})
+  (| (introspection store ident proposals) {'revise! propose 'ci! check 'deploy! deploy}))
 
 (defn ci! [store ident suite]
   (setv candidate (revision store ident) params (get candidate :params))

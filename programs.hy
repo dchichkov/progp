@@ -1,5 +1,7 @@
 (import hashlib hy re)
 (import hy.models [Symbol Expression List])
+(import subprocess)
+(import repo_files [snapshot project-root])
 
 (setv clamp-goal
   {:name "clamp" :contract "Clamp value to the inclusive interval [lower, upper], where lower <= upper."
@@ -21,14 +23,15 @@
     (except [error [ValueError hy.errors.HySyntaxError]]
       {:source source :error (str error)})))
 
-(defn repository [propose goal]
+(defn repository [propose goal [root project-root]]
   (setv form (get goal :initial))
-  {:propose propose :history [{:form form :source (.removeprefix (hy.repr form) "'")}]
+  {:snapshot (try (snapshot root) (except [[FileNotFoundError subprocess.CalledProcessError]] None))
+   :propose propose :history [{:form form :source (.removeprefix (hy.repr form) "'")}]
    :goal goal :failures None :base-index 0 :label "" :strategy ""})
 
 (setv operators {'min min 'max max})
 
-(defn compile-form [form params [lifecycle False]]
+(defn compile-form [form params [lifecycle False] [inspect-only False]]
   (setv names (set params))
   (defn walk [node scope]
     (when (isinstance node Symbol)
@@ -60,10 +63,14 @@
           (do (setv [name expr] (get args 0)
                     value (walk expr scope) body (walk (get args 1) (| scope #{name})))
               (return (fn [bindings context] (body (| bindings {name (value bindings context)}) context))))
-        (and (in op '(ci! deploy!)) (= (len args) 1))
+        (and (= (len args) 1)
+             (or (in op '(source parent evidence)) (and (not inspect-only) (in op '(ci! deploy!)))))
           (do (setv target (walk (get args 0) scope))
               (return (fn [bindings context] ((get context op) (target bindings context)))))
-        (and (= op 'revise!) (= (len args) 2))
+        (and (= op 'diff) (= (len args) 2))
+          (do (setv before (walk (get args 0) scope) after (walk (get args 1) scope))
+              (return (fn [bindings context] ((get context op) (before bindings context) (after bindings context)))))
+        (and (not inspect-only) (= op 'revise!) (= (len args) 2))
           (do (setv [target-expr quoted] args target (walk target-expr scope))
               (when (not (and (isinstance quoted Expression) (= (len quoted) 2) (= (get quoted 0) 'quote)))
                 (raise (ValueError "revise! needs a revision and a quoted program.")))
