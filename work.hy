@@ -4,7 +4,7 @@
 (import hy.models [Expression Integer])
 (import repo_files [read-file])
 
-(setv queries '((todo) (guidelines) (plan) (step) (goal) (budget) (cost))
+(setv queries '((todo) (guidelines) (plan) (step) (goal) (budget) (cost) (progress))
       plan-limits (ContextVar "project_plan_limits" :default None))
 
 (setv documents {'todo "TODO.md" 'guidelines "GUIDELINES.md"}
@@ -101,6 +101,15 @@
 
 (defn observe [form repo * [goal None] [plan None] [step None]]
   (setv report (.get repo ':report {}))
+  (when (= form '(progress))
+    (defn model-value [value]
+      (when (is-not value None) (hy.as-model value)))
+    (return `(progress (actor ~(.get report "actor"))
+                       (goal ~(if (is goal None)
+                                (goal-description (.get report "goal"))
+                                (model-value (goal-description goal))))
+                       (status ~(model-value (.get report "status")))
+                       (step ~(model-value (if (is step None) (.get report "step") step))))))
   (hy.as-model
     (cond
       (and (is-work-query form) (in (get form 0) document-forms))
