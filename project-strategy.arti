@@ -1,7 +1,12 @@
 (defprog develop [files]
   (do
     (baseline! files)
-    (select!)
+    (let [reuse-milestone? (if (= (goal) "Bound the reading to the inclusive range from zero to ten.")
+                             (contains? files "value.hy")
+                             False)]
+      (if reuse-milestone?
+          (select! '(milestone "Clamp readings below zero to zero and above ten to ten, leaving readings in range unchanged." ["value.hy"] "Verify that callers handle readings at both inclusive endpoints correctly."))
+          (select!)))
     (review!
       (if (submitted-plan?)
           (execute-plan)

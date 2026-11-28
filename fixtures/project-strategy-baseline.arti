@@ -1,0 +1,8 @@
+(defprog develop [files]
+  (do
+    (baseline! files)
+    (select!)
+    (review!
+      (if (submitted-plan?)
+          (execute-plan)
+          (do (prove-gap!) (verified-patch!))))))

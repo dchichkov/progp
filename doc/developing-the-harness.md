@@ -1,6 +1,8 @@
 # Developing the project coder
 
-The project coder reads [a checked Lisp program](../project-strategy.arti) to decide how it develops a Git revision. The host supplies a checkout, a model connection, CI, review and a publisher. A strategy can change how it selects a milestone. To publish, it must return the patch issued by the checked repair or submitted plan. A project with guidelines also requires the recorded review.
+The project coder reads [a checked Lisp program](../project-strategy.arti) to decide how it develops a Git revision. The host supplies a checkout, a model connection, CI, review and a publisher. A strategy can change how it selects a milestone. To publish, it must return the patch issued by the checked repair or submitted plan. A project with guidelines also requires the recorded review. The shipped strategy reuses a milestone when the goal is exactly “Bound the reading to the inclusive range from zero to ten.” and the checkout tracks `value.hy`. Other goals go through the planner.
+
+The experiment starts from the [original strategy](../fixtures/project-strategy-baseline.arti) so both versions can be measured on the same tasks.
 
 ```lisp
 (defprog develop [files]

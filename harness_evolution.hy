@@ -83,7 +83,7 @@
 (defn study [out provider]
   (.mkdir out :parents True :exist-ok False)
   (setv db (open-store (str (/ out "space.sqlite3"))) observations {} history []
-        base-source (.read-text (/ root name)) caps (dict.fromkeys strategy-ops (fn [#* _] None))
+        base-source (.read-text (/ root "fixtures" "project-strategy-baseline.arti")) caps (dict.fromkeys strategy-ops (fn [#* _] None))
         space (Space db caps) incumbent (.commit space (read-prog base-source))
         cache {} splits {"search" [["value.hy" "x" familiar]]
                          "fresh" [["value.hy" "(min 10 x)" familiar] ["reading.hy" "(max 0 x)" unfamiliar]]
