@@ -388,7 +388,9 @@
     (setv reviewed True)
     issued)
 
-  (setv capabilities {"goal" (fn [] goal) "=" (fn [a b] (= a b)) "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
+  (setv capabilities {"goal" (fn [] goal) "=" (fn [a b] (= a b))
+                      "contains?" (fn [collection element] (in element collection))
+                      "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
                       "prove-gap!" reproduce "verified-patch!" repair
                       "execute-plan" execute "review!" review})
   (try
