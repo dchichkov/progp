@@ -20,7 +20,7 @@ Result := repo | a bound repository | (worker V V ...) | (let [name V] Action* R
 V := a bound argument, [V ...], (first-failing-goal repo G), an agent call, (fork V) or (agent-at V 'coder).
 A Git project supplies fork and agent-at. Agent-at loads the checked coder definition from its revision.
 G is a goal value. (goal) yields the current goal. A worker is an agent supplied by the caller. A coder can call itself on a list element.
-Address := (identity), (identity worker), a bound address or a quoted email string. (identity) is the current actor. (mail) reads its recent private deliveries.
+Address := (identity), (identity worker), (supervisor), a bound address or a quoted email string. (identity) is the current actor. (supervisor) yields the immediate calling checked agent's effective address, or None at the outermost call. (mail) reads the current actor's recent private deliveries.
 Evidence := (mail) | (identity) | (diagnose repo) | (first-failure repo) | (examples G) | (read-file repo \"path\") | (context Evidence Evidence)
 On a coder repository, (evolve-coder! repo G) calls the current coder on the first failing benchmark goal.
 unless tries once; until repeats while failing. Each repair receives the goal, current code and grammar.\nRead-only work values (or a local bound to one) can be repair evidence. Optional numeric arguments select a 1-based start and count: " (.join " " (map source-of work-forms))
@@ -88,11 +88,13 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
     (when (not (and (isinstance repo dict) (.get repo ':history)))
       (raise (ValueError "The first agent argument must be a repository.")))
     (setv stack (.get active-calls) frame #(self (id repo) (id (get repo :history -1)) args))
-    (when (in frame stack) (raise (ValueError "Agent called again on the same revision and arguments.")))
-    (setv token (.set active-calls (+ stack #(frame))))
+    (when (any (gfor entry stack (= frame (get entry 0))))
+      (raise (ValueError "Agent called again on the same revision and arguments.")))
+    (setv host (or (.get current) (resident repo))
+          who (if self.address (host._replace :address self.address) host)
+          entry #(frame who.address)
+          token (.set active-calls (+ stack #(entry))))
     (try
-      (setv host (or (.get current) (resident repo))
-            who (if self.address (host._replace :address self.address) host))
       (with [(acting who)] (self.run repo #* args))
       (finally (.reset active-calls token)))))
 
@@ -147,6 +149,10 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
       (= expr '(goal)) (fn [repo env] (current-goal repo env))
       (is-work-query expr) (fn [repo env] (observe expr repo :plan form :step (or enclosing expr)))
       (= expr '(identity)) (fn [repo env] (. (.get current) address))
+      (= expr '(supervisor))
+        (fn [repo env]
+          (setv stack (.get active-calls))
+          (when (>= (len stack) 2) (get stack -2 1)))
       (and (call? expr '(identity) 2) (bound (get args 0)))
         (do (defn worker-address [repo env]
               (setv worker (get env (get args 0)))
