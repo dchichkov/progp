@@ -93,6 +93,8 @@ A live Sol run repaired the two upper-bound failures with `(min upper (max lower
 
 Run `hy parallel.hy --fixture` for an offline check or `hy parallel.hy --key-file /path/to/key` for three live Sol workers. Each in-memory fork starts from the same revision of a median-of-three function. Five visible cases guide repair. The evaluator then checks all 125 triples of integers from −2 to 2, including every permutation and tie pattern. A fork must pass every case to qualify. Fewer `min`/`max` operations win, then lower estimated development cost, then fork order. The winner carries its parsed form, parent source, rank, inference policy and call records. The parent repository keeps its starting revision.
 
+To give serial and parallel coders equal provider-call limits, import `CallBudget` from `inference` and attach a fresh budget to each starting repository with `(setv (get repo :budget) (CallBudget 3))`. All forks of that repository share the three calls. Each attempted provider invocation spends one slot, including attempts that raise an error. Token usage and cost are reported separately.
+
 **The model emits Articoder directly.** The Responses request disables tools and asks for one bare Lisp form. The connection reads a single assistant text reply and passes its source to the Hy reader. Before admitting a form, the reader checks the goal's parameter names, the allowed operators and their arities. A malformed text proposal supplies a diagnostic for the next repair attempt. A tool-call response fails the fork. The grammar check takes place locally after generation. [Responses API text formats](https://developers.openai.com/api/reference/resources/responses/methods/create)
 
 For example, all three live workers independently returned this exact expression on their first proposal:
@@ -184,6 +186,8 @@ hy median_release.hy inspect '(evidence self)'
 | `(evidence self)` | Completed CI reports with suite ID, pass status, and case and failure counts by group. An unchecked revision returns an empty list. |
 
 The command opens SQLite read-only. It defaults to the active local median; pass `--revision ID` to inspect a saved revision, including a researcher’s coder. During CI, introspection can read a prospective child's source and parent from memory before that child has been committed.
+
+In Hy, `(revise-subtree! store id path before after)` in `releases` uses the same paths as `diff`. It checks the old form, validates the edited program and returns a child revision ID. For example, `(revise-subtree! store id [0] 'max 'min)` replaces the root operator. Given two tips, `(merge-preview store left right)` returns their common base, the combined form for a clean merge, or the paths and subtrees in conflict. The preview leaves the store untouched.
 
 ### A researcher revises the coder
 
@@ -345,6 +349,8 @@ hy audit.hy .articoder-runs/first-review/activity.sqlite3 --id CALL_ID
 The first command lists attempts in order. The second shows the exact harness input, backend, actor, stage, model settings, UTC times, elapsed time, reply or error, reported token usage and public protocol events. Each attempt is committed to SQLite before inference starts. A retry gets a new ID. A hard stop can leave a call marked `started` with its final outcome unknown.
 
 The recording rules and inspector live in [audit.hy](audit.hy). A project agent can inspect that file, propose an edit, and run the [audit tests](test_activity.hy) through CI. In Hy, `inspect-call` opens an existing journal read-only and returns the call and its ordered events. The earlier `python activity.py` command also works.
+
+During planning, the model can spend its optional inspection turn on `(inspect-activity)`. Its next prompt receives up to eight of the current run's most recent project-coder calls in chronological order. Each row contains the call ID, stage, status and decision.
 
 ```hy
 (import audit [inspect-call])
