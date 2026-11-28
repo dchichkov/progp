@@ -44,7 +44,8 @@
           command ["/usr/bin/sandbox-exec" "-p" profile (str python) "-m" "hy" "-c" runner #* modules])
     (with [child (subprocess.Popen command :cwd source :env env :stdin subprocess.DEVNULL
                                   :stdout log :stderr subprocess.STDOUT :start-new-session True)]
-      (setv timeout (if (> (len modules) 1) 180 60))
+      ;; Account for fresh-interpreter costs across a growing regression suite.
+      (setv timeout (if (= (len modules) 1) 60 (min 600 (max 180 (* 8 (len modules))))))
       (try (.wait child :timeout timeout)
            (except [subprocess.TimeoutExpired] (raise (RuntimeError f"Project CI timed out after {timeout}s running {(len modules)} test modules.")))
            (finally

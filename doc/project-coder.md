@@ -85,3 +85,5 @@ python activity.py RUN/activity.sqlite3 --context --id CALL_ID
 ```
 
 The call profile includes the known transport instructions, prefix text and hashes, the first changed prefix component since the preceding coder call, and byte counts per field. Source and document entries also show member sizes. Token estimates use one token per three UTF-8 bytes, rounded up. The run profile groups estimates and reported usage by stage, including cost checks and summaries. Provider input, output and cached input are aggregate observations. Unknown usage is left empty. The provider can add its own context and does not identify cached fields.
+
+A single-module CI run has a 60-second deadline. A multi-module suite receives eight seconds per module, bounded between 180 and 600 seconds. The runner enforces the same test and isolation requirements at each size.
