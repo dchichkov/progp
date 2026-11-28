@@ -118,6 +118,14 @@
         db.row-factory sqlite3.Row)
   db)
 
+(defn recent-project-activity [invoke]
+  "Return the planner's filtered receipt from its current journal."
+  (when (not (isinstance invoke Journal)) (return []))
+  (with [db (closing (open-history invoke.path))]
+    (setv rows (.fetchall (.execute db "SELECT id,stage,status,decision
+      FROM calls WHERE actor='project-coder' ORDER BY rowid DESC LIMIT 8")))
+    (lfor row (reversed rows) (dict row))))
+
 (defn inspect-call [path call-id]
   "Read a recorded attempt and its ordered protocol events, or return None for an unknown ID."
   (with [db (closing (open-history path))]

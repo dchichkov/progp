@@ -9,7 +9,7 @@
 (import project_forms [acceptance context-paths edits literal milestone parts read-response])
 (import repo_files [project-root read-file snapshot])
 (import runtime [backend-options live-client])
-(import audit [Journal disposition model-call])
+(import audit [Journal disposition model-call recent-project-activity])
 
 (setv policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."
@@ -68,12 +68,19 @@
 (defn choose-milestone [run intent files]
   (setv contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files, including the implementations of interfaces the acceptance test will call."
         context (| intent {"tracked_files" files})
-        form (ask run "plan" (+ contract " To inspect code before deciding, you may first return (inspect [\"path.hy\" ...]).") context))
-  (when (and (isinstance form Expression) form (= (get form 0) 'inspect))
+        form (ask run "plan" (+ contract " Before deciding, you may make one optional inspection: return (inspect [\"path.hy\" ...]) for source or (inspect-activity) for recent project-coder activity.") context))
+  (cond
+    (and (isinstance form Expression) form (= (get form 0) 'inspect))
     (setv [selection] (parts form 'inspect 1)
           paths (context-paths selection files)
           (get run :report "inspected") paths
-          form (ask run "plan" contract (| context {"sources" (dfor p paths p (read-file run p))}))))
+          form (ask run "plan" contract (| context {"sources" (dfor p paths p (read-file run p))})))
+
+    (and (isinstance form Expression) form (= (get form 0) 'inspect-activity))
+    (do
+      (parts form 'inspect-activity 0)
+      (setv form (ask run "plan" contract
+                    (| context {"activity" (recent-project-activity (get run :invoke))})))))
   (milestone form files))
 
 (defn prove-gap! [run context]
