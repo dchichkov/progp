@@ -28,7 +28,7 @@
         size (len pool))
   (when (= size 0)
     (raise (ValueError "Choose a nonempty worker pool.")))
-  (setv branches [])
+  (setv branches [] width (len (str n)))
   (for [index (range n)]
     (setv [policy strategy] (get pool (% index size))
           history (deepcopy (get repo :history))
@@ -36,7 +36,7 @@
           (get branch :principal) (._replace (resident repo) :address (fresh-address))
           (get branch :history) history
           (get branch :base-index) (- (len history) 1)
-          (get branch :label) f"fork-{(+ index 1)} "
+          (get branch :label) (+ "fork-" (.zfill (str (+ index 1)) width) " ")
           (get branch :strategy) strategy
           branch (configure branch (get repo :invoke) policy))
     (.append branches branch))
