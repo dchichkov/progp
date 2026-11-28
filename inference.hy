@@ -1,4 +1,5 @@
 (import time)
+(import threading [Lock])
 (import audit [model-call disposition])
 (import programs [read-revision])
 
@@ -26,6 +27,23 @@
                   (* written write) (* outputs output)) 1_000_000)))
   (when (.get call "fixture") (return 0.0)))
 
+(defclass CallBudget []
+  "A shared limit on provider attempts, including failures."
+  (defn __init__ [self limit]
+    (when (is-not (type limit) int)
+      (raise (TypeError "Call budget limit must be an integer.")))
+    (when (< limit 0)
+      (raise (ValueError "Call budget limit must be nonnegative.")))
+    (setv self._remaining limit self._lock (Lock))
+    None)
+
+  (defn reserve [self]
+    (with [self._lock]
+      (when (= self._remaining 0)
+        (raise (RuntimeError "Provider call budget exhausted.")))
+      (-= self._remaining 1))
+    None))
+
 (defn configure [repo invoke policy]
   (setv calls []
         (get repo :policy) policy
@@ -33,7 +51,10 @@
   (defn propose [prompt]
     (setv start (time.monotonic)
           request-policy (if (.pop repo ':read-document False) (dict policy :document_context True) policy)
-          call (model-call invoke request-policy prompt (or (.strip (get repo :label)) "coder") "repair")
+          actor (or (.strip (get repo :label)) "coder")
+          budget (.get repo ':budget))
+    (when (is-not budget None) (.reserve budget))
+    (setv call (model-call invoke request-policy prompt actor "repair")
           (get call "seconds") (- (time.monotonic) start)
           (get call "usd") (meter call policy))
     (.append calls call)
