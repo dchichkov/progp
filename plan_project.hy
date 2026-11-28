@@ -15,7 +15,7 @@
   "check receives the candidate revision, including its pinned :snapshot."
   {:contract contract :examples [contract] :check check})
 
-(defn project-repository [root ref output invoke [backend None] * [options None] [children None] [actor None] [report None]]
+(defn project-repository [root ref output invoke [backend None] * [options None] [children None] [actor None] [report None] [checkpoint None]]
   (setv output (.resolve (Path output)) pinned (snapshot root ref) settings (dict (or options {}))
         docs (.pop settings "docs" None))
   (setv actor (or actor (.get current) (principal None (or backend "injected"))))
@@ -69,12 +69,18 @@
       (raise (ValueError "The standalone checkout changed since this plan read it.")))
     (setv folder (Path (mkdtemp :dir output :prefix "milestone-"))
           run-path (/ folder "run")
-          receipt {"report" (str (/ run-path "report.json")) "status" "running"})
+          receipt {"report" (str (/ run-path "report.json")) "status" "running" "goal" (get goal :contract)})
+    (defn progress [state]
+      (for [key ["step" "status" "identity"] :if (in key state)]
+        (setv (get receipt key) (get state key)))
+      (when (is-not checkpoint None) (checkpoint)))
     (when (is-not children None) (.append children receipt))
     (setv report (experiment child base docs (+ (get goal :contract) "\n" evidence) invoke run-path
-                             :branch (+ "plans/" folder.name) :backend backend :actor (.get current) #** settings))
+                             :branch (+ "plans/" folder.name) :backend backend :actor (.get current)
+                             :progress-observer (when (is-not children None) progress) #** settings))
     (.update receipt {"status" (get report "status") "estimated_usd" (.get report "estimated_usd")
                       "cost" (cost-summary {:report report})})
+    (when (and (is-not children None) (is-not checkpoint None)) (checkpoint))
     (when (!= (get report "status") "passed")
       (raise (ValueError f"{folder}: {(get report "error")}")))
     (setv commit (get report "commit") candidate (snapshot child commit))
@@ -86,7 +92,7 @@
   (project pinned False))
 
 (defn execute-plan [run form modules]
-  (import project_agent [check-project run-check test-modules])
+  (import project_agent [check-project notify-progress run-check save-report test-modules])
   (import plan_submission [plan-scope tagged validate-plan])
   (import agent_forms [commit-agent! load-agent source-of])
   (import releases [open-store])
@@ -99,6 +105,9 @@
         (get report "worker_identities") {}
         (get report "plan") (source-of form)
         (get report "milestone") {"claim" (get report "goal") "files" []})
+  (defn checkpoint []
+    (save-report out report)
+    (notify-progress (.get run ':progress-observer) report))
   (defn acceptance [rev module]
     (setv tree (get rev :snapshot) ident (get tree :commit) path (get tree :root) key #(ident module))
     (when (not (in key results))
@@ -114,7 +123,7 @@
           (get report "plan_revision") ident
           parent (project-repository checkout base (/ out "children") invoke.invoke invoke.backend
                  :actor (get run :principal) :report report
-                 :children (.setdefault report "children" [])
+                 :children (.setdefault report "children" []) :checkpoint checkpoint
                  :options {"confirm_tokens" (get run :confirm-tokens) "context_tokens" (get run :context-tokens)
                            "docs" (get report "documents")}))
     (for [[param arg] (zip (cut (get form 1 2) 1 None) (cut form 2 None) :strict True)]

@@ -40,9 +40,14 @@
         (get info "cache_key") (when (= (getattr invoke "backend" None) "api") (get policy "cache_key")))
   info)
 
+(defn notify-progress [observer report]
+  (when (is-not observer None)
+    (observer (dfor key ["step" "status" "identity"] :if (in key report) key (get report key)))))
+
 (defn record-step [run stage]
   (setv report (get run :report) (get report "step") stage (get report "budget") (budget-summary run))
-  (when (and (.get run ':out) (= (.get report "status") "running")) (save-report (get run :out) report)))
+  (when (and (.get run ':out) (= (.get report "status") "running")) (save-report (get run :out) report))
+  (notify-progress (.get run ':progress-observer) report))
 
 (defn invoke-context [run stage view info]
   (setv prompt (ctx.render view) start (time.monotonic) invoke (get run :invoke)
@@ -353,7 +358,7 @@
   (.write-text pending (+ (json.dumps report :indent 2) "\n"))
   (.replace pending (/ out "report.json")))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768] [submission None] [actor None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768] [submission None] [actor None] * [progress-observer None]]
   (.mkdir out :parents True :exist_ok False)
   (setv report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
@@ -363,6 +368,7 @@
                   (principal (or actor (.get prior "identity")) (or backend "injected")))
           (get report "identity") who.address)
     (save-report out report)
+    (notify-progress progress-observer report)
     (when after
       (when (not (.get (.get prior "milestone" {}) "next_goal")) (raise (ValueError "This run has no follow-up goal.")))
       (setv previous-patch (.decode (.read-bytes (/ after.parent "change.patch"))))
@@ -386,7 +392,7 @@
         (setv goal (get prior "milestone" "next_goal") (get report "goal") goal
               (get report "previous_patch") (get prior "patch_sha256")))
       (setv audited (Journal invoke (/ out "activity.sqlite3") (or backend "injected"))
-            patch (project-coder {:principal who :out (.resolve out) :submission (when submission (read-plan submission)) :snapshot tree :checkout checkout :invoke audited :report report :confirm-tokens confirm-tokens :context-tokens context-tokens} goal))
+            patch (project-coder {:principal who :out (.resolve out) :submission (when submission (read-plan submission)) :snapshot tree :checkout checkout :invoke audited :report report :confirm-tokens confirm-tokens :context-tokens context-tokens :progress-observer progress-observer} goal))
       (.write-bytes (/ out "change.patch") (.encode patch))
       (setv (get report "patch_sha256") (digest patch))
       (when branch
@@ -398,7 +404,8 @@
     (finally
       (when (= (get report "status") "running") (setv (get report "status") "failed"))
       (setv (get report "estimated_usd") (get (cost-summary {:report report}) "estimated-usd"))
-      (save-report out report)))
+      (save-report out report)
+      (notify-progress progress-observer report)))
   report)
 
 (defn main []
