@@ -62,7 +62,16 @@ python -m pip install 'websockets>=15,<17'
 python codex_tui_fixture.py
 ```
 
-The UI starts a clamp repair on launch. Enter `clamp` for another repair or pass `--fixture` at launch to run the offline fixture.
+The terminal UI starts a clamp repair on launch. Send ordinary text for a conversation with Articoder, enter `clamp` for another repair, or pass `--fixture` at launch for the offline demo. Each live chat message runs a Hy `chat` turn through the signed-in subscription backend. Each Desktop chat ID identifies one private Articoder mail thread. The first message starts the thread. Each follow-up links to the preceding message, and the agent’s `send!` reply links to the request it answers. The mail bodies are symbolic, such as `(chat-message (ref "…"))` and `(chat-reply (ref "…"))`. Chat text is stored separately by message ID. Articoder freezes the incoming notice, supplies recent exchanges from its parent chain, validates the model’s addressed reply, and renders the delivered text. Desktop reads completed exchanges from that same thread when reopening a chat. Existing saved conversations acquire mail history when first read. Explicit operator forms still use the operator bridge.
+
+For a desktop SSH adapter, the remote process can serve the same live handler on a private Unix socket. For example, after creating a private state directory:
+
+```sh
+mkdir -p -m 700 .articoder-runs/desktop
+python codex_tui_fixture.py --desktop-home .articoder-runs/desktop --desktop-socket .articoder-runs/desktop/rpc.sock
+```
+
+Point the SSH endpoint’s Codex app-server proxy at that socket. The desktop state directory holds chat history and the model activity journal. Reconnecting with the same state directory restores the conversation.
 
 To run the clamp example with an API key, set `OPENAI_API_KEY` in your environment and run the harness from the repository directory.
 

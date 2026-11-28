@@ -6,6 +6,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -15,7 +16,12 @@ import threading
 import time
 import uuid
 
+from desktop_history import DesktopHistory
+from desktop_workspace import DesktopWorkspace
 from operator_bridge import operator_turn
+from chat_agent import respond
+from activity import Journal
+from subscription import subscription_client
 
 from websockets.sync.server import unix_serve
 
@@ -44,16 +50,20 @@ def run_goal(parts, subscription):
     return "Articoder ran the clamp repair.\n\n```text\n" + run.stdout.rstrip() + "\n```"
 
 
-def serve_session(socket, session_dir, subscription, mail_dir):
+def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False):
+    workspace = DesktopWorkspace(ROOT, session_dir) if desktop else None
+    history = DesktopHistory(session_dir, mail_dir / "chats" if subscription else None) if desktop else None
+    chat_client = None
+    model_id = "articoder" if subscription else MODEL
     thread_id = new_id()
     thread = dict(id=thread_id, sessionId=thread_id, projectId=None, cliVersion="fixture",
-                  cwd=str(ROOT), modelProvider="articoder", preview=GOAL, name="Articoder clamp", ephemeral=True,
+                  cwd=str(ROOT), modelProvider="articoder", preview=GOAL, name="Articoder" if subscription else "Articoder clamp", ephemeral=True,
                   source="cli", status={"type": "idle"}, turns=[],
                   createdAt=int(time.time()), updatedAt=int(time.time()))
-    settings = dict(thread=thread, cwd=str(ROOT), model=MODEL, modelProvider="articoder",
+    settings = dict(thread=thread, cwd=str(ROOT), model=model_id, modelProvider="articoder",
                     approvalPolicy="on-request", approvalsReviewer="user", sandbox={"type": "readOnly"})
-    model = dict(id=MODEL, model=MODEL, displayName="Articoder · ChatGPT plan" if subscription else "Articoder clamp fixture",
-                 description=GOAL, hidden=False, isDefault=True, defaultReasoningEffort="low",
+    model = dict(id=model_id, model=model_id, displayName="Articoder · ChatGPT plan" if subscription else "Articoder clamp fixture",
+                 description="Chat with Articoder" if subscription else GOAL, hidden=False, isDefault=True, defaultReasoningEffort="low",
                  supportedReasoningEfforts=[{"reasoningEffort": "low", "description": "Articoder clamp repair"}])
     started = False
     replies = {
@@ -76,6 +86,16 @@ def serve_session(socket, session_dir, subscription, mail_dir):
         "thread/read": {"thread": thread},
     }
 
+    if desktop:
+        settings.update(serviceTier=None, disabledPluginIds=[], runtimeWorkspaceRoots=[], instructionSources=[],
+                        activePermissionProfile=None, reasoningEffort=None, multiAgentMode="explicitRequestOnly")
+        replies.update({
+            "getAuthStatus": {"authMethod": None, "authToken": None, "requiresOpenaiAuth": False},
+            "threadSection/list": {"data": [], "nextCursor": None},
+            "experimentalFeature/list": {"data": [], "nextCursor": None},
+            "permissionProfile/list": {"data": [], "nextCursor": None},
+        })
+
     def send(message):
         socket.send(json.dumps(message))
 
@@ -83,24 +103,35 @@ def serve_session(socket, session_dir, subscription, mail_dir):
         send({"method": method, "params": params, "emittedAtMs": time.time_ns() // 1000000})
 
     def run_turn(request_id, params, context):
+        nonlocal chat_client
         turn_id = context["turnId"]
         turn = dict(id=turn_id, rootTurnId=turn_id, status="inProgress", items=[],
-                    itemsView="notLoaded", startedAt=int(time.time()))
+                    itemsView="notLoaded", startedAt=int(time.time()), completedAt=None, error=None, durationMs=None)
         send({"id": request_id, "result": {"turn": turn}})
         thread["status"] = {"type": "active", "activeFlags": []}
         notify("thread/status/changed", threadId=thread_id, status=thread["status"])
         notify("turn/started", threadId=thread_id, turn=turn)
         user = dict(type="userMessage", id=new_id(), content=params["input"],
                     clientId=params.get("clientUserMessageId"))
-        agent = dict(type="agentMessage", id=new_id(), text="")
+        agent = dict(type="agentMessage", id=new_id(), text="", phase="final_answer",
+                     memoryCitation=None, moderation=None, delivery=None, questions=None)
         notify("item/started", **context, item=user, startedAtMs=time.time_ns() // 1000000)
         notify("item/completed", **context, item=user, completedAtMs=time.time_ns() // 1000000)
         notify("item/started", **context, item=agent, startedAtMs=time.time_ns() // 1000000)
         try:
-            text = " ".join(part.get("text", "") for part in params["input"]).strip()
-            if text.startswith("("):
+            text = "\n".join(part.get("text", "") for part in params["input"]).strip()
+            if any(part.get("type") != "text" for part in params["input"]):
+                raise ValueError("Articoder accepts text messages in this chat.")
+            if re.match(r"^\(\s*(?:sandbox|review-request|save-review!)(?=[\s)])", text):
                 notice = yield from operator_turn(text, mail_dir, ROOT, turn_id)
                 agent["text"] = f"```lisp\n{notice}\n```"
+            elif subscription and text.casefold().rstrip(".") not in {GOAL.casefold(), "clamp"}:
+                if not text:
+                    raise ValueError("Send a text message to Articoder.")
+                if chat_client is None:
+                    chat_client = Journal(subscription_client(), Path(session_dir) / "chat-activity.sqlite3",
+                                          "subscription")
+                agent["text"] = respond(chat_client, mail_dir / "chats", thread_id, turn_id, text, thread["turns"])
             else:
                 agent["text"] = run_goal(params["input"], subscription)
             turn["status"] = "completed"
@@ -113,10 +144,17 @@ def serve_session(socket, session_dir, subscription, mail_dir):
         notify("item/agentMessage/delta", **context, itemId=agent["id"], delta=agent["text"])
         notify("item/completed", **context, item=agent, completedAtMs=time.time_ns() // 1000000)
         turn["completedAt"] = int(time.time())
-        thread["turns"].append(dict(turn, items=[user, agent], itemsView="full"))
+        turn["durationMs"] = (turn["completedAt"] - turn["startedAt"]) * 1000
+        completed_turn = dict(turn, items=[user, agent], itemsView="full")
+        thread["turns"].append(completed_turn)
         thread["status"] = {"type": "idle"}
+        if history:
+            thread["updatedAt"] = thread["recencyAt"] = turn["completedAt"]
+            if len(thread["turns"]) == 1:
+                thread["preview"] = text[:160]
+            history.save(thread, completed_turn)
         notify("thread/status/changed", threadId=thread_id, status=thread["status"])
-        notify("turn/completed", threadId=thread_id, turn=turn)
+        notify("turn/completed", threadId=thread_id, turn=completed_turn if desktop else turn)
 
     pending = None
 
@@ -147,6 +185,59 @@ def serve_session(socket, session_dir, subscription, mail_dir):
                     error = None if isinstance(result, dict) and "error" not in request else InterruptedError()
                     pending = advance(generator, context, result, error)
                 continue
+            if history and method in {"thread/start", "thread/resume", "thread/read", "thread/list",
+                                      "thread/turns/list", "thread/items/read", "thread/items/list"}:
+                try:
+                    ident = params.get("threadId")
+                    if method == "thread/start":
+                        if pending:
+                            raise ValueError("Finish the pending operator request before starting a chat.")
+                        cwd = workspace.path(params.get("cwd") or str(ROOT))
+                        if not workspace.directory_request("fs/getMetadata", {"path": str(cwd)})["isDirectory"]:
+                            raise ValueError("The chat workspace must be a directory.")
+                        thread_id = new_id()
+                        now = int(time.time())
+                        project_id = workspace.project_id if params.get("projectId") == workspace.project_id else None
+                        thread.update(id=thread_id, sessionId=thread_id, historyMode="legacy", ephemeral=False,
+                                      model=model_id, cwd=str(cwd), projectId=project_id, preview=GOAL,
+                                      turns=[], status={"type": "idle"}, createdAt=now, updatedAt=now, recencyAt=None)
+                        settings.update(cwd=str(cwd), thread=thread)
+                        history.save(thread)
+                        started = True
+                        result = settings
+                    elif method == "thread/resume":
+                        if pending and ident != thread_id:
+                            raise ValueError("Finish the pending operator request before switching chats.")
+                        if not pending:
+                            thread = history.read(ident, turns=True)
+                            thread_id = ident
+                            settings.update(thread=thread, cwd=thread["cwd"])
+                            started = True
+                        initial = params.get("initialTurnsPage")
+                        result = dict(settings, thread=dict(thread, turns=[]) if params.get("excludeTurns") else thread,
+                                      collaborationMode=None, turnsBackwardsCursor=None, itemsBackwardsCursor=None,
+                                      initialTurnsPage=history.history_page(ident, initial) if initial is not None else None)
+                    elif method == "thread/list":
+                        result = history.list(params)
+                    elif method == "thread/read":
+                        result = {"thread": history.read(ident, turns=bool(params.get("includeTurns"))), "readState": None}
+                    else:
+                        result = history.history_page(ident, params, items=method.startswith("thread/items/"))
+                    send({"id": request_id, "result": result})
+                    if method == "thread/start":
+                        notify("thread/started", thread=thread)
+                except (OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
+                    send({"id": request_id, "error": {"code": -32602, "message": str(error)}})
+                continue
+            if history and method == "turn/start" and params.get("threadId") != thread_id and not pending:
+                try:
+                    thread = history.read(params.get("threadId"), turns=True)
+                except ValueError as error:
+                    send({"id": request_id, "error": {"code": -32602, "message": str(error)}})
+                    continue
+                thread_id = thread["id"]
+                settings.update(thread=thread, cwd=thread["cwd"])
+                started = True
             if method == "turn/interrupt" and pending and all(
                 params.get(k) == v for k, v in pending[2].items()
             ):
@@ -160,6 +251,29 @@ def serve_session(socket, session_dir, subscription, mail_dir):
                     continue
                 context = dict(threadId=thread_id, turnId=new_id())
                 pending = advance(run_turn(request_id, params, context), context)
+            elif workspace and method == "process/spawn":
+                try:
+                    events = workspace.path_probe(params)
+                except (OSError, ValueError, RuntimeError) as error:
+                    send({"id": request_id, "error": {"code": -32602, "message": str(error)}})
+                    continue
+                send({"id": request_id, "result": {}})
+                for event, details in events:
+                    notify(event, **details)
+            elif workspace and method in {"fs/getMetadata", "fs/readDirectory", "fs/createDirectory",
+                                          "project/list", "project/read"}:
+                try:
+                    if method == "project/list":
+                        result = {"data": [workspace.project()], "nextCursor": None}
+                    elif method == "project/read":
+                        if params.get("projectId") != workspace.project_id:
+                            raise ValueError("Unknown Articoder project.")
+                        result = {"project": workspace.project()}
+                    else:
+                        result = workspace.directory_request(method, params)
+                    send({"id": request_id, "result": result})
+                except (OSError, ValueError, RuntimeError) as error:
+                    send({"id": request_id, "error": {"code": -32602, "message": str(error)}})
             elif method == "thread/start" and started:
                 send({"id": request_id, "error": {"code": -32602, "message": "Demo supports one thread."}})
             elif method in replies:
@@ -182,8 +296,21 @@ def main():
     mode.add_argument("--fixture", dest="subscription", action="store_false", help="use the offline repair")
     parser.add_argument("--goal", default=GOAL, help="initial clamp goal or symbolic operator request")
     parser.add_argument("--mail-dir", type=Path, help="retain operator mail and approved review receipts here")
+    parser.add_argument("--desktop-socket", type=Path, help="serve desktop connections on this private Unix socket")
+    parser.add_argument("--desktop-home", type=Path, help="state directory for the desktop adapter")
     parser.set_defaults(subscription=True)
     args = parser.parse_args()
+    if bool(args.desktop_socket) != bool(args.desktop_home):
+        parser.error("--desktop-socket and --desktop-home must be supplied together")
+    if args.desktop_socket:
+        os.umask(0o077)
+        home = args.desktop_home.resolve()
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mail_dir = (args.mail_dir or home / "mail").resolve()
+        with unix_serve(lambda ws: serve_session(ws, home, args.subscription, mail_dir, desktop=True),
+                        path=str(args.desktop_socket)) as server:
+            server.serve_forever()
+        return 0
     with tempfile.TemporaryDirectory(prefix="arti-", dir="/tmp") as session:
         path = str(Path(session) / "rpc.sock")
         mail_dir = (args.mail_dir or Path(session) / "mail").resolve()

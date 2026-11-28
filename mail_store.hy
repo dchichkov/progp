@@ -75,7 +75,7 @@
   (lfor row (.execute db (+ f"SELECT {fields} FROM messages m JOIN inbox i ON i.message=m.id "
                             "WHERE i.turn=? ORDER BY m.id") [name]) (notice row)))
 
-(defn prepare-turn! [db name actor render]
+(defn prepare-turn! [db name actor render [message-id None]]
   "Freeze pending notices and the exact model input together; a retry reuses the snapshot."
   (with [db]
     (.execute db "BEGIN IMMEDIATE")
@@ -84,7 +84,11 @@
       (when (!= actor (get old 0)) (raise (ValueError "Turn belongs to another agent.")))
       (return (get old 1)))
     (.execute db "INSERT INTO turns(name,actor,prompt) VALUES (?,?, '')" [name actor])
-    (.execute db "UPDATE inbox SET turn=? WHERE actor=? AND turn IS NULL" [name actor])
+    (if (is message-id None)
+      (.execute db "UPDATE inbox SET turn=? WHERE actor=? AND turn IS NULL" [name actor])
+      (when (!= 1 (. (.execute db "UPDATE inbox SET turn=? WHERE actor=? AND message=? AND turn IS NULL"
+                                [name actor message-id]) rowcount))
+        (raise (ValueError "The requested notice is unavailable for this turn."))))
     (setv notices (lfor source (turn-notices db name) (hy.read source))
           prompt (source-of (render notices)))
     (when (> (len (.encode prompt)) 98304) (raise (ValueError "Review context exceeds 96 KiB.")))
