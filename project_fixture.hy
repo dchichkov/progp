@@ -7,15 +7,16 @@
 
 (defclass SharedAncestor [unittest.TestCase]
   (defn test-forks [self]
-    (import releases [common-ancestor])
+    (import releases)
+    (.assertTrue self (hasattr releases \"common_ancestor\"))
     (setv store (open-store \":memory:\"))
     (.addCleanup self store.close)
     (defn branch [source parent] (intern-revision! store \"sample\" [] source parent))
     (setv root (branch \"a\" None) fork (branch \"b\" root)
           left (branch \"c\" fork) right (branch \"d\" fork))
-    (.assertEqual self fork (common-ancestor store left right))
-    (.assertEqual self left (common-ancestor store left left))
-    (.assertIsNone self (common-ancestor store right (branch \"e\" None)))))
+    (.assertEqual self fork (releases.common-ancestor store left right))
+    (.assertEqual self left (releases.common-ancestor store left left))
+    (.assertIsNone self (releases.common-ancestor store right (branch \"e\" None)))))
 "
       anchor "(defn evidence [store ident]"
       implementation "(defn common-ancestor [store left right]
