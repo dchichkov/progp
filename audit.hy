@@ -130,6 +130,11 @@
       FROM calls WHERE actor=? ORDER BY rowid DESC LIMIT 8" [actor])))
     (lfor row (reversed rows) (dict row))))
 
+(defn list-calls [path]
+  "Return recorded call IDs in insertion order without reading call payloads."
+  (with [db (closing (open-history path))]
+    (lfor row (.execute db "SELECT id FROM calls ORDER BY rowid") (get row 0))))
+
 (defn inspect-call [path call-id]
   "Read a recorded attempt and its ordered protocol events, or return None for an unknown ID."
   (with [db (closing (open-history path))]
