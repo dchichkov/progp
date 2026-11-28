@@ -1,0 +1,16 @@
+"Executable examples shared by the Desktop turn and (inspect harness)."
+(import hy sys)
+(import review_board [board])
+
+(defn capabilities [writable]
+  (hy.as-model
+    `(capabilities
+       (inspection (inspect harness) (inspect thread) (inspect coder) (inspect chat) (inspect goal))
+       (message-board (inspect board) (eval (read-since ~board 0)))
+       (repository (eval (revisions)) (eval (changes)) (eval (changes draft)) (eval (files))
+                   (eval (source "programs.hy" 1 20)) (eval (source "programs.hy" 1 20 "HEAD"))
+                   (eval (diff "coder.arti" 1 40 draft)))
+       (evaluation (eval (run-clamp (min upper (max lower value)) 9 0 5))
+                   (eval (+ 1 (* 2 3))) (eval (- 8 3)) (eval (min 1 2)) (eval (max 1 2)) (eval (list 1 2)))
+       (coding (code-status) ~@(if (and writable (= sys.platform "darwin"))
+                                 '((code "goal") (code "goal" "ref")) [])))))

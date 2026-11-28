@@ -59,9 +59,9 @@
         (when (in "(as \"tools@progp.test\")" prompt) (raise (RuntimeError "disconnect")))
         (mail-fixture p prompt))
       (with [(.assertRaisesRegex self ValueError "needs board membership")]
-        (review-run root path out "fixture" (fn [#* args] (.fail self "Unadmitted owner"))))
+        (review-run root path out "fixture" (fn [#* args] (.fail self "Unadmitted owner")) :strict-members True))
       (with [(.assertRaisesRegex self RuntimeError "disconnect")]
-        (review-run root path out "fixture" disconnect ["tools@progp.test"]))
+        (review-run root path out "fixture" disconnect))
       (review-run root path out "fixture" mail-fixture)
       (setv result (json.loads (.read-text (/ out "mail-review.json")))
             rid (get result "request_id"))

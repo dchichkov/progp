@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from pathlib import Path
 import tempfile
@@ -19,7 +20,8 @@ class ChatTurnTest(unittest.TestCase):
         def invoke(policy, prompt):
             prompts.append(prompt)
             pattern, = turn_field(hy.read(prompt), hy.models.Symbol("reply-with"))
-            return {"source": source_of(pattern).replace("(text answer)", '"It was cedar."')}
+            reply = source_of(pattern).replace("(text answer)", '"It was cedar."')
+            return {"source": f"(reply-with {reply})"}
 
         with tempfile.TemporaryDirectory() as tmp, patch(
                 "codex_tui_fixture.subscription_client", return_value=invoke):
@@ -67,9 +69,69 @@ class ChatTurnTest(unittest.TestCase):
         turn = next(m["params"]["turn"] for m in followup.outputs if m.get("method") == "turn/completed")
         self.assertEqual(turn["items"][-1]["text"], "It was cedar.")
 
+    def test_coding_action_from_model_delivers_one_correlated_receipt(self):
+        def invoke(policy, prompt):
+            self.assertIn("(code-status)", prompt)
+            return {"source": '(code "Fix chat history")'}
+
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.start_coding", return_value="started") as start:
+            args = Path(tmp), "own-thread", "one", "Please fix chat history", []
+            self.assertEqual(respond(invoke, *args), "started")
+            self.assertEqual(respond(None, *args), "started")
+            start.assert_called_once_with("own-thread", "1", "Fix chat history", "subscription")
+            with patch("chat_coding.coding_status", return_value="passed") as status:
+                self.assertEqual(respond(None, Path(tmp), "own-thread", "two", "(code-status)", []), "passed")
+                status.assert_called_once_with("own-thread")
+
+    def test_coding_action_requires_one_literal_goal(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.start_coding") as start:
+            for index, expr in enumerate(['(code (files))', '(code "")', '(code "change") (code-status)']):
+                with self.subTest(expr=expr), self.assertRaises(ValueError):
+                    respond(None, Path(tmp), "thread", str(index), expr, [])
+            start.assert_not_called()
+
+    def test_old_kickoff_replays_finished_job_on_its_originating_turn(self):
+        import chat_coding
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.ROOT", Path(tmp)):
+            home = Path(tmp)
+            history = DesktopHistory(home, home / "mail")
+            thread = {"id": "original", "turns": [], "status": {"type": "idle"}}
+            history.save(thread)
+            with patch("chat_coding.start_coding", return_value="Project coder is running."):
+                respond(None, home / "mail", "original", "launch", '(code "Add search")', [])
+            job = chat_coding.job_directory("original", 1)
+            run = job / "run"
+            run.mkdir(parents=True)
+            (job / "request.json").write_text(json.dumps({"base": "abc", "goal": "Add search"}))
+            (job / "worker.lock").touch()
+            (run / "report.json").write_text(json.dumps({"status": "failed", "error": "No passing edit",
+                                                        "attempts": [{"rejected": "Invalid edit path"}]}))
+            with sqlite3.connect(run / "activity.sqlite3") as db:
+                db.execute("CREATE TABLE calls(stage TEXT, started_at TEXT)")
+                db.execute("INSERT INTO calls VALUES ('edit','2026-11-28T05:43:00+00:00')")
+            restored, = history.read("original", turns=True)["turns"]
+            self.assertEqual(restored["id"], "launch")
+            self.assertEqual(restored["status"], "completed")
+            result = restored["items"][-1]["text"]
+            self.assertIn("Preparing an edit", result)
+            self.assertIn("No passing edit", result)
+            self.assertIn("Invalid edit path", result)
+            self.assertEqual(history.history_page("original", {})["data"], [restored])
+
     def test_model_reply_requires_text_form(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
             respond(lambda *_: {"source": "(other 123)"}, Path(tmp), "test", "turn", "hello", [])
+
+    def test_echoed_label_cannot_change_mail_routing_or_add_forms(self):
+        from turn_forms import validated_reply
+        from chat_agent import chat
+        pattern = chat(1, "one-reply").pattern
+        answer = source_of(pattern).replace("(text answer)", '"Received"')
+        for form in [answer.replace("operator@", "other@"), answer.replace("one-reply", "other"),
+                     answer.replace("in-reply-to 1", "in-reply-to 2"), answer + " (extra)",
+                     f"(reply-with {answer})"]:
+            with self.subTest(form=form), self.assertRaises(ValueError):
+                validated_reply(pattern, hy.read(f"(reply-with {form})"))
 
     def test_replaying_a_delivered_request_uses_its_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -79,3 +141,33 @@ class ChatTurnTest(unittest.TestCase):
             args = Path(tmp), "test", "one", "hello", []
             self.assertEqual(respond(invoke, *args), "Hi")
             self.assertEqual(respond(lambda *_: self.fail("Repeated inference"), *args), "Hi")
+
+
+class ChatAccessTest(unittest.TestCase):
+    def test_default_write_and_explicit_read_only_survive_resume(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.start_coding", return_value="started") as start:
+            root = Path(tmp)
+            def first(session):
+                yield {"id": 1, "method": "thread/start"}
+                tid = session.result(1)["thread"]["id"]
+                self.assertEqual(session.result(1)["sandbox"]["type"], "workspaceWrite")
+                yield {"id": 2, "method": "turn/start", "params": {"threadId": tid,
+                       "input": [{"type": "text", "text": '(code "edit")'}]}}
+                yield {"id": 3, "method": "turn/start", "params": {"threadId": tid, "permissions": ":read-only",
+                       "input": [{"type": "text", "text": '(code "blocked")'}]}}
+            session = Session(first)
+            serve_session(session, root, True, root / "mail", desktop=True)
+            tid = session.result(1)["thread"]["id"]
+            turns = [m["params"]["turn"] for m in session.outputs if m.get("method") == "turn/completed"]
+            self.assertEqual([t["status"] for t in turns], ["completed", "failed"])
+            self.assertIn("read-only", turns[-1]["error"]["message"])
+            def followup(_):
+                yield {"id": 1, "method": "thread/resume", "params": {"threadId": tid}}
+                yield {"id": 2, "method": "turn/start", "params": {"threadId": tid,
+                       "input": [{"type": "text", "text": '(inspect harness)'}]}}
+            resumed = Session(followup)
+            serve_session(resumed, root, True, root / "mail", desktop=True)
+            self.assertEqual(resumed.result(1)["sandbox"]["type"], "readOnly")
+            turn = next(m["params"]["turn"] for m in resumed.outputs if m.get("method") == "turn/completed")
+            self.assertIn('(coding-actions "(code-status)")', turn["items"][-1]["text"])
+            start.assert_called_once()

@@ -1,6 +1,6 @@
 (require coder [defagent])
 (require turn_forms [defturn])
-(import hashlib hy json subprocess time)
+(import hashlib hy json time)
 (import contextlib [closing])
 (import tempfile [NamedTemporaryFile])
 (import pathlib [Path])
@@ -11,11 +11,11 @@
 (import mail_store [member? notice open-mail prepare-turn! read-since send! subscribe! turn-notices])
 (import owners [owner-address read-owners review-routes])
 (import project_forms [read-response])
-(import turn_forms [check-reply turn-field turn-form])
+(import turn_forms [validated-reply turn-field turn-form])
 (import repo_files [changed-paths read-file snapshot])
+(import review_board [board board-file board-identity desktop-reader])
 
 (setv coder-address "coder@progp.test" reviewer-address "reviewer@progp.test"
-      board '(topic "patches@progp.test" review)
       host-members [coder-address reviewer-address "harness@progp.test" "mail@progp.test" "runtime@progp.test"]
       policy (dict standard :cache_key "articoder-mail-review-v1"))
 
@@ -63,7 +63,7 @@
       (.execute db "BEGIN IMMEDIATE")
       ;; Another caller may have completed the same turn while the model was running.
       (when (not (finished?))
-        (check-reply turn.pattern form)
+        (setv form (validated-reply turn.pattern form))
         (when turn.handler (turn.handler db (turn._replace :name name) form))
         (.execute db "UPDATE turns SET receipt=? WHERE name=?" [(json.dumps receipt) name])
         (setv decision "committed")))
@@ -71,13 +71,14 @@
   (disposition invoke reply decision)
   None)
 
-(defagent review-exchange [db artifact evidence invoke [routes None] [scope ""] [members #()]]
+(defagent review-exchange [db artifact evidence invoke [routes None] [scope ""] [members #()] [strict-members False]]
   (setv owned? (is-not routes None)
         actors (if owned? (sorted routes) [reviewer-address]))
   (defn key [stage [actor None]]
     (if owned? (.join "/" (filter None [scope actor stage])) stage))
   (with [db]
-    (for [actor (if owned? [#* host-members #* members] [coder-address reviewer-address "harness@progp.test"])]
+    (setv review-members (if strict-members [] [desktop-reader #* actors]))
+    (for [actor (if owned? [#* host-members #* members #* review-members] [coder-address reviewer-address "harness@progp.test"])]
       (.execute db "INSERT OR IGNORE INTO members VALUES (?,?)" [(source-of board) (owner-address actor)]))
     (if owned?
       (for [actor actors]
@@ -98,15 +99,7 @@
            (when owned? reply-id)))
   request-id)
 
-(defn board-file [root backend]
-  ;; Linked worktrees share the same repo board, independent of run directories.
-  (setv common (.decode (.rstrip (subprocess.check-output
-          ["git" "-C" (str root) "rev-parse" "--path-format=absolute" "--git-common-dir"]) b"\n"))
-        directory (/ (Path common) "articoder-boards"))
-  (.mkdir directory :mode 0o700 :exist-ok True)
-  (/ directory (+ backend ".sqlite3")))
-
-(defn review-run [root previous out backend invoke [members #()]]
+(defn review-run [root previous out backend invoke [members #()] [strict-members False]]
   (setv report (json.loads (.read-text previous))
         patch (.read-bytes (/ previous.parent "change.patch"))
         digest (.hexdigest (hashlib.sha256 patch)))
@@ -136,10 +129,10 @@
           (get evidence "changed_paths") paths
           scope (.join "/" [base digest (or commit "patch")])
           path (board-file root backend)
-          identity (+ "articoder-review-board-v1/" backend)))
+          identity (board-identity backend)))
   (with [db (closing (open-mail path identity))]
     (setv request-id (review-exchange db artifact evidence (Journal invoke (/ out "activity.sqlite3") backend)
-                                      routes scope members)
+                                      routes scope members strict-members)
           prefix (if owned? (+ scope "/") "")
           turns (lfor [key actor prompt receipt] (.execute db
                    "SELECT name,actor,prompt,receipt FROM turns WHERE substr(name,1,?)=? ORDER BY rowid"

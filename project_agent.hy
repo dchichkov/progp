@@ -1,5 +1,6 @@
 (require coder [defagent])
 (import argparse hashlib json os subprocess time)
+(import contextlib [closing nullcontext])
 (import hy.models [Expression Integer])
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory])
@@ -9,7 +10,7 @@
 (import project_forms [acceptance context-paths edits literal milestone parts read-response])
 (import repo_files [project-root read-file snapshot staged-paths])
 (import runtime [backend-options live-client])
-(import audit [Journal disposition model-call recent-project-activity])
+(import audit [Journal disposition model-call now recent-project-activity])
 
 (setv policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."
@@ -44,6 +45,14 @@
   (disposition invoke reply "parsed")
   form)
 
+(defn run-check [run stage modules]
+  (setv invoke (get run :invoke))
+  (when (isinstance invoke Journal)
+    (with [db (closing (.connect invoke))]
+      (.execute db "CREATE TABLE IF NOT EXISTS project_checks(started_at TEXT NOT NULL, stage TEXT NOT NULL)")
+      (.execute db "INSERT INTO project_checks VALUES (?,?)" [(now) stage])))
+  (check-project (get run :checkout) modules))
+
 (defn attempt! [run context name modules]
   (setv root (get run :checkout) selected (get context "sources")
         report (get run :report) attempts (get report "attempts")
@@ -54,9 +63,9 @@
         attempt {"files" (list changes) "edits" (get report "requests" -1 "source")})
   (.append attempts attempt)
   (for [[path value] (.items changes)] (.write-bytes (/ root path) (.encode value)))
-  (setv target (check-project root [(. (Path name) stem)]) (get attempt "acceptance") target)
+  (setv target (run-check run "acceptance-ci" [(. (Path name) stem)]) (get attempt "acceptance") target)
   (when (and (get target "passed") (= (get target "tests") (get report "red" "tests")))
-    (setv regression (check-project root modules) (get attempt "regressions") regression)
+    (setv regression (run-check run "regression-ci" modules) (get attempt "regressions") regression)
     (when (and (get regression "passed") (= (get regression "tests") (get report "baseline" "tests")))
       (return (list changes))))
   (for [path changes]
@@ -93,7 +102,7 @@
       (except [error ValueError]
         (setv feedback {"test_error" (str error)}) (continue)))
     (.write-bytes (/ root name) (.encode source))
-    (setv red (check-project root [(. (Path name) stem)]) (get report "red") red (get report "test") name)
+    (setv red (run-check run "reproduce" [(. (Path name) stem)]) (get report "red") red (get report "test") name)
     (when (get red "failed")
       (return [name (| context {"acceptance" source "failure" (get red "log")})]))
     (.unlink (/ root name))
@@ -105,7 +114,7 @@
   (setv modules (lfor path files :if (and (not (in "/" path)) (.startswith path "test_")
                                           (in (. (Path path) suffix) [".hy" ".py"])) (. (Path path) stem)))
   (when (not modules) (raise (ValueError "No existing top-level unittest modules in this project.")))
-  (setv baseline (check-project (get run :checkout) modules) (get run :report "baseline") baseline)
+  (setv baseline (run-check run "baseline-ci" modules) (get run :report "baseline") baseline)
   (when (not (get baseline "passed")) (raise (ValueError "Existing regressions fail on the base commit.")))
   modules)
 
@@ -157,7 +166,7 @@
     (git root "apply" "--cached" "--whitespace=nowarn" "-" :data patch :env env)
     (publish-branch root (+ "refs/heads/" branch) base (git root "write-tree" :env env) message)))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False]]
   (.mkdir out :parents True :exist_ok False)
   (setv report {"goal" goal "policy" policy
                 "requests" [] "attempts" [] "status" "failed"})
@@ -174,7 +183,7 @@
           (get report "documents") (if (is docs None)
             (lfor path ["README.md" "GUIDELINES.md"] :if (in path (get tree :entries)) path) docs))
     (when (not (get report "documents")) (raise (ValueError "Specify a tracked project document with --doc.")))
-    (with [folder (TemporaryDirectory)]
+    (with [folder (if keep-checkout (nullcontext out) (TemporaryDirectory))]
       (setv checkout (/ (.resolve (Path folder)) "checkout"))
       (.mkdir checkout)
       (git checkout "init" "--quiet")
@@ -214,10 +223,12 @@
   (.add-argument goals "--review-run" :type Path :metavar "REPORT"
                  :help "run or resume a coder/reviewer exchange for an already verified project report")
   (.add-argument cli "--mail-review" :action "store_true" :help "follow this milestone with a durable coder/reviewer exchange")
+  (.add-argument cli "--strict-review-members" :action "store_true" :help "require existing board membership for each owner")
   (.add-argument cli "--review-member" :action "append" :default [] :metavar "ADDRESS"
                  :help "admit an additional agent to the repository review board (repeatable)")
   (.add-argument cli "--out" :required True :type Path
                  :help "new milestone directory, or the mailbox directory to create or resume with --review-run")
+  (.add-argument cli "--keep-checkout" :action "store_true" :help "retain the in-progress source under OUT/checkout for review")
   (.add-argument cli "--branch" :help "also publish the tested patch to a local review branch")
   (.add-argument mode "--fixture" :nargs "?" :const "coder" :choices ["coder" "ancestor"]
                  :help "run an offline rehearsal (default: improve the coder)")
@@ -233,7 +244,7 @@
            (except [error RuntimeError] (.error cli (str error)))))
   (print f"Project harness using {backend}" :flush True)
   (when (not args.review_run)
-    (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch backend))
+    (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch backend args.keep-checkout))
     (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))
     (print (/ (.resolve args.out) "report.json"))
     (when (!= (get report "status") "passed") (raise (SystemExit 1))))
@@ -242,7 +253,7 @@
     (import project_review [review-run])
     (when args.fixture (import project_fixture [mail-fixture]) (setv invoke mail-fixture))
     (setv previous (or args.review_run (/ args.out "report.json")))
-    (try (review-run args.root previous args.out backend invoke args.review-member)
+    (try (review-run args.root previous args.out backend invoke args.review-member args.strict-review-members)
          (except [error [OSError RuntimeError ValueError KeyError sqlite3.Error subprocess.SubprocessError]]
            (.exit cli 1 f"Review failed: {error}\nReport: {previous}\nMailbox directory: {args.out}\n")))
     (print (/ (.resolve args.out) "mail-review.json"))))

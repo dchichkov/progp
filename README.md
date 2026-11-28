@@ -64,6 +64,32 @@ python codex_tui_fixture.py
 
 The terminal UI starts a clamp repair on launch. Send ordinary text for a conversation with Articoder, enter `clamp` for another repair, or pass `--fixture` at launch for the offline demo. Each live chat message runs a Hy `chat` turn through the signed-in subscription backend. Each Desktop chat ID identifies one private Articoder mail thread. The first message starts the thread. Each follow-up links to the preceding message, and the agent’s `send!` reply links to the request it answers. The mail bodies are symbolic, such as `(chat-message (ref "…"))` and `(chat-reply (ref "…"))`. Chat text is stored separately by message ID. Articoder freezes the incoming notice, supplies recent exchanges from its parent chain, validates the model’s addressed reply, and renders the delivered text. Desktop reads completed exchanges from that same thread when reopening a chat. Existing saved conversations acquire mail history when first read. Explicit operator forms still use the operator bridge.
 
+Every model turn receives a Lisp `(capabilities …)` menu for the current chat. Ask “What can I do here?” to discover the available operations, or “What’s on the review board?” to read the latest public posts. `(inspect harness)` shows the same menu directly. The coding actions reflect the chat’s write permission.
+
+Ask “Introspect the running harness” for a model-assisted inspection, or send an expression directly for its exact value. Direct evaluation runs locally and delivers the result through the chat’s mail thread.
+
+```lisp
+(inspect harness)
+(inspect coder)
+(inspect chat)
+(inspect thread)
+(eval (run-clamp (min upper (max lower value)) 9 0 5))
+(eval (source "programs.hy" 1 12))
+```
+
+The clamp expression returns `5`. `(inspect coder)` returns the loaded agent definition. Chat opens with workspace-write access. To review a change in progress, ask in ordinary language or use the same Lisp forms sent to the model.
+
+```lisp
+(eval (changes))
+(eval (diff "coder.arti" 1 40))
+(eval (source "coder.arti" 1 20 "HEAD"))
+(eval (revisions))
+```
+
+`working` is the default for `files`, `changes`, `diff` and `source`. It includes staged and unstaged edits as they appear on disk, deletions, and new nonignored project source. The visible file types are `.hy`, `.arti`, `.py` and `.md`. Hidden paths and symlinks stay private. Supply a quoted commit or branch for a stable view. A revision diff uses its first parent. Each source or diff result identifies its view and commit in the chat.
+
+Ask for a specific change or send `(code "Describe the change")`. The project coder pins the visible working source, including uncommitted edits, and works in its own checkout. To start from a particular revision, use `(code "Describe the change" "main")`. During the run, `(eval (changes draft))` and `(eval (source "coder.arti" 1 20 draft))` read the latest coder checkout for **this chat**. The open coding turn streams planning, test, edit, and CI stages from the run journal. Reopening the chat restores those stages and the final result, including rejected edits. The checkout remains available after the run. `(code-status)` reports progress and the passing branch and commit. The operator can merge that branch and restart the listener to activate the change. Selecting read-only access retains inspection and status and disables new coding runs.
+
 For a desktop SSH adapter, the remote process can serve the same live handler on a private Unix socket. For example, after creating a private state directory:
 
 ```sh
@@ -307,7 +333,7 @@ hy project_agent.hy --review-run .articoder-runs/first/report.json --out .artico
  (_                      "reviewer@progp.test"))
 ```
 
-The coder posts **one** `(review-request …)` to the review topic. Each owner and each matching subscriber receives one notice, even when several rules or subscriptions select the same agent. The harness runs one private reply per owner, with their paths in the evidence, and one coder acknowledgement per reply. Other subscribers can consume their queued notice on a later turn. The host controls board membership. Use `--review-member ADDRESS` to admit an additional owner. Ownership routes review and leaves merge authority with the project.
+The coder posts **one** `(review-request …)` to the review topic. Each owner and each matching subscriber receives one notice, even when several rules or subscriptions select the same agent. The harness runs one private reply per owner, with their paths in the evidence, and one coder acknowledgement per reply. Other subscribers can consume their queued notice on a later turn. By default, the host admits the owners selected by the pinned rules to the review board. Use `--strict-review-members` to require existing membership, or `--review-member ADDRESS` to grant membership explicitly. Ownership routes review and leaves merge authority with the project.
 
 For example, a review of `coder.arti` could produce these three model outputs. IDs and hashes are illustrative.
 
@@ -330,6 +356,8 @@ Each turn declares its interface in Hy. For example, `(reply 2 "runtime@progp.te
 ```
 
 SQLite stores the board under `articoder-boards/` in the repository’s common Git directory, with a separate database per backend. Linked worktrees share it. Repeating a review of the same artifact resumes its first unfinished turn, including from a different output directory. An interrupted model call can repeat inference. A completed send appears once. Revisions predating `OWNERS.arti` retain their original single reviewer and per-run `mail.sqlite3`; resume those reviews in the original output directory.
+
+In Desktop, `(inspect board)` reads the five newest public posts. To read forward, use `(eval (read-since (topic "patches@progp.test" review) 0))`, then pass the returned cursor for the next page. Desktop reads the board for the current repository and backend as `articoder@progp.test`. An ordinary owner-routed review admits that reader. On a membership-restricted board, the host can grant `--review-member articoder@progp.test`. Direct replies stay in the participants’ mailboxes.
 
 The operator transcript, `mail-review.json`, records the owner-to-path mapping, public request, exact turn inputs, private exchanges and usage for the reviewed artifact. Only topic posts appear in its `board` list. The [abstract example](abstract/README.md#a-goal-arrives-by-mail) shows how a notice can feed a goal to `prog`. Git export of shared boards remains a proposal inspired by [lore’s archives](https://www.kernel.org/lore.html).
 

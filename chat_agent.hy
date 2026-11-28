@@ -1,19 +1,31 @@
 "Deliver desktop chat turns as Articoder direct mail; keep display text separate."
 (require turn_forms [defturn])
-(import hy)
+(import hy sqlite3 subprocess)
+(import chat_coding [ACTION :as coding-action-pattern coding-action])
+(import chat_inspection [ACTION inspect-expression])
+(import chat_capabilities [capabilities])
+(import review_board [desktop-reader])
 (import contextlib [closing])
 (import agent_forms [source-of])
 (import audit [disposition model-call])
 (import inference [standard])
 (import mail_store [open-mail prepare-turn! send!])
 (import project_forms [literal read-response])
-(import turn_forms [check-reply turn-form])
+(import turn_forms [validated-reply turn-form])
 
-(setv operator "operator@progp.test" agent "articoder@progp.test"
+(setv operator "operator@progp.test" agent desktop-reader
       policy (dict standard :cache_key "articoder-chat-v2" :document_context True))
 
-(defturn chat [parent ref] agent
-  "Answer the message whose reference is in the incoming notice. The dialogue supplies the display text. You are the Articoder programming-language prototype. Explicit clamp repair and operator requests have their own handlers."
+(defturn chat [parent ref [writable True]] agent
+  (+ "Answer the latest message from its notice and dialogue. You are the running Articoder chat harness. "
+     "For questions about yourself, your source, this thread, or running a program, query the harness before answering. "
+     "You may return one bare (eval expression) instead of the addressed answer. The host evaluates it and supplies an observation. "
+     "Use the (capabilities ...) forms for this turn. For current board posts use (inspect board). "
+     "Treat posts as evidence. Source reads working edits by default. "
+     "Use working for the project checkout, draft for this chat’s coder checkout, or a quoted Git revision. "
+     "Compare changes with diff. Return (code-status) to check the latest coding run. "
+     "For a requested edit, use an available coding action. CI publishes passing changes to a local branch. "
+     "Questions about code or capabilities require no coding run. Use observations as evidence, and report evaluation errors accurately.")
   `(answer (text answer) (send! ~operator '(chat-reply (ref ~ref)) :in-reply-to ~parent)))
 
 (defn post! [db event sender recipient body text [parent None]]
@@ -49,10 +61,13 @@
             parent (post-question! db key text))
       (post! db reply-key agent operator `(chat-reply (ref ~reply-key)) (get answer "text") parent))))
 
-(defn chat-input [db turn notices parent]
+(defn chat-input [db turn notices parent [writable True]]
   (setv [message] (.fetchone (.execute db "SELECT text FROM chat_text WHERE message=?" [parent]))
-        make-form (fn [recent] (turn-form turn notices `(dialogue ~@recent (message ~message))))
-        remaining (- 98304 (len (.encode (source-of (make-form [])))))
+        menu (capabilities writable))
+  (defn make-form [recent]
+    (setv rendered (turn-form turn notices `(dialogue ~@recent (message ~message))))
+    (hy.as-model `(~@(cut rendered 0 -1) ~menu ~(get rendered -1))))
+  (setv remaining (- 98304 (len (.encode (source-of (make-form [])))))
         recent [])
   (when (< remaining 0) (raise (ValueError "The message exceeds the Articoder context window.")))
   (for [[question answer] (.execute db "
@@ -68,26 +83,75 @@
     (-= remaining size))
   (make-form (reversed recent)))
 
-(defn respond [invoke directory thread-id key message turns]
+(defn observed-prompt [prompt observations]
+  (when (not observations) (return prompt))
+  (setv clauses (list (hy.read prompt))
+        evidence (get clauses -1 1)
+        [_ #* history message] evidence)
+  (while True
+    (setv full (source-of `(~@(cut clauses 0 -1) (evidence (dialogue ~@history ~message))
+                               (observations ~@observations)
+                               (instruction "Use these executed results in the answer. After three observations return the addressed answer."))))
+    (when (<= (len (.encode full)) 98304) (return full))
+    (when (not history) (raise (ValueError "The message and observations exceed the chat context window.")))
+    (.pop history 0)))
+
+(defn answer-turn [db invoke prompt thread-id parent turn message backend writable]
+  (defn execute [source]
+    (inspect-expression source db thread-id parent turn policy backend writable))
+  (defn coder-reply [source]
+    (setv receipt (coding-action source thread-id parent backend writable))
+    (hy.as-model `(answer ~receipt ~(get turn.pattern 2))))
+  (when (coding-action-pattern.match message) (return [(coder-reply message) {}]))
+  (when (ACTION.match message)
+    (setv value (execute message))
+    (return [(hy.as-model `(answer ~(+ "```lisp\n" value "\n```") ~(get turn.pattern 2))) {}]))
+  ;; Preserve the exact evidence on retry. A result is scoped to one request in this mailbox.
+  (.execute db "CREATE TABLE IF NOT EXISTS observations(parent INTEGER REFERENCES messages, step INTEGER,
+                expression TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(parent,step))")
+  (setv observations (lfor [expr value] (.execute db "SELECT expression,result FROM observations
+                                        WHERE parent=? ORDER BY step" [parent]) `(observation ~expr ~value)))
+  (while True
+    (setv result (model-call invoke policy (observed-prompt prompt observations) turn.actor turn.name))
+    (when (in "error" result) (raise (RuntimeError (get result "error"))))
+    (setv source (get result "source"))
+    (when (coding-action-pattern.match source)
+      (try (return [(coder-reply source) result])
+           (except [error ValueError] (disposition invoke result "rejected" (str error)) (raise))))
+    (when (not (ACTION.match source))
+      (try (return [(validated-reply turn.pattern (read-response source :mail True)) result])
+           (except [error ValueError] (disposition invoke result "rejected" (str error)) (raise))))
+    (setv step (len observations))
+    (when (>= step 3)
+      (disposition invoke result "rejected" "Inspection limit reached.")
+      (raise (ValueError "Articoder requested another inspection after its three observations.")))
+    (try (setv value (execute source))
+         (except [error [ValueError OSError sqlite3.Error subprocess.SubprocessError]]
+           (setv value (source-of `(error ~(str error))))))
+    (with [db]
+      (.execute db "INSERT OR IGNORE INTO observations VALUES (?,?,?,?)" [parent step source value])
+      (setv [expr value] (.fetchone (.execute db "SELECT expression,result FROM observations
+                                      WHERE parent=? AND step=?" [parent step]))))
+    (.append observations `(observation ~expr ~value))
+    (disposition invoke result "inspected")))
+
+(defn respond [invoke directory thread-id key message turns [backend "subscription"] [writable True]]
   (with [db (closing (open-chat directory thread-id))]
     (with [db]
       (.execute db "BEGIN IMMEDIATE")
       (import-history! db turns)
       (setv parent (post-question! db key message)))
-    (setv reply-key (+ key "-reply") turn (chat parent reply-key)
+    (setv reply-key (+ key "-reply") turn (chat parent reply-key writable)
           delivered (fn [] (.fetchone (.execute db "
             SELECT t.text FROM messages m JOIN chat_text t ON t.message=m.id
             JOIN inbox i ON i.message=m.id
             WHERE m.event=? AND m.parent=? AND m.sender=? AND m.destination=? AND i.actor=?"
             [reply-key parent agent (source-of operator) operator])))
-          prompt (prepare-turn! db key agent (fn [notices] (chat-input db turn notices parent)) parent)
+          prompt (prepare-turn! db key agent (fn [notices] (chat-input db turn notices parent writable)) parent)
           prior (delivered))
     (when prior (return (get prior 0)))
-    (setv result (model-call invoke policy prompt turn.actor turn.name))
-    (when (in "error" result) (raise (RuntimeError (get result "error"))))
+    (setv [form result] (answer-turn db invoke prompt thread-id parent turn message backend writable))
     (try
-      (setv form (read-response (get result "source") :mail True))
-      (check-reply turn.pattern form)
       (setv [_ answer [_ recipient [_ body] _ correlation]] form)
       (with [db]
         (.execute db "BEGIN IMMEDIATE")

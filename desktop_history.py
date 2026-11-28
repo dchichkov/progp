@@ -23,7 +23,8 @@ def page(rows, params, *, key=lambda row: row["id"]):
 
 
 class DesktopHistory:
-    def __init__(self, home, chat_mail=None):
+    def __init__(self, home, chat_mail=None, coding_mail=None):
+        self.coding_mail = coding_mail or chat_mail
         self.chat_mail = chat_mail
         self.path = Path(home) / "chat-history.sqlite3"
         with closing(sqlite3.connect(self.path)) as db:
@@ -64,6 +65,8 @@ class DesktopHistory:
                                 itemsView="full", startedAt=started, completedAt=finished, error=None,
                                 durationMs=None)
                     thread["turns"].append(turn)
+                # A retried delivery can succeed after Desktop cached the original failure.
+                turn.update(status="completed", error=None)
                 for item in turn["items"]:
                     if item["type"] == "userMessage":
                         # Preserve rich input metadata for a cached UI item.
@@ -71,6 +74,24 @@ class DesktopHistory:
                             item["content"] = [{"type": "text", "text": question}]
                     elif item["type"] == "agentMessage":
                         item["text"] = answer
+        if turns and self.coding_mail:
+            from chat_coding import jobs_directory, refresh_coding_turn, turn_job
+            if jobs_directory(thread_id).is_dir():
+                for turn in thread["turns"]:
+                    job = turn_job(self.coding_mail, thread_id, turn["id"])
+                    if job:
+                        refresh_coding_turn(turn, job)
+                active = any(turn["status"] == "inProgress" for turn in thread["turns"])
+                thread["status"] = {"type": "active", "activeFlags": []} if active else {"type": "idle"}
+        return thread if turns else self.coding_status(thread)
+
+    def coding_status(self, thread):
+        if self.coding_mail:
+            from chat_coding import jobs_directory, worker_running
+            jobs = jobs_directory(thread["id"])
+            if jobs.is_dir():
+                active = any(worker_running(p.parent) for p in jobs.glob("*/request.json"))
+                thread["status"] = {"type": "active", "activeFlags": []} if active else {"type": "idle"}
         return thread
 
     def list(self, params):
@@ -92,7 +113,10 @@ class DesktopHistory:
         sort_key = "createdAt" if params.get("sortKey") == "created_at" else "updatedAt"
         rows = sorted(filter(matches, rows), key=lambda row: (row[sort_key], row["id"]),
                       reverse=params.get("sortDirection") != "asc")
-        return dict(page(rows, params), readStates=None)
+        result = page(rows, params)
+        for row in result["data"]:
+            self.coding_status(row)
+        return dict(result, readStates=None)
 
     def history_page(self, thread_id, params, *, items=False):
         turns = self.read(thread_id, turns=True)["turns"]
