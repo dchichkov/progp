@@ -1,0 +1,71 @@
+import argparse
+import json
+import os
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+def read_reply(result):
+    items = [item for item in result.get("output", []) if item.get("type") != "reasoning"]
+    if result.get("status") == "completed" and len(items) == 1 and items[0].get("type") == "message":
+        parts = items[0].get("content", [])
+        if len(parts) == 1 and parts[0].get("type") == "output_text":
+            return {"source": parts[0]["text"].strip()}
+    return {"error": "Expected one complete assistant text reply containing an Articoder form."}
+
+
+def sol_client(key):
+    def invoke(policy, prompt):
+        if len(prompt.encode()) > 4096:
+            raise RuntimeError("Prompt exceeds the experiment's 4096-byte limit.")
+        payload = {
+            "instructions": "Emit exactly one Articoder expression in the supplied grammar. Return bare Lisp source.",
+            "tools": [], "tool_choice": "none", "text": {"format": {"type": "text"}},
+            "model": policy["model"], "service_tier": policy["tier"],
+            "reasoning": {"effort": policy["effort"]}, "prompt_cache_key": policy["cache_key"],
+            "input": prompt, "store": False, "max_output_tokens": 1024,
+        }
+        request = Request(
+            "https://api.openai.com/v1/responses", data=json.dumps(payload).encode(),
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=90) as response:
+                result = json.load(response)
+        except HTTPError as error:
+            return {"error": f"OpenAI HTTP {error.code} ({error.reason})"}
+        except (URLError, TimeoutError) as error:
+            return {"error": f"OpenAI connection failed: {error}"}
+        call = {name: result.get(name) for name in ("model", "service_tier", "usage", "id")}
+        return {**call, **read_reply(result)}
+
+    return invoke
+
+
+def run_demo(run, description, fixture):
+    parser = argparse.ArgumentParser(description=description)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--key-file", type=Path, help="read the OpenAI API key from this file")
+    mode.add_argument("--fixture", action="store_true", help="use a fixed repair for an offline check")
+    args = parser.parse_args()
+    if args.fixture:
+        print("Offline fixture")
+
+        def invoke(policy, prompt):
+            source = fixture(policy, prompt) if callable(fixture) else fixture
+            return {"source": source, "fixture": True}
+    else:
+        try:
+            key = args.key_file.read_text().strip() if args.key_file else os.getenv("OPENAI_API_KEY")
+        except OSError as error:
+            parser.error(f"Cannot read key file: {error.strerror}")
+        if not key:
+            parser.error("Set OPENAI_API_KEY or pass --key-file PATH to call Sol.")
+        invoke = sol_client(key)
+        print("Live Sol repair", flush=True)
+    try:
+        run(invoke)
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from None

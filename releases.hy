@@ -1,0 +1,193 @@
+(import hashlib hy json sqlite3)
+(import collections [namedtuple])
+(import hy.models [Symbol])
+(import programs [read-revision evaluate compile-form])
+
+(defn encode [value]
+  (json.dumps value :separators #("," ":") :ensure-ascii True))
+
+(defn address [value]
+  (.hexdigest (hashlib.sha256 (.encode (encode value)))))
+
+(setv RevisionRef (namedtuple "RevisionRef" "id"))
+
+(defn revision-id [program names source parent]
+  (address ["revision/v1" program names source parent]))
+
+(defn open-store [path]
+  (setv store (sqlite3.connect path :timeout 10))
+  (.execute store "PRAGMA foreign_keys = ON")
+  (.executescript store "
+    CREATE TABLE IF NOT EXISTS revisions (
+      id TEXT PRIMARY KEY, program TEXT NOT NULL, params TEXT NOT NULL,
+      source TEXT NOT NULL, parent TEXT REFERENCES revisions(id));
+    CREATE TABLE IF NOT EXISTS checks (
+      revision TEXT REFERENCES revisions(id), suite TEXT, definition TEXT NOT NULL,
+      passed INTEGER NOT NULL, results TEXT NOT NULL, PRIMARY KEY (revision, suite));
+    CREATE TABLE IF NOT EXISTS deployments (
+      seq INTEGER PRIMARY KEY, environment TEXT NOT NULL, program TEXT NOT NULL,
+      previous TEXT REFERENCES revisions(id), revision TEXT NOT NULL, suite TEXT NOT NULL,
+      action TEXT NOT NULL, FOREIGN KEY (revision, suite) REFERENCES checks(revision, suite));
+    CREATE INDEX IF NOT EXISTS routes ON deployments(environment, program, seq);")
+  store)
+
+(defn revision [store ident]
+  (setv row (.fetchone (.execute store "SELECT program,params,source,parent FROM revisions WHERE id=?" [ident])))
+  (when (is row None) (raise (ValueError f"Unknown revision {ident}")))
+  (setv [program params source parent] row)
+  {:id ident :name program :params (lfor param (json.loads params) (Symbol param))
+   :form (hy.read source) :source source :parent parent})
+
+(defn intern-revision! [store program names source parent]
+  (when (is-not parent None)
+    (setv base (revision store parent))
+    (when (!= [program names] [(get base :name) (list (map str (get base :params)))])
+      (raise (ValueError "Parent belongs to a different program or signature."))))
+  (setv ident (revision-id program names source parent))
+  (with [store]
+    (.execute store "INSERT OR IGNORE INTO revisions VALUES (?,?,?,?,?)"
+              [ident program (encode names) source parent]))
+  ident)
+
+(defn commit! [store goal candidate [parent None]]
+  (setv program (get goal :name) params (get goal :params)
+        source (cond (isinstance candidate dict) (get candidate :source)
+                     (isinstance candidate str) candidate
+                     True (.removeprefix (hy.repr candidate) "'"))
+        parsed (read-revision source params :lifecycle True))
+  (when (in :error parsed) (raise (ValueError (get parsed :error))))
+  (setv source (.removeprefix (hy.repr (get parsed :form)) "'")
+        names (list (map str params)))
+  (when (and (isinstance candidate dict) (in :parent candidate))
+    (when (or (is parent None) (!= (hy.read (get candidate :parent)) (get (revision store parent) :form)))
+      (raise (ValueError "Candidate was forked from a different parent."))))
+  (intern-revision! store program names source parent))
+
+(setv Suite (namedtuple "Suite" "name program params groups"))
+
+(defn make-suite [name goal groups]
+  (setv params (tuple (map str (get goal :params))) checks [] seen (set))
+  (for [[label cases] groups]
+    (setv cases (tuple (gfor [args expected] cases #((tuple args) expected))))
+    (when (or (not cases) (in label seen)) (raise (ValueError f"Empty or duplicate check group {label}")))
+    (for [[args expected] cases]
+      (when (or (!= (len args) (len params)) (not (all (gfor value [#* args expected] (is (type value) int)))))
+        (raise (ValueError f"Invalid integer test case in {label}"))))
+    (.add seen label)
+    (.append checks #(label cases)))
+  (when (not checks) (raise (ValueError "A suite needs at least one check group.")))
+  (Suite name (get goal :name) params (tuple checks)))
+
+(defmacro deftests [name goal #* groups]
+  (for [group groups]
+    (when (not (and (isinstance group hy.models.Expression) (= (len group) 2)
+                    (isinstance (get group 0) hy.models.Symbol)))
+      (raise (ValueError "Use (group-name cases) for each check group."))))
+  `(setv ~name (hy.I.releases.make-suite ~(str name) ~goal
+                [~@(lfor [label cases] groups `[~(str label) ~cases])])))
+
+(defn suite-id [suite] (address ["min-max-ci/v1" suite]))
+
+(defn lineage [store ident]
+  (setv parents [])
+  (while (is-not ident None)
+    (.append parents ident)
+    (setv ident (get (revision store ident) :parent)))
+  parents)
+
+(defn evidence [store ident]
+  (lfor [sid definition passed results] (.execute store
+          "SELECT suite,definition,passed,results FROM checks WHERE revision=? ORDER BY suite" [ident])
+    {:suite sid :definition (json.loads definition) :passed (bool passed) :groups (json.loads results)}))
+
+(defn execution-context [store ident suite [environment None]]
+  (setv checking (is environment None) sid (suite-id suite)
+        goal {:name suite.program :params (lfor name suite.params (Symbol name))})
+  (defn target-id [target]
+    (when (not (isinstance target RevisionRef))
+      (raise (ValueError "Expected a revision reference such as self.")))
+    target.id)
+  (defn propose [target form]
+    (setv parent (target-id target))
+    (RevisionRef (if checking
+      (revision-id suite.program suite.params (.removeprefix (hy.repr form) "'") parent)
+      (commit! store goal form parent))))
+  (defn check [target]
+    (setv requested (target-id target))
+    (if checking
+      {:status (if (= requested ident) :running :deferred) :revision requested :suite sid}
+      (ci! store requested suite)))
+  (defn deploy [target]
+    (setv requested (target-id target))
+    (when (not checking) (deploy! store environment requested suite ident))
+    target)
+  {:self (RevisionRef ident) 'revise! propose 'ci! check 'deploy! deploy})
+
+(defn ci! [store ident suite]
+  (setv candidate (revision store ident) params (get candidate :params))
+  (when (!= [suite.program suite.params] [(get candidate :name) (tuple (map str params))])
+    (raise (ValueError "Suite belongs to a different program or signature.")))
+  (setv results [] context (execution-context store ident suite))
+  (for [[label cases] suite.groups]
+    (setv failures (evaluate candidate {:name suite.program :params params :examples cases} context))
+    (.append results {"group" label "cases" (len cases) "failures" failures}))
+  (setv passed (not (any (gfor group results (get group "failures")))))
+  (with [store]
+    (.execute store "INSERT OR IGNORE INTO checks VALUES (?,?,?,?,?)"
+              [ident (suite-id suite) (encode suite) passed (encode results)]))
+  {:passed passed :status (if passed :passed :failed) :revision ident :suite (suite-id suite) :groups results})
+
+(defn version [store environment program]
+  (setv row (.fetchone (.execute store "SELECT revision FROM deployments
+    WHERE environment=? AND program=? ORDER BY seq DESC LIMIT 1" [environment program])))
+  (when row (get row 0)))
+
+(defn deployments [store environment program]
+  (.fetchall (.execute store "SELECT action,previous,revision,suite FROM deployments
+    WHERE environment=? AND program=? ORDER BY seq" [environment program])))
+
+(defn switch! [store environment ident suite expected action]
+  (setv program suite.program sid (suite-id suite))
+  (with [store]
+    (.execute store "BEGIN IMMEDIATE")
+    (setv check (.fetchone (.execute store "SELECT passed FROM checks WHERE revision=? AND suite=?"
+                                    [ident sid])))
+    (when (!= check #(1)) (raise (ValueError "This revision needs a passing run of this test suite.")))
+    (setv current (version store environment program))
+    (when (!= expected current) (raise (ValueError "Active revision changed. Refresh before deploying.")))
+    (when (and (= action "rollback") (not (.fetchone (.execute store
+                "SELECT 1 FROM deployments WHERE environment=? AND program=? AND revision=? LIMIT 1"
+                [environment program ident]))))
+      (raise (ValueError "Rollback target has never been active in this environment.")))
+    (when (!= ident current)
+      (.execute store "INSERT INTO deployments(environment,program,previous,revision,suite,action)
+                       VALUES (?,?,?,?,?,?)" [environment program current ident sid action])))
+  ident)
+
+(defn deploy! [store environment ident suite expected]
+  (switch! store environment ident suite expected "deploy"))
+
+(defn rollback! [store environment ident suite expected]
+  (switch! store environment ident suite expected "rollback"))
+
+(defmacro defrelease [name environment suite]
+  (setv store (hy.gensym "store") ident (hy.gensym "revision") expected (hy.gensym "expected")
+        checks (hy.gensym "suite"))
+  `(defn ~name [~store ~ident ~expected]
+     (setv ~checks ~suite)
+     (hy.I.releases.ci! ~store ~ident ~checks)
+     (hy.I.releases.deploy! ~store ~environment ~ident ~checks ~expected)))
+
+(defn pin [store environment program]
+  (setv route (.fetchone (.execute store "SELECT d.revision,c.definition FROM deployments d
+    JOIN checks c ON c.revision=d.revision AND c.suite=d.suite
+    WHERE d.environment=? AND d.program=? ORDER BY d.seq DESC LIMIT 1" [environment program])))
+  (when (is route None) (raise (ValueError f"No active revision of {program} in {environment}")))
+  (setv [ident definition] route candidate (revision store ident) params (get candidate :params)
+        [suite-name _ _ groups] (json.loads definition)
+        suite (make-suite suite-name candidate groups) context (execution-context store ident suite environment)
+        run (compile-form (get candidate :form) params :lifecycle True))
+  (fn [#* args]
+    (when (!= (len args) (len params)) (raise (TypeError "Wrong argument count.")))
+    (when (not (all (gfor value args (is (type value) int)))) (raise (TypeError "Expected integer arguments.")))
+    (run (dict (zip params args)) context)))

@@ -1,0 +1,6 @@
+__pycache__/
+articoder.sqlite3*
+.venv/
+.API_KEY
+API_KEY
+.env

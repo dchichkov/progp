@@ -1,0 +1,278 @@
+# Articoder Programming Language
+
+**Articoder is a Lisp-inspired program-processing language for continuously self-programming systems.** Programs, agents, repositories, executions and development processes are first-class computational objects. Synthesis, debugging, versioning, evaluation, learning and deployment are ordinary operations of the language.
+
+*Lisp is for processing lists. Articoder is for processing programs.*
+
+Articoder explores what happens when **artificial programmers are themselves programmable objects**. In this proposed language, the same operations that an agent uses to repair a program would let another agent inspect, fork and improve the repair process.
+
+## Foundational design principles
+
+- **Programs as data.** Lisp-style homoiconicity gives an agent access to the forms that make up a program. It can inspect, compose and rewrite them.
+- **Agents as programs.** An agent has inspectable control flow, tools and dependencies. It can be composed, versioned and transformed like any other program.
+- **Repositories as values.** Creating a repository, forking a branch, merging changes and selecting a revision are elementary operations.
+- **Development as computation.** Synthesis, debugging, testing and deployment are operations a program can invoke.
+- **Learning as program transformation.** Code synthesis, optimization, reinforcement learning and distillation can each produce a new implementation of the same behavioral specification.
+- **Continuous execution.** Development happens within the lifetime of a running system. A missing capability can trigger synthesis at the point of use.
+- **Recursive programmability.** Agents can develop other agents, including the coding harnesses that direct their own work.
+
+## Articoder — a first glimpse
+
+The serial coder, parallel coder and researcher run in the Hy/Python prototype. The continuously running system is a design sketch.
+
+**A coding harness** diagnoses, revises and tests a repository until it satisfies the goal.
+
+```lisp
+(defagent coder [repo goal]
+  (until (satisfies? repo goal)
+    (revise! repo goal (diagnose repo))
+    (test! repo))
+  repo)
+```
+
+### Run the coding harness
+
+From this directory, with Python 3.10+ and Hy 1.3.1 installed, run:
+
+```sh
+hy coder.hy --fixture
+hy coder.hy
+```
+
+The first command exercises the loop with a fixed offline proposal. The second calls Sol through the OpenAI Responses API and reads the key from `OPENAI_API_KEY`. Alternatively, run `hy coder.hy --key-file /path/to/key`. To install Hy in a Python virtual environment, use `python -m pip install hy==1.3.1`.
+
+The task is to clamp an integer to an inclusive interval. The starting revision, `(max lower value)`, returns 9 for an upper bound of 5. In `programs.hy`, the goal holds a quoted starting form and six input/output examples. The harness tests the form, asks Sol for a revision, reads the returned S-expression as data, and walks it with bindings for the three parameters and two operators. Each run prints revision hashes, diagnoses and test results. The revision history lives in memory for the duration of the run. Python handles the command-line options and the API request.
+
+A live run allows at most three model requests, each with a 4,096-byte prompt limit and 1,024 output tokens. The program prints usage and estimated cost for each response. At the documented standard rates of $2 per million input tokens and $10 per million output tokens, even three full requests would cost about $0.06 or less. Each invocation starts a fresh run. [GPT-6.2 Sol pricing](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+
+A live Sol run repaired the two upper-bound failures with `(min upper (max lower value))` on its first proposal. All six cases passed. The API reported 105 input tokens and 11 output tokens, for an estimated $0.00032.
+
+### Fork, evaluate and select
+
+**A massively parallel coding harness** runs that same coder on independent forks and selects the result that best meets the goal.
+
+```lisp
+(defagent parallel-coder [repo goal n]
+  (best
+    (parallel-map
+      (fn [branch] (coder branch goal))
+      (fork repo n))
+    (evaluator goal)))
+```
+
+Run `hy parallel.hy --fixture` for an offline check or `hy parallel.hy --key-file /path/to/key` for three live Sol workers. Each in-memory fork starts from the same revision of a median-of-three function. Five visible cases guide repair. The evaluator then checks all 125 triples of integers from −2 to 2, including every permutation and tie pattern. A fork must pass every case to qualify. Fewer `min`/`max` operations win, then lower estimated development cost, then fork order. The winner carries its parsed form, parent source, rank, inference policy and call records. The parent repository keeps its starting revision.
+
+**The model emits Articoder directly.** The Responses request disables tools and asks for one bare Lisp form. The connection reads a single assistant text reply and passes its source to the Hy reader. Before admitting a form, the reader checks the goal's parameter names, the allowed operators and their arities. A malformed text proposal supplies a diagnostic for the next repair attempt. A tool-call response fails the fork. The grammar check takes place locally after generation. [Responses API text formats](https://developers.openai.com/api/reference/resources/responses/methods/create)
+
+For example, all three live workers independently returned this exact expression on their first proposal:
+
+```lisp
+(max (min left middle) (min (max left middle) right))
+```
+
+| Sol model | Effort | Served tier | Input / output tokens | Request latency | Estimated USD |
+| --- | --- | --- | ---: | ---: | ---: |
+| GPT-6.2 Sol | Low | Standard | 146 / 19 | 1.66 s | $0.000482 |
+| GPT-6.2 Sol | Medium | Standard | 144 / 19 | 1.19 s | $0.000478 |
+| GPT-6 Sol | Low | Flex | 145 / 65 | 4.31 s | $0.000470 |
+
+In this run, all passed 125/125 held-out cases with four comparisons. Flex supplied the least expensive copy of revision `7f69788ae2fe`. The Medium Standard worker returned it first. The three requests together took 4.32 seconds wall time and cost an estimated $0.001430.
+
+Workers take a Hy policy value such as `{"model" "gpt-6-sol" "effort" "low" "tier" "flex" "cache_key" "articoder-median-v1"}`. The request puts shared instructions and grammar first and branch-specific advice last. The rate card in `inference.hy` prices ordinary input, cached reads, 30-minute cache writes and output separately using the served tier when reported. These short prompts produced zero cache reads and writes. The documented minimum cacheable prefix is 1,024 tokens. [Pricing](https://developers.openai.com/api/docs/pricing) · [Prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+
+Flex uses GPT-6 Sol because GPT-6.2 Sol offers other service tiers. Realtime would require a separate session transport and a compatible model. The prototype measures end-to-end request latency on the Responses API. With three forks and three proposals per fork, a live parallel run issues at most nine requests. [Flex availability](https://developers.openai.com/api/docs/guides/flex-processing) · [Realtime sessions](https://developers.openai.com/api/docs/guides/realtime)
+
+### Test and release a revision
+
+A release policy is a Hy program. `deftests` gives a name to a suite of examples. Each clause pairs a symbol with an expression that produces test cases. `defrelease` expands to a function that runs that suite and activates the exact revision it tested.
+
+```lisp
+(deftests median-checks median-goal
+  (examples  (get median-goal :examples))
+  (orderings (get median-goal :holdout)))
+
+(defrelease ship-median "local" median-checks)
+
+(setv base (commit! store median-goal '(max left middle))
+      candidate (commit! store median-goal winner base)
+      expected (version store "local" "median"))
+(ship-median store candidate expected)
+((pin store "local" "median") 9 1 5)
+```
+
+Here `winner` is a value returned by `parallel-coder`. A quoted Articoder form works too. The last expression returns 5. The persistent revision ID hashes the program name, ordered parameters, canonical form and parent revision. The short digest printed by the coding harness identifies source alone. Two branches can therefore preserve distinct histories even when they arrive at the same form.
+
+Run the example from this directory. The default release uses the recorded Sol winner and works offline.
+
+```sh
+hy median_release.hy release
+hy median_release.hy status
+hy median_release.hy call 9 1 5
+hy test_releases.hy -v
+```
+
+Try `hy median_release.hy release --form '(max left middle)'` to submit a regression. The command prints a candidate ID, shows the failed checks and exits with an error. The active median continues to return 5. Use `show REVISION` to inspect the stored form, parent chain, test definitions and failures. Use `rollback REVISION` to reactivate a previous deployment in the same environment. To generate a new candidate with the parallel harness, use `release --key-file /path/to/key`.
+
+The store defaults to `articoder.sqlite3` in the working directory. Pass `--store PATH` before the command to select another store. CI evidence is keyed to the revision and the suite definition. Deployment checks that evidence and the expected active revision in one SQLite transaction. Concurrent publishers starting from the same active revision cannot overwrite one another. New calls resolve the updated route, and a callable already obtained through `pin` keeps its selected form. Deployment and rollback events survive process restarts.
+
+### A program puts itself through CI
+
+In a deployed Articoder form, `self` is an immutable reference to the revision pinned for this call. It can be bound with `let`, passed to another operation, or returned as a value. The runtime supplies the environment and test suite from the deployment that launched the call. This keeps an older invocation tied to its own revision and release policy even if the active route changes.
+
+This is the executable body in `self_release.hy`. The original median uses five comparisons. On its first live call it submits a four-comparison implementation of itself.
+
+```lisp
+(do
+  (ci! self)
+  (let [next (revise! self '(max (min left middle) (min (max left middle) right)))]
+    (do (ci! next) (deploy! next)))
+  (max (min left middle) (max (min left right) (min middle right))))
+```
+
+In a live call, `revise!` commits the quoted form as a child and returns its revision reference. `ci!` runs the inherited suite and returns a report. `deploy!` requires a passing report for that exact revision and suite, and checks that the caller's pinned revision is still active. The current call finishes on its original form. The next call resolves to the child. Calling `(deploy! self)` on an already active revision is idempotent.
+
+Inside a CI example, `(ci! self)` returns a receipt with `:status :running` for the enclosing check. A child proposal gets its prospective content address, a check of that child returns `:deferred`, and deployment returns the target reference. These operations leave the revision store and live route unchanged during the example. The enclosing CI run records its verdict after evaluating the cases.
+
+Run `hy self_release.hy` for an in-memory demonstration using all 130 median checks. The coding harness still requests the smaller arithmetic grammar for scalar repair tasks. Running stored revisions also supports `self`, `let`, `do` and the lifecycle forms above.
+
+### A researcher revises the coder
+
+The researcher gives Sol the original coder as Lisp data. Two independent forks propose complete replacements for that definition. In the first live experiment, one fork changed a single expression in the repair loop:
+
+```lisp
+(defagent coder [repo goal]
+  (until (satisfies? repo goal)
+    (revise! repo goal (first-failure repo))
+    (test! repo))
+  repo)
+```
+
+The original sends `(diagnose repo)`, which includes every failure. This fork sends the first failure. The other fork proposed two stages: try one repair with a single failure, then retry with all failures and visible examples. The harness grammar supports `unless`, `until`, testing, repair and composition of evidence. A returned definition is checked against that grammar, stored with its parent revision and executed on a fresh repository for each trial.
+
+The researcher benchmarks the incumbent and each distinct variant on clamp and median, then runs the strongest challenger and incumbent on two fresh tasks. Both finalists get the same Sol model, reasoning setting, prompt and output limits, and three repair calls per task. Each sees its own failure evidence. Private test cases stay in the evaluator. Ranking uses tasks solved, then fewer requests, then lower estimated cost. An exact final tie keeps the incumbent.
+
+| Confirmation on second-smallest-of-four and guaranteed payoff | Solved | Repair calls | Input / output tokens | Estimated cost |
+| --- | ---: | ---: | ---: | ---: |
+| Original coder | 2/2 | 2 | 284 / 44 | $0.001008 |
+| First-failure coder | 2/2 | 2 | 238 / 44 | $0.000916 |
+
+Both passed 625 private cases per task. The measured gain was 46 input tokens across those two repairs. The whole experiment, including the two harness proposals and the search trials, cost an estimated $0.006342. More tasks and repeated runs would be needed to tell how often the smaller diagnosis helps.
+
+```sh
+hy researcher.hy --fixture
+hy researcher.hy --key-file /path/to/key
+hy test_researcher.hy -v
+```
+
+The fixture exercises the loop offline and produces a tie. The live command issues at most 32 small requests. Each completed experiment saves the candidate revisions and a report in `articoder.sqlite3`, including per-task results, inference usage and the winner's full ID. To use the selected coder in Hy, import `load-agent` from `agent_forms` and call `((load-agent store winner-id) repo goal)`. Selection leaves the choice of deployment to the caller.
+
+### Further language sketches
+
+**A continuously self-programming system** runs three loops concurrently. One acts in the world and calls for help when a skill is missing or fails. The second improves the skills. The third improves the developer that writes them.
+
+```lisp
+(defrepo mind)
+(defenv world "isaac")
+
+(concurrently
+  (forever
+    (execute! mind world
+      :on-missing coder
+      :on-failure debugger))
+
+  (forever
+    (optimize! mind
+      :objective performance))
+
+  (forever
+    (optimize! coder
+      :objective development-efficiency)))
+```
+
+## Designing specifically for LLMs
+
+Direct generation by a language model is a design objective. A model should be able to express a parallel search in a few forms and make a local repair in one. Six properties guide the grammar and runtime design.
+
+- Compact expressions that keep the token cost of development processes low.
+- An unambiguous grammar that supports structurally constrained generation.
+- Local edits that identify the form to replace and refer to existing definitions and revisions.
+- Explicit holes for incomplete programs, so an agent can work on one missing capability at a time.
+- Compact execution context, such as the failing form, relevant bindings and observed result.
+- Machine-checkable contracts and compositional semantics, so a replacement can be checked where it will be used.
+
+Grammar-constrained decoding could let a model emit a well-formed Articoder edit directly. The runtime would resolve its references and test its behavior. A later experiment could fine-tune an open-weight model on Articoder programs and the transformations that succeeded, using revision history and evaluation results as training data.
+
+## Naming the project
+
+The proposed short name is **Articoder**. APL already names the array programming language.
+
+| Component | Proposed name or choice |
+| --- | --- |
+| Language | Articoder |
+| Source extension | `.arti` |
+| Runtime | Articoder Runtime |
+| Interactive environment | Articoder REPL |
+| Program repository | Articoder Store |
+| Initial implementation | Hy / Python |
+| Research area | Program Processing |
+
+The initial implementation should be small enough that a researcher can see what the harness itself contributes. Hy macros could expose the language forms, with Python implementing storage, scheduling and versioned dispatch. Hy's access to Python libraries would let a harness call a test runner or PyTorch directly. The design test is whether different agent frameworks can be expressed as programs using those same primitives. [Hy language overview](https://hylang.org/)
+
+## Values and elementary operations
+
+| First-class value | What another program can do with it |
+| --- | --- |
+| Program or policy | Inspect its representation, call it, or propose a replacement for the same capability. A revision might contain a Lisp form, Python function or reference to learned weights. |
+| Agent | Execute it as a developer or pass its revision to another developer as the subject of an edit. |
+| Repository and revision | Create a repository inside a computation. Give a worker a branch it can advance, or give an evaluator an immutable revision it can reproduce. |
+| Execution and checkpoint | Inspect a particular invocation, including the code and inputs it used. Save enough state at a declared boundary to continue it. |
+| Specification and evaluation | Pass around examples, predicates, tests or objectives. An evaluation records which revision ran, against which specification, under what conditions, and with what result and cost. |
+| Environment | Supply a test fixture, simulated world or physical interface to an execution. A simulator can expose a snapshot that several executions share as a starting point. |
+
+| Proposed operation | Effect |
+| --- | --- |
+| `repository`, `version`, `fork` | Create a versioned repository, obtain its current immutable revision, or start independent branches from that revision. |
+| `synthesize`, `revise`, `revise!` | Synthesize an implementation from a partial specification, transform a value into a new revision, or advance a branch to the revised version. |
+| `execute`, `observe` | Start a revision in an environment and read its trace, local values, exceptions and observations as data. |
+| `suspend`, `resume` | Capture an execution at a checkpoint and continue from it with a compatible revision and environment state. |
+| `test`, `evaluate` | Check required behavior and measure objectives such as latency, accuracy or cost. Keep the evidence for both accepted and rejected candidates. |
+| `diff`, `merge` | Inspect changes since a common ancestor and combine compatible changes into a new revision. A conflict returns work for the caller to resolve. |
+| `activate`, `rollback` | Select a revision for live calls in an environment, or route future calls back to a previous revision. |
+
+The proposed store content-addresses immutable definitions and artifacts. A revision identifies a manifest of definitions, pinned dependencies and parent revisions. An evaluation links to that revision so a later test can add evidence without changing the identity of the code it tested. Forks can share all unchanged objects, including large policy weights. A Git export would materialize readable source, a manifest and artifact references for ordinary review. The mapping between Articoder revisions and Git commits is an open design decision.
+
+## Debugging and deployment during execution
+
+Suppose a call to a missing implementation suspends. The debugger receives the requested contract, arguments, trace and dependency versions. It can reproduce the failure in a disposable environment and try several repairs from the same checkpoint. A passing repair can be merged into the repository. The suspended caller can opt into that revision at a compatible restart point. The proposed Python runtime would instrument explicit checkpoints, for example with coroutines. An arbitrary unwound Python stack offers no such restart point.
+
+The prototype supports local CI/CD for integer programs through the Hy release policy above. A proposed simulation policy could activate a candidate after a local test, run broader regressions asynchronously and revert the active revision on failure. Extending activation to suspended computations or to the coding harness itself would require compatible checkpoints and a representation for the harness.
+
+Speculative execution needs an environment that supports isolation. Two repairs can replay one simulated scene independently. A physical gripper has only one position, and rolling back its controller cannot put a dropped object back on the table. A small trusted substrate would own device access, actuator limits, resource budgets and the authority to activate on hardware. Generated Python would interact with devices through that boundary. A mutable agent could propose changes to deployment policy within those limits.
+
+## Why robotics motivates several timescales
+
+Consider a robot asked to pick up an unfamiliar cup. The task supplies one behavioral specification against which several implementations can be compared.
+
+- **During the attempt**, an existing controller handles time-sensitive motion. At a skill boundary the system could retrieve a grasp routine, invoke a vision-language-action model (VLA) or synthesize a short program. A vision-language model (VLM) could inspect camera observations to help diagnose a failed grasp.
+- **Between attempts**, workers could fork the scene in Isaac Sim and try alternative grasps. A Eureka-style search could propose reward functions, train policies with reinforcement learning (RL) and rank the policies by actual grasp success on new scenes. Distillation could use trajectories from an expensive model-guided controller to train a cheaper policy for frequent use. [NVIDIA Isaac Sim](https://developer.nvidia.com/isaac/sim) · [Eureka reward discovery](https://eureka-research.github.io/)
+- **Across tasks**, a researcher could use the history of failed grasps, repairs and compute costs to improve the developer. For example, a revised harness might learn when retrieving a skill is worth trying before paying for synthesis. Its evaluation would measure the cost and success of subsequent development.
+
+## Minimal prototype and expressivity benchmarks
+
+1. Build a Hy front end and a Python runtime for a small, deterministic function-repair task. Store source, syntax trees, hashes and parent revisions. Expose branch creation, one model-backed transformation and a test runner in an interactive session.
+2. Run the serial and parallel harnesses on identical tasks and budgets. Demonstrate one failure that can be observed, suspended, repaired on a fork and resumed at an explicit boundary. Verify that activating the repair affects the next call and that the old revision can still run.
+3. Put the serial harness in the same store. Have the researcher return a revised coder, evaluate both on held-out repair tasks at equal budgets, and record the outcome even if the incumbent wins. This is the first bootstrapping experiment. Simulation and learned policies come after it.
+
+| Harness | Proposed target for orchestration code |
+| --- | ---: |
+| Basic coding agent | 5–10 lines |
+| Iterative repair | 10–20 lines |
+| Parallel best-of-N search | 5–10 lines |
+| Evolutionary program search | 10–20 lines |
+| Eureka-style reward discovery | 15–30 lines |
+| Agent improving a coding harness | 10–30 lines |
+| Continuously self-programming robot | 20–50 lines |
+
+These are design targets. Count the harness body and report separately the primitives, custom helpers, tools and evaluators it requires. Compare with a Python harness on the same tasks. Alongside lines and tokens, record task success, time to first passing revision and compute per successful repair.
+
+**The first milestone is a bootstrapping experiment.** Express a coding harness in about a dozen lines, run it in an Articoder interpreter, then run an agent written in Articoder that improves that harness. Measure the improvement on repair tasks the agent has never seen.
