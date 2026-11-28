@@ -126,8 +126,8 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (raise (ValueError "Unsupported form or literal type."))))
   (visit form 1))
 
-(defn read-prog [source]
-  "Read exactly one defprog form without installing or invoking reader macros."
+(defn read-form [source]
+  "Read exactly one form without installing or invoking reader macros."
   (when (not (and (is (type source) str) (<= (len source) _max-source)))
     (raise (ValueError "Expected a source string within the size limit.")))
   ;; Scan and read the same text, with the same comment line endings.
@@ -144,6 +144,10 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   (when (or (is form end) (is-not extra end))
     (raise (ValueError "Expected exactly one program form.")))
   (_check-tree form)
+  form)
+
+(defn read-prog [source]
+  (setv form (read-form source))
   (_signature form)
   form)
 

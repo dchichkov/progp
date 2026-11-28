@@ -1,9 +1,10 @@
 "Give a stored Articoder plan a pinned Git source and a directory for its standalone forks."
 (import shutil subprocess)
 (import contextlib [closing])
+(import copy [deepcopy])
 (import pathlib [Path])
 (import tempfile [mkdtemp])
-(import threading [Lock])
+(import threading [Lock RLock])
 (import git_publish [git candidate-tree signed-commit])
 (import repo_files [snapshot])
 (import plan_submission [reserve])
@@ -15,15 +16,18 @@
   "check receives the candidate revision, including its pinned :snapshot."
   {:contract contract :examples [contract] :check check})
 
-(defn project-repository [root ref output invoke [backend None] * [options None] [children None] [actor None] [report None] [checkpoint None]]
+(defn project-repository [root ref output invoke [backend None] * [options None] [children None] [actor None] [report None] [checkpoint None] [register None]]
   (setv output (.resolve (Path output)) pinned (snapshot root ref) settings (dict (or options {}))
         docs (.pop settings "docs" None))
-  (setv actor (or actor (.get current) (principal None (or backend "injected"))))
+  (setv actor (or actor (.get current) (principal None (or backend "injected")))
+        receipt-lock (Lock))
   (defn project [tree owned]
-    (setv initial {:source (get tree :commit) :snapshot tree})
-    {#** (if owned {:write-work write-work :work-lock (Lock)} {}) #** (if (is report None) {} {:report report})
-     :principal (if owned (actor._replace :address (fresh-address)) actor) :snapshot tree :history [initial] :failures None :base-index 0 :label "project "
-     :step (fn [] (reserve "steps")) :fork fork :judge judge :edit (if owned edit read-only)})
+    (setv initial {:source (get tree :commit) :snapshot tree}
+          repo {#** (if owned {:write-work write-work :work-lock (RLock)} {}) #** (if (is report None) {} {:report report})
+                :principal (if owned (actor._replace :address (fresh-address)) actor) :snapshot tree :history [initial] :failures None :base-index 0 :label "project "
+                :step (fn [] (reserve "steps")) :fork fork :judge judge :edit (if owned edit read-only)})
+    (when (and owned (is-not register None)) (register repo))
+    repo)
   (defn judge [revision goal]
     (when (not (and (isinstance goal dict) (callable (.get goal ':check))))
       (raise (ValueError "Expected a bound project goal.")))
@@ -62,6 +66,10 @@
       result))
 
   (defn edit [repo goal evidence]
+    (with [(get repo :work-lock)]
+      (edit-project repo goal evidence)))
+
+  (defn edit-project [repo goal evidence]
     (import project_agent [experiment])
     (reserve "milestones")
     (setv tree (get repo :snapshot) child (get tree :root) base (get tree :commit))
@@ -70,20 +78,30 @@
     (setv folder (Path (mkdtemp :dir output :prefix "milestone-"))
           run-path (/ folder "run")
           receipt {"report" (str (/ run-path "report.json")) "status" "running" "goal" (get goal :contract)})
+    (defn record [changes]
+      (with [receipt-lock]
+        (.update receipt changes)
+        (when (and (is-not children None) (is-not checkpoint None)) (checkpoint))))
     (defn progress [state]
-      (for [key ["step" "status" "identity"] :if (in key state)]
-        (setv (get receipt key) (get state key)))
-      (when (is-not checkpoint None) (checkpoint)))
-    (when (is-not children None) (.append children receipt))
-    (setv report (experiment child base docs (+ (get goal :contract) "\n" evidence) invoke run-path
-                             :branch (+ "plans/" folder.name) :backend backend :actor (.get current)
-                             :progress-observer (when (is-not children None) progress) #** settings))
-    (.update receipt {"status" (get report "status") "estimated_usd" (.get report "estimated_usd")
-                      "cost" (cost-summary {:report report})})
-    (when (and (is-not children None) (is-not checkpoint None)) (checkpoint))
-    (when (!= (get report "status") "passed")
-      (raise (ValueError f"{folder}: {(get report "error")}")))
-    (setv commit (get report "commit") candidate (snapshot child commit))
+      (record (dfor key ["step" "status" "identity" "estimated_usd" "cost"]
+                    :if (in key state) key (get state key))))
+    (when (is-not children None)
+      (with [receipt-lock]
+        (.append children receipt)
+        (when (is-not checkpoint None) (checkpoint))))
+    (setv child-report (try
+      (experiment child base docs (+ (get goal :contract) "\n" evidence) invoke run-path
+                  :branch (+ "plans/" folder.name) :backend backend :actor (.get current)
+                  :progress-observer (when (is-not children None) progress) #** settings)
+      (except [Exception]
+        (record {"status" "failed"})
+        (raise))))
+    (record {"status" (get child-report "status")
+             "estimated_usd" (.get child-report "estimated_usd" (.get receipt "estimated_usd"))
+             "cost" (cost-summary {:report child-report})})
+    (when (!= (get child-report "status") "passed")
+      (raise (ValueError f"{folder}: {(get child-report "error")}")))
+    (setv commit (get child-report "commit") candidate (snapshot child commit))
     (when (or (!= base (git child "rev-parse" "HEAD")) (git child "status" "--porcelain"))
       (raise (ValueError "The standalone checkout changed during CI.")))
     (git child "merge" "--ff-only" commit)
@@ -93,37 +111,66 @@
 
 (defn execute-plan [run form modules]
   (import project_agent [check-project notify-progress run-check save-report test-modules])
-  (import plan_submission [plan-scope tagged validate-plan])
-  (import agent_forms [commit-agent! load-agent source-of])
+  (import plan_submission [plan-scope project-caps search-forks tagged validate-plan])
+  (import agent_forms [Agent commit-agent! load-agent source-of])
+  (import prog_store [Space])
   (import releases [open-store])
   (import coder [coder])
   (validate-plan form)
   (setv report (get run :report) base (get report "base") checkout (get run :checkout)
         out (get run :out) invoke (get run :invoke)
-        bindings [] results {} worker-revisions {} names []
+        bindings [] results {} check-locks {} worker-revisions {} names []
+        repositories {} project-lock (Lock) result-lock (Lock)
+        planner (get form 1)
         (get report "worker_revisions") worker-revisions
         (get report "worker_identities") {}
         (get report "plan") (source-of form)
         (get report "milestone") {"claim" (get report "goal") "files" []})
   (defn checkpoint []
     (save-report out report)
-    (notify-progress (.get run ':progress-observer) report))
+    (notify-progress (.get run ':progress-observer) (deepcopy report)))
+
+  (defn register [repo]
+    (with [project-lock] (setv (get repositories (id repo)) repo)))
+
+  (defn require-project [repo]
+    (with [project-lock]
+      (when (or (not (isinstance repo dict)) (is-not (.get repositories (id repo)) repo))
+        (raise (ValueError "Expected a repository bound to this project plan."))))
+    repo)
+
+  (defn commit-definition! [db definition]
+    (setv source (source-of definition))
+    (if (tagged definition 'defprog)
+      (. (.commit space definition) id)
+      (commit-agent! db source)))
+
+  (defn load-definition [db ident definition [address None]]
+    (when (not (tagged definition 'defprog))
+      (return (load-agent db ident address)))
+    (setv evaluate (.load space ident) stored evaluate.form)
+    (defn evaluate-project [repo #* args]
+      (require-project (evaluate (require-project repo) #* args)))
+    (Agent stored evaluate-project (or address (fresh-address))))
   (defn acceptance [rev module]
     (setv tree (get rev :snapshot) ident (get tree :commit) path (get tree :root) key #(ident module))
-    (when (not (in key results))
-      (setv present (any (gfor ext [".hy" ".py"] (in (+ module ext) (get tree :entries)))))
-      (when present
-        (when (or (!= ident (git path "rev-parse" "HEAD")) (git path "status" "--porcelain"))
-          (raise (ValueError "The candidate checkout differs from its pinned revision."))))
-      (setv (get results key) (and present (get (check-project path [module]) "passed"))))
-    (get results key))
+    (with [result-lock] (setv check-lock (.setdefault check-locks key (Lock))))
+    (with [check-lock]
+      (when (not (in key results))
+        (setv present (any (gfor ext [".hy" ".py"] (in (+ module ext) (get tree :entries)))))
+        (when present
+          (when (or (!= ident (git path "rev-parse" "HEAD")) (git path "status" "--porcelain"))
+            (raise (ValueError "The candidate checkout differs from its pinned revision."))))
+        (setv (get results key) (and present (get (check-project path [module]) "passed"))))
+      (get results key)))
 
-  (with [_ (plan-scope) db (closing (open-store (str (/ out "plans.sqlite3"))))]
-    (setv ident (commit-agent! db (source-of (get form 1)))
+  (with [_ (plan-scope (if (tagged planner 'defprog) (+ 1 search-forks) 8)) db (closing (open-store (str (/ out "plans.sqlite3"))))]
+    (setv space (Space db (project-caps require-project))
+          ident (commit-definition! db planner)
           (get report "plan_revision") ident
           parent (project-repository checkout base (/ out "children") invoke.invoke invoke.backend
                  :actor (get run :principal) :report report
-                 :children (.setdefault report "children" []) :checkpoint checkpoint
+                 :children (.setdefault report "children" []) :checkpoint checkpoint :register register
                  :options {"confirm_tokens" (get run :confirm-tokens) "context_tokens" (get run :context-tokens)
                            "docs" (get report "documents")}))
     (for [[param arg] (zip (cut (get form 1 2) 1 None) (cut form 2 None) :strict True)]
@@ -134,15 +181,16 @@
             (defn check [rev [test module]] (acceptance rev test))
             (.append bindings (project-goal (+ contract f" Write the acceptance test in {module}.hy.") check)))
         (do (setv definition (if (= arg 'coder) coder.agent-form arg)
-                  worker (commit-agent! db (source-of definition))
+                  worker (commit-definition! db definition)
                   (get worker-revisions (str param)) worker)
-            (setv instance (load-agent db worker)
+            (setv instance (load-definition db worker definition)
                   (get report "worker_identities" (str param)) instance.address)
             (.append bindings instance))))
     (setv repo ((get parent :fork) parent)
-          result (try ((load-agent db ident (get report "identity")) repo #* bindings)
-                      (finally (setv (get report "budget") (budget-summary run))))
-          tree (get result :snapshot) child (get tree :root) tip (get tree :commit)
+          result (try ((load-definition db ident planner (get report "identity")) repo #* bindings)
+                      (finally (setv (get report "budget") (budget-summary run)))))
+    (require-project result)
+    (setv tree (get result :snapshot) child (get tree :root) tip (get tree :commit)
           (get report "returned_repository") {"root" (str child) "commit" tip})
     (git child "merge-base" "--is-ancestor" base tip)
     (git checkout "fetch" "--quiet" "--no-tags" (str child) tip)
