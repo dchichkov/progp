@@ -16,7 +16,16 @@
       syntax "Return one bare Lisp form. Use double-quoted strings, escaping embedded quotes and newlines.")
 
 (defn ask [run stage contract context]
-  (setv prompt (.join "\n" [syntax contract (json.dumps context :ensure_ascii False)])
+  (setv documents (.get context "documents" {})
+        sources (.get context "sources")
+        payload context)
+  (when (and documents sources)
+    (setv payload (| context {"sources"
+      (dfor [path text] (.items sources) path
+        (if (and (in path documents) (= text (get documents path)))
+            {"same_as_document" path}
+            text))})))
+  (setv prompt (.join "\n" [syntax contract (json.dumps payload :ensure_ascii False)])
         start (time.monotonic))
   (when (> (len (.encode prompt)) 98304) (raise (ValueError "Selected context exceeds 96 KiB.")))
   (setv invoke (get run :invoke)
