@@ -53,7 +53,7 @@ never consults the connection or the active route when invoked.
     (self.runner #* args #** kwargs)))
 
 
-(defn _replace-subtree [form path old new]
+(defn replace-subtree [form path old new]
   (when (not (isinstance path #(list tuple)))
     (raise (ValueError "Expected a sequence of subtree indices.")))
   (setv node form ancestors [])
@@ -149,7 +149,7 @@ never consults the connection or the active route when invoked.
     "Commit a guarded subtree replacement. Paths are zero-based; [] is the root."
     (self._require-owner)
     (setv row (self._stored rev)
-          form (_replace-subtree (get row :form) path old new))
+          form (replace-subtree (get row :form) path old new))
     (self.commit (_lisp form) rev))
 
   (defn authorize [self environment program suite-id predicate]

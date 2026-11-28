@@ -1,17 +1,37 @@
 (import hy re)
-(import hy.models [Expression List String])
+(import hy.models [Expression List String Symbol])
 (import pathlib [Path])
 (import work [documents document-view])
 (import list_forms [compile-write mutations read-value])
 (import agent_forms [checked-source])
+(import prog_eval [read-form read-prog])
+(import prog_store [replace-subtree])
 
-(defn read-response [text [mail False] [agents False] [lists False]]
+(defn _tagged [form tag]
+  (and (isinstance form Expression) form (isinstance (get form 0) Symbol)
+       (= (get form 0) tag)))
+
+(defn _checked-edit-entry [change]
+  (or (_tagged change 'edit-form)
+      (and (or (and (_tagged change 'create) (= (len change) 3))
+               (and (_tagged change 'replace) (= (len change) 4)))
+           (_tagged (get change -1) 'defprog))))
+
+(defn _read-checked-edits [text]
+  (setv form (read-form text))
+  (when (and (_tagged form 'edits) (any (map _checked-edit-entry (cut form 1 None))))
+    form))
+
+(defn read-response [text [mail False] [agents False] [lists False] [project-edits False]]
   ;; Mail additionally admits quoted bodies, send! and :in-reply-to.
   (setv skeleton (re.sub #[["(?:[^"\\]|\\.)*"]] "@" text))
   (when (or (> (len text) 65536) (> (+ (.count skeleton "(") (.count skeleton "[")) (if agents 96 32))
             (re.search r"[\w-]@" skeleton)
             (and mail (re.search r"'(?!\()" skeleton))
             (not (re.fullmatch (if mail r"[a-z0-9@()\[\]\s!:'-]+" (if agents r"[a-z0-9_@()\[\]\s!?'-]+" (if lists r"[a-z0-9@()\[\]\s'-]+" r"[a-z0-9@()\[\]\s-]+"))) skeleton)))
+    (when (and project-edits (not mail) (<= (len text) 65536))
+      (setv form (try (_read-checked-edits text) (except [ValueError] None)))
+      (when (is-not form None) (return form)))
     (raise (ValueError "Expected a bare project form with quoted text arguments.")))
   (try (setv forms (list (hy.read-many text)))
        (except [error hy.errors.HySyntaxError] (raise (ValueError (str error)))))
@@ -75,28 +95,61 @@
     result)
   ((compile-write form operand) {:write-work write} {}))
 
+(defn _edit-path [root name test-name]
+  (setv path (/ root name))
+  (when (not (and (re.fullmatch r"(?:[A-Za-z0-9_][A-Za-z0-9_-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:hy|arti|py|md)" name)
+                  (.is-dir path.parent) (not (.is-symlink path)) (= (.resolve path) path)
+                  (!= name test-name) (not (.startswith path.name "test_"))))
+    (raise (ValueError f"Invalid project edit path: {name}")))
+  path)
+
+(defn _prog-source [form]
+  (setv source (+ (.removeprefix (hy.repr form) "'") "\n"))
+  (read-prog source)
+  source)
+
+(defn _edit-form [change root selected pending test-name]
+  (setv [filename indices old new] (parts change 'edit-form 4)
+        name (literal filename)
+        path (_edit-path root name test-name))
+  (when (!= path.suffix ".arti")
+    (raise (ValueError "edit-form requires a .arti file.")))
+  (when (not (in name selected))
+    (raise (ValueError f"Select {name} before editing its forms.")))
+  (when (not (.is-file path))
+    (raise (ValueError f"Expected a regular selected file: {name}")))
+  (setv pinned (get selected name))
+  (when (!= (.read-bytes path) (.encode pinned))
+    (raise (ValueError f"File changed since selection: {name}")))
+  (when (not (isinstance indices List))
+    (raise (ValueError "Expected a vector of subtree indices.")))
+  (setv form (read-prog (.get pending name pinned))
+        (get pending name) (_prog-source (replace-subtree form (list indices) old new)))
+  name)
+
 (defn edits [form root selected test-name]
   (when (not (and (isinstance form Expression) (<= 2 (len form) 13) (= (get form 0) 'edits)))
     (raise (ValueError "Expected (edits change ...) with one to twelve changes.")))
-  (setv pending {})
+  (setv pending {} structural (set))
   (for [change (cut form 1 None)]
+    (when (_tagged change 'edit-form)
+      (.add structural (_edit-form change root selected pending test-name))
+      (continue))
     (when (and (isinstance change Expression) change (in (get change 0) mutations))
       (edit-work change root selected pending)
       (continue))
     (when (not (and (isinstance change Expression) change (in (get change 0) '(replace create))))
-      (raise (ValueError "Expected a replace or create form.")))
+      (raise (ValueError "Expected a replace, create, or edit-form entry.")))
     (setv create? (= (get change 0) 'create)
           [filename #* args] (parts change (get change 0) (if create? 2 3))
-          name (literal filename) path (/ root name))
+          name (literal filename) path (_edit-path root name test-name))
     (when (and (= path.suffix ".arti") (isinstance (get args -1) Expression))
-      (setv args [#* (cut args 0 -1) (String (checked-source (get args -1)))]))
+      (setv definition (get args -1)
+            source (if (_tagged definition 'defprog) (_prog-source definition) (checked-source definition))
+            args [#* (cut args 0 -1) (String source)]))
     (when (not (all (gfor arg args (and (isinstance arg String) (not (in "\x00" arg))))))
       (raise (ValueError "File edits require literal text.")))
     (setv args (list (map str args)))
-    (when (not (and (re.fullmatch r"(?:[A-Za-z0-9_][A-Za-z0-9_-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:hy|arti|py|md)" name)
-                    (= (.resolve path) path) (.is-dir path.parent)
-                    (!= name test-name) (not (.startswith path.name "test_"))))
-      (raise (ValueError f"Invalid project edit path: {name}")))
     (if create?
       (do (when (or (.exists path) (in name pending)) (raise (ValueError f"Path already exists: {name}")))
           (setv (get pending name) (get args 0)))
@@ -111,4 +164,7 @@
                   error.path name)
             (raise error))
           (setv (get pending name) (.replace source old new 1)))))
+  ;; A text replacement after a structural edit must still leave a defprog.
+  (for [name pending :if (in name structural)]
+    (read-prog (get pending name)))
   pending)

@@ -1,0 +1,5 @@
+(defprog evolve [incumbent develop discover judge edit search fresh activate]
+  (let [candidate (develop incumbent judge edit 2)
+        result (discover incumbent [candidate] search fresh)]
+    (activate incumbent (get result 0))
+    result))

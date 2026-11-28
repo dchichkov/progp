@@ -76,7 +76,7 @@
   (try (setv source (get reply "source")
              form (if (and (= stage "plan") (.match plan-action source))
                     (read-plan source)
-                    (read-response source :agents (= stage "edit") :lists True)))
+                    (read-response source :agents (= stage "edit") :lists True :project-edits (= stage "edit"))))
        (except [error ValueError] (disposition invoke reply "rejected" (str error)) (raise)))
   (disposition invoke reply "parsed")
   form)
@@ -225,7 +225,7 @@
                                          "text" (.decode (cut data 0 12288) "utf-8" "ignore")
                                          "clipped" (> (len data) 12288)}))
   (setv proposal (ask run "edit"
-          (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. Each attempt starts from the supplied sources. Use an exact anchor from source text. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a definition directly. "
+          (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. Each attempt starts from the supplied sources. For text replacements, use an exact anchor from source text. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
              (source-of `(edits (create "coder.arti" ~coder.agent-form)))
              " Work document edits use zero-based list positions. Examples of individual edits: "
              (source-of list-writes))
@@ -388,7 +388,8 @@
     (setv reviewed True)
     issued)
 
-  (setv capabilities {"goal" (fn [] goal) "=" (fn [a b] (= a b)) "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
+  (setv capabilities {"goal" (fn [] goal) "=" (fn [a b] (= a b))
+                      "contains?" (fn [items value] (in value items)) "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
                       "prove-gap!" reproduce "verified-patch!" repair
                       "execute-plan" execute "review!" review})
   (try
