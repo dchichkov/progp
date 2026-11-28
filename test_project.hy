@@ -114,6 +114,39 @@
     (.assertEqual self "corrected test" (.read-text (/ self.root name)))
     (.assertEqual self "expected 2, got 1" (get context "failure")))
 
+  (defn test-repair-prompt-fits-with-source-and-diagnostics-intact [self]
+    (setv prompts []
+          context {"goal" "Implement posting" "milestone" {"claim" "Publish a post"}
+                   "documents" {"README.md" (* "r" 90000) "GUIDELINES.md" "Project rules"}
+                   "sources" {"board.hy" (* "b" 3300) "GUIDELINES.md" "Project rules"}}
+          diagnostic (+ (* "t" 9000) " invalid with binding")
+          responses (iter ["(acceptance \"test_post.hy\" \"bad source\")"
+                           "(acceptance \"test_post.hy\" \"repaired source\")"]))
+    (defn propose [policy prompt]
+      (.assertLessEqual self (len (.encode prompt)) 98304)
+      (.append prompts (json.loads (get (.split prompt "\n" 2) 2)))
+      {"fixture" True "source" (next responses)})
+    (setv run {:checkout self.root :report {"requests" []} :invoke propose})
+    (with [(patch "project_agent.check_project"
+                  :side_effect [{"failed" False "log" diagnostic} {"failed" True "log" "Missing post"}])]
+      (prove-gap! run context))
+    (setv [first retry] prompts)
+    (.assertIn self "README.md" (get first "documents"))
+    (.assertEqual self (get retry "documents" "GUIDELINES.md") "Project rules")
+    (.assertIn self "sha256" (get retry "documents" "README.md"))
+    (.assertIn self "sha256" (get retry "sources" "board.hy"))
+    (.assertTrue self (.endswith (get retry "test_error") "invalid with binding"))
+    (.assertLess self (len (get retry "test_error")) (len diagnostic))
+    (.assertEqual self (get retry "previous_test") "bad source")
+    (.assertEqual self (get retry "milestone") (get context "milestone")))
+
+  (defn test-oversize-required-source-is-reported-before-inference [self]
+    (setv run {:checkout self.root :report {"requests" []}
+               :invoke (fn [#* args] (.fail self "Unexpected model call"))})
+    (with [(.assertRaisesRegex self ValueError "test request was not sent")]
+      (prove-gap! run {"milestone" {"claim" "Publish a post"} "sources" {"board.hy" (* "é" 50000)}}))
+    (.assertNotIn self "rejected_tests" (get run :report)))
+
   (defn test-retry-when-acceptance-runs-fewer-cases [self]
     (setv run {:checkout self.root :report {"red" {"tests" 2} "baseline" {"tests" 1}
                                              "attempts" [] "requests" []}

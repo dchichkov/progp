@@ -74,24 +74,13 @@ class DesktopHistory:
                             item["content"] = [{"type": "text", "text": question}]
                     elif item["type"] == "agentMessage":
                         item["text"] = answer
-        if turns and self.coding_mail:
-            from chat_coding import jobs_directory, refresh_coding_turn, turn_job
-            if jobs_directory(thread_id).is_dir():
-                for turn in thread["turns"]:
-                    job = turn_job(self.coding_mail, thread_id, turn["id"])
-                    if job:
-                        refresh_coding_turn(turn, job)
-                active = any(turn["status"] == "inProgress" for turn in thread["turns"])
-                thread["status"] = {"type": "active", "activeFlags": []} if active else {"type": "idle"}
-        return thread if turns else self.coding_status(thread)
+        return self.coding_status(thread)
 
     def coding_status(self, thread):
         if self.coding_mail:
-            from chat_coding import jobs_directory, worker_running
-            jobs = jobs_directory(thread["id"])
-            if jobs.is_dir():
-                active = any(worker_running(p.parent) for p in jobs.glob("*/request.json"))
-                thread["status"] = {"type": "active", "activeFlags": []} if active else {"type": "idle"}
+            from chat_coding import coding_thread_status, jobs_directory
+            if jobs_directory(thread["id"]).is_dir():
+                thread["status"] = coding_thread_status(self.coding_mail, thread["id"], thread.get("turns", []))
         return thread
 
     def list(self, params):

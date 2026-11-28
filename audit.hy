@@ -79,7 +79,11 @@
                 [call-id (now) self.backend actor stage (json.dumps (select-fields policy POLICY-FIELDS)) prompt])
       (setv token (.set _active-call #(db call-id)))
       (try
-        (setv reply (self.invoke policy prompt)
+        (when (in "_context" policy)
+          (import coder_context)
+          (setv [view info] (get policy "_context"))
+          (with [db] (coder_context.prepare db call-id view info)))
+        (setv reply (self.invoke (dfor [k v] (.items policy) :if (!= k "_context") k v) prompt)
               status (if (in "error" reply) "failed" "returned")
               response (json.dumps (select-fields reply REPLY-FIELDS) :ensure-ascii False))
         (.execute db "UPDATE calls SET finished_at=?,seconds=?,status=?,response=?,error=? WHERE id=?"
@@ -143,7 +147,14 @@
   (setv cli (argparse.ArgumentParser :description "Inspect recorded Articoder model traffic."))
   (.add-argument cli "database" :type Path)
   (.add-argument cli "--id" :help "show the complete input, response and protocol events for this call")
+  (.add-argument cli "--context" :action "store_true" :help "profile coder context by stage, or by field with --id")
   (setv args (.parse-args cli))
+  (when args.context
+    (import coder_context :as ctx)
+    (with [db (closing (open-history args.database))]
+      (try (print (json.dumps (if args.id (ctx.call-profile db args.id) (ctx.run-profile db)) :indent 2))
+           (except [error ValueError] (.exit cli 1 (+ (str error) "\n")))))
+    (return))
   (if args.id
       (let [item (inspect-call args.database args.id)]
         (when (is item None) (.exit cli 1 "Unknown call ID.\n"))

@@ -30,6 +30,25 @@ class DesktopWorkspaceTest(unittest.TestCase):
                 self.assertEqual(exited[1]["stdout"], "")
                 self.assertEqual(exited[1]["exitCode"], 0)
 
+    def test_read_only_conversation_setup_is_scoped_to_chat_storage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            workspace = DesktopWorkspace(base / "repo", base / "home")
+            workspace.root.mkdir()
+            workspace.home.mkdir()
+            folder = workspace.home / "Documents" / "Codex" / "day" / "chat"
+            def create(path):
+                return workspace.directory_request("fs/createDirectory", {"path": str(path)}, writable=False)
+
+            for path in [folder, folder / "work", folder / "outputs", folder]:
+                self.assertEqual(create(path), {})
+            (folder / "link").symlink_to(workspace.root, target_is_directory=True)
+            for path in [workspace.root / "edit", workspace.home / "repo" / "edit",
+                         workspace.home / "mail", folder / "link" / "edit"]:
+                with self.subTest(path=path), self.assertRaises(OSError):
+                    create(path)
+                self.assertFalse(path.exists())
+
     def test_workspace_creation_respects_boundaries(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()

@@ -65,7 +65,7 @@ class DesktopWorkspace:
                       stderrCapReached=False, outputDrainTimedOut=False)))
         return events
 
-    def directory_request(self, method, params):
+    def directory_request(self, method, params, *, writable=True):
         path = self.path(params.get("path"))
         roots = (self.root, self.home)
         base = next((root for root in roots if path.is_relative_to(root)), None)
@@ -80,6 +80,10 @@ class DesktopWorkspace:
             raise PermissionError(f"Private project path: {path}")
 
         if method == "fs/createDirectory":
+            # Desktop provisions its conversation folder before the new thread exists.
+            chat_root = self.home / "Documents" / "Codex"
+            if not writable and not (base == self.home and path.is_relative_to(chat_root)):
+                raise PermissionError("This chat has explicit read-only access.")
             recursive = params.get("recursive")
             if recursive is None:
                 recursive = True

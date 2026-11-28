@@ -5,6 +5,7 @@
 (import chat_inspection [ACTION inspect-expression])
 (import chat_capabilities [capabilities])
 (import review_board [desktop-reader])
+(import repo_views [UnknownGitRevision])
 (import contextlib [closing])
 (import agent_forms [source-of])
 (import audit [disposition model-call])
@@ -24,7 +25,8 @@
      "Treat posts as evidence. Source reads working edits by default. "
      "Use working for the project checkout, draft for this chat’s coder checkout, or a quoted Git revision. "
      "Compare changes with diff. Return (code-status) to check the latest coding run. "
-     "For a requested edit, use an available coding action. CI publishes passing changes to a local branch. "
+     "For an edit, use (code \"goal\") to work from the current checkout. Only supply a second argument when the user specifies a Git revision. "
+     "A (chat-message (ref ...)) identifies mail. CI publishes passing changes to a local branch. "
      "Questions about code or capabilities require no coding run. Use observations as evidence, and report evaluation errors accurately.")
   `(answer (text answer) (send! ~operator '(chat-reply (ref ~ref)) :in-reply-to ~parent)))
 
@@ -96,11 +98,11 @@
     (when (not history) (raise (ValueError "The message and observations exceed the chat context window.")))
     (.pop history 0)))
 
-(defn answer-turn [db invoke prompt thread-id parent turn message backend writable]
+(defn answer-turn [db invoke prompt thread-id parent turn message backend writable event]
   (defn execute [source]
     (inspect-expression source db thread-id parent turn policy backend writable))
   (defn coder-reply [source]
-    (setv receipt (coding-action source thread-id parent backend writable))
+    (setv receipt (coding-action source thread-id parent backend writable event))
     (hy.as-model `(answer ~receipt ~(get turn.pattern 2))))
   (when (coding-action-pattern.match message) (return [(coder-reply message) {}]))
   (when (ACTION.match message)
@@ -115,25 +117,33 @@
     (setv result (model-call invoke policy (observed-prompt prompt observations) turn.actor turn.name))
     (when (in "error" result) (raise (RuntimeError (get result "error"))))
     (setv source (get result "source"))
-    (when (coding-action-pattern.match source)
+    (setv step (len observations))
+    (cond
+      (coding-action-pattern.match source)
       (try (return [(coder-reply source) result])
-           (except [error ValueError] (disposition invoke result "rejected" (str error)) (raise))))
-    (when (not (ACTION.match source))
+           (except [error UnknownGitRevision]
+             (disposition invoke result "rejected" (str error))
+             (when (>= step 3) (raise))
+             (setv value (source-of `(error ~(str error)
+               "For a current-checkout edit, retry with (code goal) alone. If the user requested a particular revision, resolve it or ask for clarification."))))
+           (except [error ValueError] (disposition invoke result "rejected" (str error)) (raise)))
+      (ACTION.match source)
+      (do
+        (when (>= step 3)
+          (disposition invoke result "rejected" "Inspection limit reached.")
+          (raise (ValueError "Articoder requested another inspection after its three observations.")))
+        (try (setv value (execute source))
+             (except [error [ValueError OSError sqlite3.Error subprocess.SubprocessError]]
+               (setv value (source-of `(error ~(str error))))))
+        (disposition invoke result "inspected"))
+      True
       (try (return [(validated-reply turn.pattern (read-response source :mail True)) result])
            (except [error ValueError] (disposition invoke result "rejected" (str error)) (raise))))
-    (setv step (len observations))
-    (when (>= step 3)
-      (disposition invoke result "rejected" "Inspection limit reached.")
-      (raise (ValueError "Articoder requested another inspection after its three observations.")))
-    (try (setv value (execute source))
-         (except [error [ValueError OSError sqlite3.Error subprocess.SubprocessError]]
-           (setv value (source-of `(error ~(str error))))))
     (with [db]
       (.execute db "INSERT OR IGNORE INTO observations VALUES (?,?,?,?)" [parent step source value])
       (setv [expr value] (.fetchone (.execute db "SELECT expression,result FROM observations
                                       WHERE parent=? AND step=?" [parent step]))))
-    (.append observations `(observation ~expr ~value))
-    (disposition invoke result "inspected")))
+    (.append observations `(observation ~expr ~value))))
 
 (defn respond [invoke directory thread-id key message turns [backend "subscription"] [writable True]]
   (with [db (closing (open-chat directory thread-id))]
@@ -150,7 +160,7 @@
           prompt (prepare-turn! db key agent (fn [notices] (chat-input db turn notices parent writable)) parent)
           prior (delivered))
     (when prior (return (get prior 0)))
-    (setv [form result] (answer-turn db invoke prompt thread-id parent turn message backend writable))
+    (setv [form result] (answer-turn db invoke prompt thread-id parent turn message backend writable key))
     (try
       (setv [_ answer [_ recipient [_ body] _ correlation]] form)
       (with [db]

@@ -1,5 +1,6 @@
 (require coder [defagent])
 (import argparse hashlib json os subprocess time)
+(import coder_context :as ctx)
 (import contextlib [closing nullcontext])
 (import hy.models [Expression Integer])
 (import pathlib [Path])
@@ -12,29 +13,41 @@
 (import runtime [backend-options live-client])
 (import audit [Journal disposition model-call now recent-project-activity])
 
-(setv policy (dict standard :cache_key "articoder-project-v1")
+(setv prompt-limit (* 96 1024)
+      policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."
-      syntax "Return one bare Lisp form. Use double-quoted strings, escaping embedded quotes and newlines.")
+      syntax "Return one bare Lisp form. Use double-quoted strings, escaping embedded quotes and newlines."
+      read-syntax (+ syntax " For one original excerpt, return (context-read \"field\" \"member or empty\" start count). "
+                     "Use a 1-based start and a count of 1 to 80. For a single source file use its path as member. "
+                     "After receiving requested_excerpt, return the stage response."))
 
-(defn ask [run stage contract context]
-  (setv documents (.get context "documents" {})
-        sources (.get context "sources")
-        payload context)
-  (when (and documents sources)
-    (setv payload (| context {"sources"
-      (dfor [path text] (.items sources) path
-        (if (and (in path documents) (= text (get documents path)))
-            {"same_as_document" path}
-            text))})))
-  (setv prompt (.join "\n" [syntax contract (json.dumps payload :ensure_ascii False)])
-        start (time.monotonic))
-  (when (> (len (.encode prompt)) 98304) (raise (ValueError "Selected context exceeds 96 KiB.")))
+(defclass ProjectContextError [ValueError])
+
+(defn context-profile [run view [reserve 4096]]
   (setv invoke (get run :invoke)
-        reply (try (model-call invoke policy prompt "project-coder" stage)
+        transport (getattr (getattr invoke "invoke" invoke) "context_instructions" None)
+        info (ctx.profile view transport reserve))
+  (setv (get info "backend") (getattr invoke "backend" None)
+        (get info "tier") (get policy "tier")
+        (get info "effort") (get policy "effort")
+        (get info "model") (get policy "model")
+        (get info "cache_key") (when (= (getattr invoke "backend" None) "api") (get policy "cache_key")))
+  info)
+
+(defn invoke-context [run stage view info]
+  (setv prompt (ctx.render view) start (time.monotonic) invoke (get run :invoke)
+        requests (get run :report "requests"))
+  (when (and requests (in "context" (get requests -1)))
+    (setv previous (get requests -1)
+          (get info "previous") {"ref" (get previous "context" "ref")
+                                 "first_changed_prefix_field" (ctx.prefix-diff (get previous "context") info)}))
+  (setv call-policy (| policy {"output_limit" (get info "output_reserve")}))
+  (when (isinstance invoke Journal) (setv (get call-policy "_context") [view info]))
+  (setv reply (try (model-call invoke call-policy prompt "project-coder" stage)
                    (except [error RuntimeError]
                      (| {"error" (str error)} (if (hasattr error "activity_id") {"activity_id" error.activity_id} {}))))
         cost (meter reply policy)
-        receipt (| reply {"stage" stage "seconds" (- (time.monotonic) start) "estimated_usd" cost}))
+        receipt (| reply {"context" info "stage" stage "seconds" (- (time.monotonic) start) "estimated_usd" cost}))
   (.append (get run :report "requests") receipt)
   (when (in "error" reply) (raise (RuntimeError (get reply "error"))))
   (when (and (is cost None) (not (.get reply "subscription")))
@@ -44,6 +57,109 @@
        (except [error ValueError] (disposition invoke reply "rejected" (str error)) (raise)))
   (disposition invoke reply "parsed")
   form)
+
+(defn prepare-context [run stage view]
+  (setv threshold (.get run ':confirm-tokens 16000)
+        ceiling (.get run ':context-tokens 32768)
+        confirmation None)
+  ;; Automatically index optional bulk evidence before enforcing the hard limit.
+  (for [field ["documents" "previous_attempts" "activity" "tracked_files"]
+        :if (and (any (gfor f view.fields (= f.name "milestone")))
+                 (any (gfor f view.fields (= f.name field))))]
+    (setv info (context-profile run view))
+    (when (and (<= (get info "bytes") prompt-limit)
+               (<= (+ (get info "estimated_input_tokens") (get info "output_reserve")) ceiling))
+      (break))
+    (setv smaller (ctx.compact view field))
+    (when (< (len (.encode (ctx.render smaller))) (get info "bytes")) (setv view smaller)))
+  (for [round (range 2)]
+    (setv info (context-profile run view) size (get info "bytes")
+          projected (+ (get info "estimated_input_tokens") (get info "output_reserve")))
+    (when (or (> size prompt-limit) (> projected ceiling))
+      (setv largest (get (max (get info "fields") :key (fn [f] (get f "bytes"))) "field"))
+      (raise (ProjectContextError f"{stage} request was not sent: {size} bytes, {projected} estimated tokens including output reserve (limits: 96 KiB, {ceiling} tokens); largest field: {largest}.")))
+    (when (< projected threshold) (break))
+    (when (= round 1) (raise (ProjectContextError "Requested compaction still exceeds the confirmation threshold.")))
+    (setv invoke (get run :invoke))
+    (when (isinstance invoke Journal)
+      (with [db (closing (.connect invoke))] (ctx.save db view)))
+    (setv ident (get info "ref")
+          compactable (lfor f view.fields :if (in f.name ["documents" "sources" "activity" "tracked_files" "previous_attempts"]) f.name)
+          control (ctx.context syntax
+            "Large context. Decide whether this exact request is justified. Return (confirm \"ref\") or (compact [\"field\" ...]) or (cancel)."
+            {"ref" ident "stage" stage
+             "goal" (next (gfor f view.fields :if (= f.name "goal") (cut (json.loads f.view) 0 240)) "")
+             "threshold" threshold "estimated_input" (get info "estimated_input_tokens")
+             "output_reserve" (get info "output_reserve") "compactable" compactable
+             "largest" (lfor f (cut (sorted (get info "fields") :key (fn [f] (- (get f "bytes")))) 0 5)
+                             [(get f "field") (get f "estimated_tokens")])})
+          check-info (context-profile run control 256))
+    (when (> (+ (get check-info "estimated_input_tokens") (get check-info "output_reserve")) ceiling)
+      (raise (ProjectContextError "The cost check itself exceeds the configured budget.")))
+    (try (setv decision (invoke-context run "context-check" control check-info))
+         (except [e ValueError] (raise (ProjectContextError (+ "Invalid context decision: " (str e))))))
+    (cond
+      (= decision (hy.as-model `(confirm ~ident))) (do (setv confirmation ident) (break))
+      (= decision '(cancel)) (raise (ProjectContextError "Coder declined the proposed context cost."))
+      (and (isinstance decision Expression) (= (len decision) 2) (= (get decision 0) 'compact)
+           (isinstance (get decision 1) hy.models.List) (get decision 1)
+           (all (gfor k (get decision 1) (and (isinstance k hy.models.String) (in (str k) compactable)))))
+        (for [k (get decision 1)] (setv view (ctx.compact view (str k))))
+      True (raise (ProjectContextError "Invalid context confirmation. The proposed request was not sent."))))
+  (setv (get info "confirmed_ref") confirmation)
+  [view info])
+
+(defn dispatch-context [run stage view]
+  (setv [view info] (prepare-context run stage view))
+  (invoke-context run stage view info))
+
+(defn read-excerpt [view form]
+  (setv [field member start count] (parts form 'context-read 4))
+  (when (not (and (isinstance field hy.models.String) (isinstance member hy.models.String)
+                  (isinstance start Integer) (isinstance count Integer)))
+    (raise (ValueError "Use (context-read \"field\" \"member or empty\" start count).")))
+  (ctx.read view (str field) (str member) (int start) (int count)))
+
+(defn ask [run stage contract context]
+  (setv protocol (if (.get run ':context-read-used) syntax read-syntax)
+        view (ctx.for-stage protocol contract stage context (.get (get run :report) "base")))
+  (while True
+    (setv [view info] (prepare-context run stage view)
+          result (invoke-context run stage view info))
+    (when (not (and (isinstance result Expression) result (= (get result 0) 'context-read)))
+      (return result))
+    (when (.get run ':context-read-used) (raise (ProjectContextError "The run already used its additional context read.")))
+    (try (setv excerpt (read-excerpt view result))
+         (except [error ValueError]
+           (when (.get run ':context-read-corrected)
+             (raise (ProjectContextError (+ "Invalid context read after correction: " (str error))) :from error))
+           (setv (get run :context-read-corrected) True
+                 view (ctx.put view "context_read_error" (str error)))
+           (continue)))
+    (setv view (ctx.put view "requested_excerpt" excerpt)
+          (get run :context-read-used) True)))
+
+(defn summarize-context [run selection purpose [budget 400]]
+  "Explicit model-backed handoff; repeated requests on a run reuse the recorded result."
+  (when (not (and (is (type budget) int) (<= 1 budget 4096)))
+    (raise (ValueError "Use a summary budget of 1 to 4096 estimated tokens.")))
+  (setv cache (.setdefault run ':summaries {})
+        cache-key #((ctx.ref selection) purpose budget))
+  (when (in cache-key cache) (return (get cache cache-key)))
+  (setv contract f"Return (summary \"text\") within {budget} estimated tokens, retaining concrete decisions and unresolved details."
+        view (ctx.context syntax contract
+               {"purpose" purpose "evidence" (dfor f selection.fields f.name (json.loads f.view))})
+        reply (dispatch-context run "summary" view)
+        [text] (parts reply 'summary 1)
+        text (literal text))
+  (when (> (ctx.estimate (len (.encode text))) budget)
+    (raise (ValueError "Summary exceeded the requested budget.")))
+  (setv result (ctx.summary selection text :purpose purpose
+                            :call-id (.get (get run :report "requests" -1) "activity_id"))
+        (get cache cache-key) result)
+  (when (isinstance (get run :invoke) Journal)
+    (with [db (closing (.connect (get run :invoke)))] (ctx.save db result)))
+  result)
 
 (defn run-check [run stage modules]
   (setv invoke (get run :invoke))
@@ -99,8 +215,11 @@
       (setv [name source] (acceptance (ask run "test"
         "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. No mocks of that behavior, skips or expected failures."
         (| context feedback)) root))
+      (except [error ProjectContextError] (raise))
       (except [error ValueError]
-        (setv feedback {"test_error" (str error)}) (continue)))
+        (setv feedback {"test_error" (str error)})
+        (.append (.setdefault report "rejected_tests" []) feedback)
+        (continue)))
     (.write-bytes (/ root name) (.encode source))
     (setv red (run-check run "reproduce" [(. (Path name) stem)]) (get report "red") red (get report "test") name)
     (when (get red "failed")
@@ -122,6 +241,7 @@
   (setv report (get run :report) root (get run :checkout))
   (for [_ (range 2)]
     (try (setv changed (attempt! run context name modules))
+         (except [error ProjectContextError] (raise))
          (except [error ValueError]
            (.append (get report "attempts") {"rejected" (str error)}) (continue)))
     (when changed
@@ -166,11 +286,18 @@
     (git root "apply" "--cached" "--whitespace=nowarn" "-" :data patch :env env)
     (publish-branch root (+ "refs/heads/" branch) base (git root "write-tree" :env env) message)))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False]]
+(defn save-report [out report]
+  ;; The run owns its output directory. Readers see the whole previous or next report.
+  (setv pending (/ out "report.tmp"))
+  (.write-text pending (+ (json.dumps report :indent 2) "\n"))
+  (.replace pending (/ out "report.json")))
+
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768]]
   (.mkdir out :parents True :exist_ok False)
   (setv report {"goal" goal "policy" policy
-                "requests" [] "attempts" [] "status" "failed"})
+                "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
+  (save-report out report)
   (try
     (setv prior (if after (json.loads (.read-text after)) {}))
     (when after
@@ -195,7 +322,7 @@
         (setv goal (get prior "milestone" "next_goal") (get report "goal") goal
               (get report "previous_patch") (get prior "patch_sha256")))
       (setv audited (Journal invoke (/ out "activity.sqlite3") (or backend "injected"))
-            patch (project-coder {:snapshot tree :checkout checkout :invoke audited :report report} goal))
+            patch (project-coder {:snapshot tree :checkout checkout :invoke audited :report report :confirm-tokens confirm-tokens :context-tokens context-tokens} goal))
       (.write-bytes (/ out "change.patch") (.encode patch))
       (setv (get report "patch_sha256") (digest patch))
       (when branch
@@ -205,10 +332,11 @@
     (except [error [OSError ValueError KeyError RuntimeError subprocess.SubprocessError]]
       (setv (get report "error") (str error)))
     (finally
+      (when (= (get report "status") "running") (setv (get report "status") "failed"))
       (setv estimates (lfor item (get report "requests") (get item "estimated_usd"))
             (get report "estimated_usd") (when (and (!= backend "subscription") (not (in None estimates)))
                                           (sum estimates)))
-      (.write-text (/ out "report.json") (+ (json.dumps report :indent 2) "\n"))))
+      (save-report out report)))
   report)
 
 (defn main []
@@ -228,11 +356,15 @@
                  :help "admit an additional agent to the repository review board (repeatable)")
   (.add-argument cli "--out" :required True :type Path
                  :help "new milestone directory, or the mailbox directory to create or resume with --review-run")
+  (.add-argument cli "--confirm-tokens" :type int :default 16000 :help "ask the model to confirm projected tokens at this threshold")
+  (.add-argument cli "--context-tokens" :type int :default 32768 :help "maximum estimated input plus reserved output per project request")
   (.add-argument cli "--keep-checkout" :action "store_true" :help "retain the in-progress source under OUT/checkout for review")
   (.add-argument cli "--branch" :help "also publish the tested patch to a local review branch")
   (.add-argument mode "--fixture" :nargs "?" :const "coder" :choices ["coder" "ancestor"]
                  :help "run an offline rehearsal (default: improve the coder)")
   (setv args (.parse-args cli))
+  (when (not (<= 1 args.confirm-tokens args.context-tokens))
+    (.error cli "Expected 1 <= confirm-tokens <= context-tokens."))
   (when (and args.review-member (not (or args.review-run args.mail-review)))
     (.error cli "--review-member requires --mail-review or --review-run."))
   (when (and args.review_run (or args.branch args.ref args.doc))
@@ -240,11 +372,11 @@
   (if args.fixture
       (do (import project_fixture [coder-fixture fixture])
           (setv backend "fixture" invoke (if (= args.fixture "ancestor") fixture coder-fixture)))
-      (try (setv [backend invoke] (live-client args :prompt_limit 98304 :output_limit 4096))
+      (try (setv [backend invoke] (live-client args :prompt_limit prompt-limit :output_limit 4096))
            (except [error RuntimeError] (.error cli (str error)))))
   (print f"Project harness using {backend}" :flush True)
   (when (not args.review_run)
-    (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch backend args.keep-checkout))
+    (setv report (experiment args.root args.ref args.doc args.goal invoke args.out args.after args.branch backend args.keep-checkout args.confirm-tokens args.context-tokens))
     (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))
     (print (/ (.resolve args.out) "report.json"))
     (when (!= (get report "status") "passed") (raise (SystemExit 1))))

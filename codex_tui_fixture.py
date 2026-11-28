@@ -20,7 +20,7 @@ from desktop_history import DesktopHistory
 from desktop_workspace import DesktopWorkspace
 from operator_bridge import operator_turn
 from chat_agent import respond
-from chat_coding import ACTION as CODING_ACTION, refresh_coding_turn, turn_job
+from chat_coding import ACTION as CODING_ACTION, coding_thread_status, refresh_coding_turn, turn_job
 from chat_inspection import ACTION as INSPECTION_ACTION
 from activity import Journal
 from subscription import subscription_client
@@ -143,7 +143,7 @@ def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False)
             if tid in watching:
                 return
             stop = threading.Event()
-            watching[tid] = (context["threadId"], stop)
+            watching[tid] = stop
 
         def follow():
             previous = turn["items"][-1]["text"]
@@ -158,11 +158,8 @@ def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False)
                     if done:
                         notify("item/completed", **context, item=agent, completedAtMs=turn["completedAt"] * 1000)
                         notify("turn/completed", threadId=context["threadId"], turn=turn)
-                        with watch_lock:
-                            watching.pop(tid, None)
-                            others = any(chat == context["threadId"] for chat, _ in watching.values())
-                        if not others:
-                            notify("thread/status/changed", threadId=context["threadId"], status={"type": "idle"})
+                        notify("thread/status/changed", threadId=context["threadId"],
+                               status=coding_thread_status(mail_dir / "chats", context["threadId"]))
                         return
             except (OSError, ConnectionClosed):
                 # A reconnect rehydrates the transcript and attaches a new reader.
@@ -220,19 +217,21 @@ def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False)
             full = dict(turn, items=[user, agent], itemsView="full")
             receipt = agent["text"]
             finished = refresh_coding_turn(full, job)
+            if finished:
+                thread["status"] = coding_thread_status(mail_dir / "chats", thread_id)
             if history:
                 # Persist the original mail receipt. History overlays the journal even after disconnection.
                 cached = dict(full, items=[user, dict(agent, text=receipt)])
                 thread["updatedAt"] = thread["recencyAt"] = int(time.time())
                 if not thread["turns"]:
                     thread["preview"] = text[:160]
-                history.save(dict(thread, status={"type": "idle"}), cached)
+                history.save(thread, cached)
             thread["turns"].append(full)
             notify("item/agentMessage/delta", **context, itemId=agent["id"], delta=agent["text"])
             if finished:
                 notify("item/completed", **context, item=agent, completedAtMs=full["completedAt"] * 1000)
                 notify("turn/completed", threadId=thread_id, turn=full)
-                notify("thread/status/changed", threadId=thread_id, status={"type": "idle"})
+                notify("thread/status/changed", threadId=thread_id, status=thread["status"])
             else:
                 watch_coding(context, full, job)
             return
@@ -242,9 +241,7 @@ def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False)
         turn["durationMs"] = (turn["completedAt"] - turn["startedAt"]) * 1000
         completed_turn = dict(turn, items=[user, agent], itemsView="full")
         thread["turns"].append(completed_turn)
-        with watch_lock:
-            active = any(chat == thread_id for chat, _ in watching.values())
-        thread["status"] = {"type": "active", "activeFlags": []} if active else {"type": "idle"}
+        thread["status"] = coding_thread_status(mail_dir / "chats", thread_id)
         if history:
             thread["updatedAt"] = thread["recencyAt"] = turn["completedAt"]
             if len(thread["turns"]) == 1:
@@ -370,8 +367,6 @@ def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False)
             elif workspace and method in {"fs/getMetadata", "fs/readDirectory", "fs/createDirectory",
                                           "project/list", "project/read"}:
                 try:
-                    if method == "fs/createDirectory" and not thread.get("articoderWritable", True):
-                        raise PermissionError("This chat has explicit read-only access.")
                     if method == "project/list":
                         result = {"data": [workspace.project()], "nextCursor": None}
                     elif method == "project/read":
@@ -379,7 +374,7 @@ def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False)
                             raise ValueError("Unknown Articoder project.")
                         result = {"project": workspace.project()}
                     else:
-                        result = workspace.directory_request(method, params)
+                        result = workspace.directory_request(method, params, writable=thread.get("articoderWritable", True))
                     send({"id": request_id, "result": result})
                 except (OSError, ValueError, RuntimeError) as error:
                     send({"id": request_id, "error": {"code": -32602, "message": str(error)}})
@@ -396,7 +391,7 @@ def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False)
                 send({"id": request_id, "error": {"code": -32601, "message": f"Fixture does not implement {method}"}})
     finally:
         with watch_lock:
-            for _, stop in watching.values():
+            for stop in watching.values():
                 stop.set()
         if pending:
             pending[1].close()

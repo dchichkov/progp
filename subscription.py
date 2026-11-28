@@ -92,4 +92,5 @@ def subscription_client(*, prompt_limit=4096):
             return {**receipt, "error": "Expected one complete assistant reply containing an Articoder form."}
         return {**receipt, "source": messages[0]}
 
+    invoke.context_instructions = instructions.read_text()
     return invoke

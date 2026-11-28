@@ -1,4 +1,5 @@
 (import agent_forms [source-of])
+(import json)
 
 (setv claim "Find the nearest common ancestor of two stored revisions."
       next-goal "Expose the shared ancestor through the revision inspection language."
@@ -28,6 +29,9 @@
 (defn replay [plan test edit review]
   (defn reply [policy prompt]
     (setv contract (get (.splitlines prompt) 1))
+    (when (.startswith contract "Large context.")
+      (setv proposed (json.loads (get (.split prompt "\n" 2) 2)))
+      (return {"fixture" True "source" (source-of (hy.as-model `(confirm ~(get proposed "ref"))))}))
     (for [[prefix form] [["Return (milestone" plan] ["Return (acceptance" test]
                          ["Return (edits" edit] ["Apply GUIDELINES.md" review]]]
       (when (.startswith contract prefix)

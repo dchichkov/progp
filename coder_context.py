@@ -1,0 +1,356 @@
+"""Immutable context views for Articoder project calls. The Hy API imports this module as ctx."""
+from dataclasses import dataclass, replace
+import hashlib
+import json
+import re
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def key(value):
+    return getattr(value, "name", value)
+
+
+@dataclass(frozen=True)
+class Field:
+    name: str
+    original: str
+    view: str
+    mode: str = "full"
+    origin: str | None = None
+
+
+@dataclass(frozen=True)
+class Context:
+    prefix: tuple
+    fields: tuple
+    source: "Context | None" = None
+
+    def field(self, name):
+        for field in self.fields:
+            if field.name == key(name):
+                return field
+        raise ValueError(f"Unknown context field: {name}")
+
+
+def context(protocol, contract, body):
+    fields = []
+    for name, value in body.items():
+        text = encode(value)
+        fields.append(Field(key(name), text, text))
+    return Context((protocol, contract), tuple(fields))
+
+
+def put(ctx, name, value):
+    name = key(name)
+    data = encode(value)
+    field = Field(name, data, data)
+    if any(f.name == name for f in ctx.fields):
+        return update(ctx, field)
+    return replace(ctx, fields=(*ctx.fields, field))
+
+
+def update(ctx, field):
+    return replace(ctx, fields=tuple(field if f.name == field.name else f for f in ctx.fields))
+
+
+def select(ctx, names):
+    # A handoff starts with its own prefix and only the selected evidence.
+    return Context(("", ""), tuple(dict.fromkeys(ctx.field(n) for n in names)))
+
+
+def project(ctx, name, value, mode):
+    return update(ctx, replace(ctx.field(name), view=encode(value), mode=mode))
+
+
+def expand(ctx, name=None):
+    if name is None:
+        original = ctx.source or ctx
+        return replace(original, fields=tuple(replace(f, view=f.original, mode="full") for f in original.fields))
+    field = ctx.field(name)
+    return update(ctx, replace(field, view=field.original, mode="full"))
+
+
+def inspect(ctx, name):
+    field = ctx.field(name)
+    return dict(name=field.name, mode=field.mode, origin=field.origin, original_sha256=digest(field.original),
+                original_bytes=len(field.original.encode()), value=json.loads(field.view))
+
+
+def diagnostic(text):
+    if len(text.encode()) <= 1600:
+        return text
+    lines = text.splitlines()
+    locations = [i for i, line in enumerate(lines) if re.search(r'File "[^"]*test_[^"]+", line \d+', line)]
+    exceptions = [s.strip()[:320] for s in lines if re.match(r'^[\w.]+(?:Error|Exception):', s.strip())]
+    focus = lines[locations[-1]:locations[-1] + 3] if locations else []
+    excerpt = [s[:320] for s in focus] + exceptions[-2:]
+    return "\n".join(excerpt) if excerpt else text[-1400:]
+
+
+def reference(value):
+    text = encode(value)
+    return {"sha256": digest(text), "bytes": len(text.encode())}
+
+
+def compact(ctx, name, method="reference"):
+    field = ctx.field(name)
+    value = json.loads(field.original)
+    method = key(method)
+    if method == "diagnostic" and isinstance(value, str):
+        view = diagnostic(value)
+    elif method == "reference":
+        view = {k: reference(v) for k, v in value.items()} if isinstance(value, dict) else reference(value)
+    else:
+        raise ValueError(f"Unsupported compaction {method} for {field.name}")
+    return project(ctx, name, view, method)
+
+
+def read(ctx, name, member="", start=1, count=40):
+    value = json.loads(ctx.field(name).original)
+    if member:
+        if not isinstance(value, dict) or member not in value:
+            raise ValueError("Unknown context member.")
+        value = value[member]
+    if type(start) is not int or type(count) is not int or start < 1 or not 1 <= count <= 80:
+        raise ValueError("Use a positive line and 1–80 lines.")
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+    lines = text.splitlines()
+    excerpt = "\n".join(lines[start-1:start-1+count])
+    return dict(field=key(name), member=member, start=start, total_lines=len(lines),
+                text=excerpt[:8192], clipped=len(excerpt)>8192)
+
+
+def _chunks(ctx):
+    yield "protocol", ctx.prefix[0] + "\n"
+    yield "contract", ctx.prefix[1] + "\n"
+    yield "framing", "{"
+    for i, field in enumerate(ctx.fields):
+        yield field.name, ("," if i else "") + encode(field.name) + ":" + field.view
+    yield "framing", "}"
+
+
+def render(ctx):
+    return "".join(text for _, text in _chunks(ctx))
+
+
+def manifest(ctx):
+    entries = []
+    for f in ctx.fields:
+        entry = [f.name, digest(f.original), digest(f.view), f.mode]
+        if f.origin is not None:
+            entry.append(f.origin)
+        entries.append(entry)
+    value = [ctx.prefix, entries]
+    if ctx.source is not None:
+        value.append(ref(ctx.source))
+    return value
+
+
+def ref(ctx):
+    return digest(encode(manifest(ctx)))
+
+
+def save(db, ctx):
+    db.execute("CREATE TABLE IF NOT EXISTS context_blobs(id TEXT PRIMARY KEY, text TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS context_views(id TEXT PRIMARY KEY, manifest TEXT NOT NULL)")
+    if ctx.source is not None:
+        save(db, ctx.source)
+    values = {s for f in ctx.fields for s in (f.original, f.view)}
+    db.executemany("INSERT OR IGNORE INTO context_blobs VALUES (?,?)", ((digest(s), s) for s in values))
+    ident = ref(ctx)
+    db.execute("INSERT OR IGNORE INTO context_views VALUES (?,?)", (ident, encode(manifest(ctx))))
+    return ident
+
+
+def load(db, ident):
+    row = db.execute("SELECT manifest FROM context_views WHERE id=?", (ident,)).fetchone()
+    if not row:
+        raise ValueError("Unknown context reference.")
+    prefix, entries, *source = json.loads(row[0])
+    def blob(k):
+        return db.execute("SELECT text FROM context_blobs WHERE id=?", (k,)).fetchone()[0]
+    fields = tuple(Field(n, blob(a), blob(b), mode, *origin) for n, a, b, mode, *origin in entries)
+    return Context(tuple(prefix), fields, load(db, source[0]) if source else None)
+
+
+def estimate(size):
+    # A deterministic planning heuristic, including UTF-8 and serialized framing.
+    return (size + 2) // 3
+
+
+def profile(ctx, transport=None, reserve=4096):
+    fields = []
+    modes = {f.name: f.mode for f in ctx.fields}
+    size = 0
+    for name, text in _chunks(ctx):
+        n = len(text.encode())
+        entry = dict(field=name, bytes=n, estimated_tokens=estimate(n), mode=modes.get(name, "literal"))
+        if name in ("sources", "documents"):
+            value = json.loads(ctx.field(name).view)
+            if isinstance(value, dict):
+                entry["members"] = {}
+                for k, v in value.items():
+                    member_bytes = len(encode(v).encode())
+                    entry["members"][k] = dict(value_bytes=member_bytes, estimated_tokens=estimate(member_bytes))
+        fields.append(entry)
+        size += n
+    prefix = [("transport", transport), ("protocol", ctx.prefix[0]+"\n"), ("contract", ctx.prefix[1]+"\n")]
+    return dict(ref=ref(ctx), bytes=size, provider_cache_membership="unknown", estimate_method="ceil(UTF-8 bytes / 3)",
+                estimated_input_tokens=estimate(size + len((transport or "").encode())),
+                output_reserve=reserve, fields=fields,
+                prefix=[dict(field=k, text=v, sha256=digest(v) if v is not None else None,
+                             bytes=len(v.encode()) if v is not None else None) for k, v in prefix])
+
+
+def prefix_diff(previous, current):
+    for setting in ("model", "backend", "cache_key", "tier", "effort"):
+        if previous.get(setting) != current.get(setting):
+            return setting
+    for left, right in zip(previous["prefix"], current["prefix"]):
+        if left["sha256"] != right["sha256"]:
+            return right["field"]
+    return None
+
+
+def for_stage(protocol, contract, stage, body, base=None):
+    ctx = context(protocol, contract, body)
+    if base:
+        ctx = replace(ctx, fields=tuple(replace(f, origin="git:" + base)
+                      if f.name in {"sources", "documents", "tracked_files"} else f for f in ctx.fields))
+    documents, sources = body.get("documents", {}), body.get("sources", {})
+    if "documents" in body:
+        shown = {}
+        for path, text in documents.items():
+            if body.get("previous_test") and len(text.encode()) > 2048:
+                shown[path] = reference(text)
+            elif path in sources and sources[path] == text:
+                shown[path] = text
+            elif stage == "plan" and len(text.encode()) > 4096:
+                # Keep headings for navigation; explicit reads use the pinned original.
+                headings = [s[:160] for s in text.splitlines() if s.startswith("#")][:24]
+                shown[path] = dict(reference(text), headings=headings, opening=text[:900])
+            elif stage in ("test", "edit") and body.get("milestone") and len(text.encode()) > 2048:
+                shown[path] = reference(text)
+            else:
+                shown[path] = text
+        if shown != documents:
+            ctx = project(ctx, "documents", shown, "extract")
+    if sources:
+        shown = dict(sources)
+        for path, text in sources.items():
+            if body.get("previous_test"):
+                shown[path] = reference(text)
+            elif path in documents and text == documents[path]:
+                shown[path] = {"same_as_document": path}
+            elif stage == "test" and len(text.encode()) > 4096:
+                signatures = [s[:240] for s in text.splitlines()
+                              if re.match(r'^\s*(?:\(def(?:n|class|agent|turn) |(?:async )?def |class )', s)][:30]
+                if signatures:
+                    shown[path] = dict(reference(text), definitions=signatures)
+        if shown != sources:
+            ctx = project(ctx, "sources", shown, "extract")
+    for name in ("test_error", "failure"):
+        if isinstance(body.get(name), str):
+            ctx = compact(ctx, name, "diagnostic")
+    if body.get("previous_attempts"):
+        def shrink(value):
+            if isinstance(value, dict):
+                return {k: diagnostic(v) if k == "log" and isinstance(v, str) else shrink(v)
+                        for k, v in value.items()}
+            if isinstance(value, list):
+                return [shrink(v) for v in value]
+            return value
+        ctx = project(ctx, "previous_attempts", shrink(body["previous_attempts"]), "extract")
+    return ctx
+
+
+def usage(reply):
+    u = reply.get("usage") or {}
+    return dict(input=u.get("input_tokens"), output=u.get("output_tokens"),
+                cached_input=u.get("cached_input_tokens", (u.get("input_tokens_details") or {}).get("cached_tokens")))
+
+
+def prepare(db, call_id, ctx, info):
+    save(db, ctx)
+    db.execute("CREATE TABLE IF NOT EXISTS context_profiles(call_id TEXT PRIMARY KEY, profile TEXT NOT NULL)")
+    db.execute("INSERT INTO context_profiles VALUES (?,?)", (call_id, encode(info)))
+
+
+def call_profile(db, call_id):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='context_profiles'").fetchone():
+        raise ValueError("This journal predates context profiles.")
+    row = db.execute("""SELECT p.profile,c.response,c.stage,c.backend,c.status FROM context_profiles p
+                        JOIN calls c ON c.id=p.call_id WHERE c.id=?""", (call_id,)).fetchone()
+    if not row:
+        raise ValueError("No context profile for that call.")
+    info = json.loads(row[0])
+    return dict(info, observed=usage(json.loads(row[1] or "{}")), stage=row[2], backend=row[3], status=row[4])
+
+
+def run_profile(db):
+    stages = {}
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='context_profiles'").fetchone():
+        return stages
+    for ident, in db.execute("SELECT call_id FROM context_profiles ORDER BY rowid"):
+        item = call_profile(db, ident)
+        group = stages.setdefault(item["stage"], dict(calls=0, estimated_input_tokens=0, observed={}))
+        group["calls"] += 1
+        group["estimated_input_tokens"] += item["estimated_input_tokens"]
+        for k, n in item["observed"].items():
+            if n is not None:
+                total = group["observed"].setdefault(k, dict(tokens=0, reporting_calls=0))
+                total["tokens"] += n
+                total["reporting_calls"] += 1
+    return stages
+
+
+def summary(ctx, text, *, purpose, call_id=None):
+    """An expandable summary of exactly this selection, with its producing call if applicable."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("A summary requires text.")
+    view = Context(("", ""), tuple(compact(ctx, f.name).field(f.name) for f in ctx.fields), ctx)
+    return put(view, "summary", {"text": text, "purpose": purpose, "source": ref(ctx), "call": call_id})
+
+
+def deliver(db, event, sender, recipient, view, *, summary_only=False):
+    """Send an addressed reference inside the caller's existing mail transaction."""
+    import hy
+    import mail_store
+    send = getattr(mail_store, hy.mangle("send!"))
+    if not isinstance(recipient, str) or not recipient:
+        raise ValueError("Context handoffs require an addressed recipient.")
+    if summary_only:
+        item = inspect(view, "summary")["value"]
+        view = context("", "", {"summary": {"text": item["text"], "purpose": item["purpose"]}})
+    ident = save(db, view)
+    db.execute("CREATE TABLE IF NOT EXISTS context_handoffs(message INTEGER PRIMARY KEY REFERENCES messages, ref TEXT NOT NULL)")
+    message = send(db, event, sender, recipient, hy.models.Expression(
+        [hy.models.Symbol("context"), hy.models.String(ident)]))
+    db.execute("INSERT OR IGNORE INTO context_handoffs VALUES (?,?)", (message, ident))
+    return message
+
+
+def receive(db, actor, message):
+    import hy
+    from agent_forms import source_of
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='context_handoffs'").fetchone():
+        raise ValueError("No addressed context in this inbox.")
+    row = db.execute("""SELECT m.body,h.ref FROM inbox i JOIN messages m ON m.id=i.message
+                         JOIN context_handoffs h ON h.message=m.id WHERE i.actor=? AND m.id=? AND m.destination=?""",
+                     (actor, message, source_of(actor))).fetchone()
+    if row is None:
+        raise ValueError("No addressed context in this inbox.")
+    form = hy.read(row[0])
+    if not (isinstance(form, hy.models.Expression) and len(form) == 2
+            and form[0] == hy.models.Symbol("context") and isinstance(form[1], hy.models.String)):
+        raise ValueError("This message does not contain a context reference.")
+    if str(form[1]) != row[1]:
+        raise ValueError("Context receipt mismatch.")
+    return load(db, row[1])

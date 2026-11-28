@@ -11,7 +11,7 @@
         (when (and (isinstance value str) (.startswith value project_agent.syntax))
           (.append prompts value)))
       {"source" "(edits (create \"example.hy\" \"None\"))" "subscription" True "input_tokens" 1 "output_tokens" 1})
-    (setv run {:invoke record :report {"requests" []}} contract "Return (edits ...).")
+    (setv run {:confirm-tokens 32000 :invoke record :report {"requests" []}} contract "Return (edits ...).")
     (try (project_agent.ask run "edit" contract context)
          (except [error ValueError] (self.fail (+ "Duplicate pinned README should fit: " (str error)))))
     (self.assertEqual (len prompts) 1)

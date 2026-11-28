@@ -19,7 +19,7 @@ DRIVER = ROOT / "project_agent.hy"
 ACTION = re.compile(r"^\s*\(\s*(?:code|code-status)(?=[\s)])")
 
 
-def coding_action(source, thread_id, parent, backend, writable=True):
+def coding_action(source, thread_id, parent, backend, writable=True, event=None):
     form = read_response(source)
     if form == hy.read("(code-status)"):
         return coding_status(thread_id)
@@ -27,9 +27,9 @@ def coding_action(source, thread_id, parent, backend, writable=True):
         raise ValueError("This chat has explicit read-only access.")
     if isinstance(form, hy.models.Expression) and len(form) == 3:
         goal, ref = parts(form, hy.models.Symbol("code"), 2)
-        return start_coding(thread_id, str(parent), literal(goal), backend, literal(ref))
+        return start_coding(thread_id, str(parent), literal(goal), backend, literal(ref), event=event)
     goal, = parts(form, hy.models.Symbol("code"), 1)
-    return start_coding(thread_id, str(parent), literal(goal), backend)
+    return start_coding(thread_id, str(parent), literal(goal), backend, event=event)
 
 
 def jobs_directory(thread_id):
@@ -57,35 +57,82 @@ def job_directory(thread_id, parent):
     return jobs_directory(thread_id) / key
 
 
+def thread_jobs(directory, thread_id, *, with_events=False):
+    """Yield jobs and, when requested, their originating Desktop turn."""
+    legacy = None
+    for request in jobs_directory(thread_id).glob("*/request.json"):
+        job = request.parent
+        event = json.loads(request.read_text()).get("event") if with_events else None
+        if with_events and event is None:
+            if legacy is None:
+                legacy = {}
+                mailbox = directory / (thread_id + ".sqlite3")
+                if mailbox.is_file():
+                    with closing(sqlite3.connect(mailbox.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                        legacy = {job_directory(thread_id, parent): key for parent, key in
+                                  db.execute("SELECT id,event FROM messages")}
+            event = legacy.get(job)
+        yield event, job
+
+
 def turn_job(directory, thread_id, event):
-    mailbox = directory / (thread_id + ".sqlite3")
-    if not mailbox.is_file():
-        return None
-    with closing(sqlite3.connect(mailbox.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        row = db.execute("SELECT id FROM messages WHERE event=?", (event,)).fetchone()
-    if row:
-        job = job_directory(thread_id, row[0])
-        if (job / "request.json").is_file():
-            return job
-    return None
+    return next((job for key, job in thread_jobs(directory, thread_id, with_events=True) if key == event), None)
 
 
-def worker_running(job):
+def coding_thread_status(directory, thread_id, turns=()):
+    by_id = {turn["id"]: turn for turn in turns}
+    active = False
+    for event, job in thread_jobs(directory, thread_id, with_events=bool(by_id)):
+        report = run_report(job)
+        if event in by_id:
+            refresh_coding_turn(by_id[event], job, report)
+        if report["status"] == "running":
+            active = True
+    return {"type": "active", "activeFlags": []} if active else {"type": "idle"}
+
+
+def run_report(job):
+    """Read the durable run status. Recover a lost worker once, under its launch lock."""
     import fcntl
+    path = job / "run" / "report.json"
+
+    def read():
+        try:
+            return json.loads(path.read_text())
+        except FileNotFoundError:
+            return {"status": "running"}  # Launching, or a worker from before running reports.
+
+    try:
+        report = read()
+        if report["status"] != "running":
+            return report
+    except json.JSONDecodeError:
+        pass  # Older workers published the final report in place.
     with (job / "worker.lock").open("rb") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return True
-    return False
+            return {"status": "running"}
+        try:
+            report = read()
+        except json.JSONDecodeError:
+            # Preserve the partial output of a pre-atomic worker for inspection.
+            path.replace(path.with_suffix(".incomplete"))
+            report = {"status": "running"}
+        if report["status"] == "running":
+            report.update(status="failed", error=f"Worker exited before completing its report. Log: {job / 'worker.log'}")
+            path.parent.mkdir(exist_ok=True)
+            pending = path.with_suffix(".tmp")
+            pending.write_text(json.dumps(report) + "\n")
+            pending.replace(path)
+        return report
 
 
-def progress(job):
-    """Render a stable, append-only transcript from this job’s journal and terminal report."""
+def progress(job, report):
+    """Render the run's recorded stages and final result."""
     request = json.loads((job / "request.json").read_text())
     report_file = job / "run" / "report.json"
     lines = [f"Project coder started on {request['base'][:12]}. Goal: {request['goal']}"]
-    finished = not worker_running(job)
     journal = job / "run" / "activity.sqlite3"
     if journal.exists():
         with closing(sqlite3.connect(journal.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -99,39 +146,38 @@ def progress(job):
                     query += " UNION ALL SELECT stage,started_at FROM project_checks"
                 for stage, at in db.execute(query + " ORDER BY started_at"):
                     lines.append(f"{at[11:19]} UTC · {labels.get(stage, stage)}")
-    if finished:
-        if report_file.exists():
-            report = json.loads(report_file.read_text())
-            if report["status"] == "passed":
-                lines.append(f"Project coder passed CI. Local review branch: {report['branch']}\n"
-                             f"Commit: {report['commit']}\nPatch: {job / 'run' / 'change.patch'}")
-            else:
-                lines.append("Project coder failed: " + report.get("error", "See report."))
-                for i, attempt in enumerate(report.get("attempts", []), 1):
-                    if attempt.get("rejected"):
-                        lines.append(f"Edit {i}: {attempt['rejected']}")
-            lines.append(f"Report: {report_file}")
-        else:
-            lines.append(f"Project coder exited before producing a report. Log: {job / 'worker.log'}")
-    return "\n\n".join(lines), finished
+    if report["status"] == "running":
+        return "\n\n".join(lines)
+    if report["status"] == "passed":
+        lines.append(f"Project coder passed CI. Local review branch: {report['branch']}\n"
+                     f"Commit: {report['commit']}\nPatch: {job / 'run' / 'change.patch'}")
+    else:
+        lines.append("Project coder failed: " + report.get("error", "See report."))
+        for i, attempt in enumerate(report.get("attempts", []), 1):
+            if attempt.get("rejected"):
+                lines.append(f"Edit {i}: {attempt['rejected']}")
+    lines.append(f"Report: {report_file}")
+    return "\n\n".join(lines)
 
 
-def refresh_coding_turn(turn, job):
-    text, finished = progress(job)
-    turn["items"][-1]["text"] = text
+def refresh_coding_turn(turn, job, report=None):
+    if report is None:
+        report = run_report(job)
+    finished = report["status"] != "running"
+    turn["items"][-1]["text"] = progress(job, report)
     turn["status"] = "completed" if finished else "inProgress"
-    end = None
-    if finished:
-        report = job / "run" / "report.json"
-        end = int((report if report.exists() else job / "worker.log").stat().st_mtime)
+    end = int((job / "run" / "report.json").stat().st_mtime) if finished else None
     turn["completedAt"] = end
     turn["durationMs"] = max(0, end - turn["startedAt"]) * 1000 if end is not None else None
     return finished
 
 
 def describe(job):
-    text, finished = progress(job)
-    return text if finished else text + "\n\nRunning. Inspect its edits with (eval (changes draft))."
+    report = run_report(job)
+    text = progress(job, report)
+    if report["status"] == "running":
+        text += "\n\nRunning. Inspect its edits with (eval (changes draft))."
+    return text
 
 
 def coding_status(thread_id):
@@ -141,7 +187,7 @@ def coding_status(thread_id):
     return describe(job) if job else "This chat has no project coding runs."
 
 
-def start_coding(thread_id, turn_id, goal, backend, ref=None):
+def start_coding(thread_id, turn_id, goal, backend, ref=None, *, event=None):
     if sys.platform != "darwin":
         raise ValueError("The project coder needs macOS sandbox-exec for CI.")
     import fcntl
@@ -163,7 +209,7 @@ def start_coding(thread_id, turn_id, goal, backend, ref=None):
                     "--out", str(job / "run"), "--branch", branch, "--keep-checkout",
                     "--fixture" if backend == "fixture" else "--subscription"]
             pending = job / "request.tmp"
-            pending.write_text(json.dumps(dict(goal=goal, base=base, branch=branch)))
+            pending.write_text(json.dumps(dict(goal=goal, base=base, branch=branch, event=event)))
             pending.replace(request_file)
             with (job / "worker.log").open("ab") as log:
                 # The child inherits this lock so its status survives desktop reconnects.

@@ -41,10 +41,17 @@
         (raise (ValueError f"Expected text up to 128 KiB in {name}.")))
       [data (if (& mode stat.S_IXUSR) "100755" "100644")])))
 
+(defclass UnknownGitRevision [ValueError])
+
 (defn revision-id [root ref]
   (when (not (and (isinstance ref str) (re.fullmatch r"[A-Za-z0-9][A-Za-z0-9_./-]*" ref)))
-    (raise (ValueError "Choose HEAD, a local branch, or a commit ID from (revisions).")))
-  (git root "rev-parse" "--verify" "--end-of-options" (+ ref "^{commit}")))
+    (raise (UnknownGitRevision "Choose HEAD, a Git branch, or a commit ID from (eval (revisions)).")))
+  (setv result (subprocess.run ["git" "-C" root "rev-parse" "--verify" "--quiet" "--end-of-options" (+ ref "^{commit}")]
+                               :capture-output True :text True))
+  (when (= result.returncode 1)
+    (raise (UnknownGitRevision f"Unknown Git revision '{ref}'. Use (eval (revisions)) to see available branches and commits.")))
+  (when result.returncode (raise (ValueError (.strip result.stderr))))
+  (.strip result.stdout))
 
 (defn pin-work [root branch]
   "Freeze visible working source for CI without touching the operator's index or branch."

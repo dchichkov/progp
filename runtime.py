@@ -18,16 +18,18 @@ def read_reply(result):
 
 
 def sol_client(key, *, prompt_limit=4096, output_limit=1024):
+    instructions = "Emit exactly one Articoder expression in the supplied grammar. Return bare Lisp source."
+
     def invoke(policy, prompt):
         limit = 98304 if policy.get("document_context") else prompt_limit
         if len(prompt.encode()) > limit:
             raise RuntimeError(f"Prompt exceeds the experiment's {limit}-byte limit.")
         payload = {
-            "instructions": "Emit exactly one Articoder expression in the supplied grammar. Return bare Lisp source.",
+            "instructions": instructions,
             "tools": [], "tool_choice": "none", "text": {"format": {"type": "text"}},
             "model": policy["model"], "service_tier": policy["tier"],
             "reasoning": {"effort": policy["effort"]}, "prompt_cache_key": policy["cache_key"],
-            "input": prompt, "store": False, "max_output_tokens": output_limit,
+            "input": prompt, "store": False, "max_output_tokens": min(output_limit, policy.get("output_limit", output_limit)),
         }
         request = Request(
             "https://api.openai.com/v1/responses", data=json.dumps(payload).encode(),
@@ -51,6 +53,7 @@ def sol_client(key, *, prompt_limit=4096, output_limit=1024):
             record_api_item(item)
         return {**call, **read_reply(result)}
 
+    invoke.context_instructions = instructions
     return invoke
 
 

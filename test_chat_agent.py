@@ -1,9 +1,10 @@
 import json
 import sqlite3
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import hy
 from agent_forms import source_of
@@ -78,7 +79,7 @@ class ChatTurnTest(unittest.TestCase):
             args = Path(tmp), "own-thread", "one", "Please fix chat history", []
             self.assertEqual(respond(invoke, *args), "started")
             self.assertEqual(respond(None, *args), "started")
-            start.assert_called_once_with("own-thread", "1", "Fix chat history", "subscription")
+            start.assert_called_once_with("own-thread", "1", "Fix chat history", "subscription", event="one")
             with patch("chat_coding.coding_status", return_value="passed") as status:
                 self.assertEqual(respond(None, Path(tmp), "own-thread", "two", "(code-status)", []), "passed")
                 status.assert_called_once_with("own-thread")
@@ -117,6 +118,77 @@ class ChatTurnTest(unittest.TestCase):
             self.assertIn("No passing edit", result)
             self.assertIn("Invalid edit path", result)
             self.assertEqual(history.history_page("original", {})["data"], [restored])
+
+    def test_status_live_and_resumed_share_the_worker_report(self):
+        import fcntl
+        import chat_coding
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.ROOT", Path(tmp)):
+            home = Path(tmp)
+            mail = home / "mail"
+            history = DesktopHistory(home, coding_mail=mail)
+            thread = {"id": "chat", "name": "repair", "preview": "", "updatedAt": 1, "turns": [], "status": {"type": "idle"}}
+            turn = {"id": "launch", "status": "completed", "startedAt": 1, "items": [{"text": "Started"}]}
+            history.save(thread, turn)
+            job = chat_coding.job_directory("chat", 1)
+            run = job / "run"
+            run.mkdir(parents=True)
+            (job / "request.json").write_text(json.dumps({"base": "abc", "goal": "Repair", "event": "launch"}))
+            report = run / "report.json"
+            report.write_text('{"status":"running"}')
+            with (job / "worker.lock").open("wb") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertIn("Running.", chat_coding.coding_status("chat"))
+                self.assertFalse(chat_coding.refresh_coding_turn(turn, job))
+                restored = history.read("chat", turns=True)
+                self.assertEqual(restored["turns"], [turn])
+                self.assertEqual(history.list({})["data"][0]["status"]["type"], "active")
+                # The report can be final while the worker is still exiting.
+                report.write_text(json.dumps({"status": "passed", "branch": "repair", "commit": "abc"}))
+                self.assertTrue(chat_coding.refresh_coding_turn(turn, job))
+                self.assertEqual(turn["items"][-1]["text"], chat_coding.coding_status("chat"))
+                self.assertEqual(history.read("chat", turns=True)["turns"], [turn])
+                self.assertEqual(history.read("chat")["status"]["type"], "idle")
+            # An abandoned run gets one durable terminal result, including its completion time.
+            report.write_text('{"status":"running"}')
+            self.assertIn("Worker exited", chat_coding.coding_status("chat"))
+            self.assertEqual(json.loads(report.read_text())["status"], "failed")
+            self.assertTrue(chat_coding.refresh_coding_turn(turn, job))
+            self.assertEqual(history.read("chat", turns=True)["turns"], [turn])
+            report.write_text('{"status":')
+            self.assertEqual(chat_coding.run_report(job)["status"], "failed")
+            self.assertEqual(report.with_suffix(".incomplete").read_text(), '{"status":')
+
+    def test_message_id_used_as_git_revision_is_repairable_in_the_same_turn(self):
+        import chat_coding
+        from repo_views import UnknownGitRevision
+        turn_id = "2c341441-7f82-48fc-b3c7-4f6bfbdfb0bd"
+        invalid = f'(code "Fix the board" "{turn_id}")'
+        prompts = []
+        def propose(policy, prompt):
+            prompts.append(prompt)
+            return {"source": invalid if len(prompts) == 1 else '(code "Fix the board")'}
+
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.ROOT", Path(tmp)):
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            mail = Path(tmp) / "mail"
+            # Exercise the real revision resolver, stopping at the worker boundary on success.
+            original = chat_coding.start_coding
+            launch = Mock(return_value="Started: Fix the board")
+            def start(thread, parent, goal, backend, ref=None, *, event=None):
+                if ref is not None:
+                    return original(thread, parent, goal, backend, ref)
+                return launch(thread, parent, goal, backend)
+            with patch("chat_coding.start_coding", side_effect=start):
+                result = respond(propose, mail, "test", turn_id, "Please fix the board", [])
+                self.assertIn("Fix the board", result)
+                self.assertIn("Unknown Git revision", prompts[1])
+                self.assertIn(turn_id, prompts[1].split("Unknown Git revision", 1)[1])
+                self.assertEqual(len(prompts), 2)
+                launch.assert_called_once_with("test", "1", "Fix the board", "subscription")
+                self.assertEqual(respond(None, mail, "test", turn_id, "Please fix the board", []), result)
+                with self.assertRaisesRegex(UnknownGitRevision, "Unknown Git revision"):
+                    respond(None, mail, "test", "explicit", invalid, [])
+                launch.assert_called_once()
 
     def test_model_reply_requires_text_form(self):
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
