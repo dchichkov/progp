@@ -110,6 +110,12 @@
         (.update view {"run-seconds" self.seconds "seconds-left" (round (max 0 (.time-left self)) 3)}))
       view)))
 
+(defn used-tokens []
+  "Return settled charges in the active scope, excluding reservations."
+  (setv budget (.get active))
+  (when (is-not budget None)
+    (with [budget.lock] budget.charged)))
+
 (defn [contextmanager] run-budget [tokens seconds]
   "The host opens this scope once. pmap copies the binding, sharing the ledger."
   (setv token (.set active (RunBudget tokens seconds)))
