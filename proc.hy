@@ -87,15 +87,16 @@
   (.append process._evidence snapshot))
 
 (defclass _AwaitNeed [Need]
-  (defn __init__ [self child]
+  (defn __init__ [self child finish]
     (.__init__ (super) "await-result")
-    (setv self.child child)))
+    (setv self.child child self.finish finish)))
 
 (defclass _ForwardedWait [Suspension]
   "Expose one child request while retaining the waiting parent continuation."
-  (defn __init__ [self parent child]
-    (setv [ident pending] child._wait
-          self._parent parent self._child child
+  (defn __init__ [self parent awaiting]
+    (setv child awaiting.child
+          [ident pending] child._wait
+          self._parent parent self._child child self._awaiting awaiting
           self._ident ident self._pending-child pending
           self.request pending.request self._callee pending._callee))
 
@@ -113,8 +114,8 @@
   (defn _advance [self handler]
     (setv child (_handle-wait self._child self._ident handler self))
     (if (is child._wait None)
-      (self._parent.resume (await-result child))
-      (_ForwardedWait self._parent child)))
+      (self._parent.resume (self._awaiting.finish child))
+      (_ForwardedWait self._parent self._awaiting)))
 
   (defn resume [self value]
     (self._advance (fn [wait] (wait.resume value))))
@@ -142,7 +143,7 @@
     (if (isinstance outcome Suspension)
       (do
         (when (isinstance outcome.request _AwaitNeed)
-          (setv outcome (_ForwardedWait outcome outcome.request.child)))
+          (setv outcome (_ForwardedWait outcome outcome.request)))
         (setv need outcome.request
               ident (str (next _ids))
               request {"id" ident "name" need.name "args" need.args})
@@ -170,17 +171,26 @@
     (raise (RuntimeError "Process has not completed successfully.")))
   process._result)
 
+(defn _await-child [process finish]
+  (when (is-not process._wait None)
+    (_lookup-wait process (get process._wait 0))
+    (return (_AwaitNeed process finish)))
+  (finish process))
+
+(defn _await-completion [process]
+  (_await-child process (fn [child] child)))
+
+(defn _awaited-result [process]
+  (when (and process._evidence (= (get process._evidence -1 "status") "failed"))
+    (raise (RuntimeError (+ "Awaited process failed: " (get process._evidence -1 "error")))))
+  (result process))
+
 (defn await-result [process]
   "Return a completed child's value, or forward its waits through the calling process.
 
   Bind this capability explicitly in a checked program driven by launch.
   While it waits, handle the child's requests through the caller's request IDs."
-  (when (is-not process._wait None)
-    (_lookup-wait process (get process._wait 0))
-    (return (_AwaitNeed process)))
-  (when (and process._evidence (= (get process._evidence -1 "status") "failed"))
-    (raise (RuntimeError (+ "Awaited process failed: " (get process._evidence -1 "error")))))
-  (result process))
+  (_await-child process _awaited-result))
 
 (defn observe [process]
   "Return detached state and evidence, the shared allowance, and process-local usage.
@@ -250,6 +260,16 @@
     (_publish process {"status" "failed" "error" (str reason)})
     (finally (setv process._handling False)))
   process)
+
+(defn fallback-supervisor []
+  "Load the checked supervisor for an ordered list of pinned workers and their arguments."
+  (import prog_library [library])
+  (defn no-workers []
+    (raise (ValueError "Fallback supervisor requires at least one worker.")))
+  (library "fallback-supervisor"
+    {"launch" launch "observe" observe "result" result
+     "await-completion" _await-completion "await-result" await-result
+     "no-workers" no-workers}))
 
 (defn retry-supervisor []
   "Load the checked supervisor for a pinned worker, its arguments, and an attempt limit."

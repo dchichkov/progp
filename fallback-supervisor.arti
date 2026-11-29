@@ -1,0 +1,14 @@
+(defprog fallback-supervisor [workers args]
+  (let [pinned (distinct workers)]
+    (let [try-worker
+          (fn [again index]
+            (let [child (await-completion (launch (get pinned index) args))]
+              (if (= (get (observe child) "status") "failed")
+                (let [next-index (+ index 1)]
+                  (if (< next-index (len pinned))
+                    (again again next-index)
+                    (await-result child)))
+                (result child))))]
+      (if (= (len pinned) 0)
+        (no-workers)
+        (try-worker try-worker 0)))))

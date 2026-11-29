@@ -19,7 +19,11 @@
       (.append seen item)))
   seen)
 
-(setv data { "str" str "subset?" (fn [items available] (.issubset (set items) available)) "+" operator.add "-" operator.sub "*" operator.mul "=" operator.eq "<" operator.lt
+(defn _fallback-supervisor []
+  (import proc)
+  (proc.fallback-supervisor))
+
+(setv data {"fallback-supervisor" _fallback-supervisor "str" str "subset?" (fn [items available] (.issubset (set items) available)) "+" operator.add "-" operator.sub "*" operator.mul "=" operator.eq "<" operator.lt
              "min" min "max" max "nil?" (fn [x] (is x None)) "positive?" (fn [x] (> x 0))
              "dec" (fn [x] (- x 1)) "get" operator.getitem "len" len
              "out-of-fuel" exhausted "map" (fn [f xs] (list (map f xs)))
@@ -29,7 +33,7 @@
 
 (defn library [name [caps None]]
   "Load a checked strategy shipped with this harness. Callers select additional capabilities."
-  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "retry-supervisor"]))
+  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "retry-supervisor" "fallback-supervisor"]))
     (raise (ValueError "Unknown program library entry.")))
   (compile-prog (read-prog (.read-text (/ root (+ name ".arti")))) (| data (or caps {}))))
 
