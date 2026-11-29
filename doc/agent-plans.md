@@ -77,6 +77,19 @@ Desktop runs the submitted form as a coding job. `(code-status)` gives its revie
 
 `changed-files` compares the two pinned Git trees. The same score function works with the existing four-argument researcher. For revision IDs, supply score and cost functions that look up each ID, bind `rank` to `(tie-break score cost)`, and call `(discover incumbent candidates rank rank)` to use that ordering in both trials.
 
+**Give a checked worker a token and time allowance.** In a submitted `defprog`, `(with-budget 100000 25 (fn [] (worker repo goal)))` reserves 100,000 tokens and runs the worker with the earlier of the parent deadline and 25 seconds from scope entry. Pass `None` for seconds to inherit the deadline. The scope returns the worker's result and refunds unused tokens. Use `(with-tokens n thunk fallback)` when you want a fallback in the parent scope: it runs only if the token reservation is denied, not if the admitted worker fails.
+
+**Use the same development loop on Git forks and stored revisions.** `develop` accepts only when its judge returns `None`. Every other result, including `False`, is evidence passed to the editor along with the candidate. Fuel counts edits, not judgments: a rejected candidate with no edits left raises `Edit budget exhausted`.
+
+```lisp
+(defprog choose [repo worker goal]
+  (let [ready? (fn [p] (satisfies? p goal))
+        repair (fn [p] (develop p (fn [v] (if (ready? v) None goal)) worker 1))]
+    (best (pmap repair (fork repo 2)) (fn [p] (if (ready? p) 1 None)))))
+```
+
+Use `choose` as the definition in `run-plan`, with a checked worker and a goal. For SQLite, compile the same form with the bindings from `Space.operations()` plus `best` and a `satisfies?` predicate, and pass a worker that edits stored revisions. The loop is shared; the editing and checks remain backend-specific. Git workers can run concurrently and the host still reruns acceptance and regression checks before publishing. SQLite edits run in input order on the connection's owner thread.
+
 ## Inspect the work
 
 A coder can bind a work value, pass it to another agent, or use it as repair evidence. This definition asks for the first three backlog entries and the guidelines at the revision it is working on.

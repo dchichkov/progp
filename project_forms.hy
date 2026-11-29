@@ -19,7 +19,8 @@
 
 (defn _read-checked-edits [text]
   (setv form (read-form text))
-  (when (and (_tagged form 'edits) (any (map _checked-edit-entry (cut form 1 None))))
+  (when (and (or (_tagged form 'edits) (_tagged form 'amend))
+             (any (map _checked-edit-entry (cut form 1 None))))
     form))
 
 (defn read-response [text [mail False] [agents False] [lists False] [project-edits False]]
@@ -48,11 +49,18 @@
     (raise (ValueError "Expected a nonempty text literal.")))
   (str value))
 
+(defclass UnknownContextFiles [ValueError]
+  (defn __init__ [self paths]
+    (.__init__ (super) "Unknown context file.")
+    (setv self.paths paths)))
+
 (defn context-paths [paths entries]
   (when (not (and (isinstance paths List) (<= 1 (len paths) 6)))
     (raise (ValueError "Select one to six tracked context files.")))
-  (setv paths (list (dict.fromkeys (map literal paths))))
-  (when (not (<= (set paths) (set entries))) (raise (ValueError "Unknown context file.")))
+  (setv paths (list (dict.fromkeys (map literal paths)))
+        tracked (set entries)
+        unknown (lfor path paths :if (not (in path tracked)) path))
+  (when unknown (raise (UnknownContextFiles unknown)))
   paths)
 
 (defn milestone [form entries]
@@ -137,11 +145,23 @@
   (setv (get pending name) result)
   name)
 
-(defn edits [form root selected test-name * [allow-tests False]]
-  (when (not (and (isinstance form Expression) (<= 2 (len form) 13) (= (get form 0) 'edits)))
-    (raise (ValueError "Expected (edits change ...) with one to twelve changes.")))
-  (setv pending {} structural (set))
-  (for [change (cut form 1 None)]
+(defn edits [form root selected test-name * [allow-tests False] [prior None]]
+  (setv amend? (_tagged form 'amend))
+  (when (and amend? (not (_tagged prior 'edits)))
+    (raise (ValueError "An amendment requires a preceding CI-failed edit.")))
+  (when (not (and (isinstance form Expression) (<= 2 (len form) 13)
+                  (or amend? (= (get form 0) 'edits))))
+    (raise (ValueError (if amend? "Expected (amend change ...) with one to twelve changes."
+                                 "Expected (edits change ...) with one to twelve changes."))))
+  ;; Replay the prior edit from the restored base so both sets of changes use the same validation.
+  (setv pending {} structural (set) prior-created (set)
+        entries (cut form 1 None) prior-count 0)
+  (when amend?
+    (setv prior-count (- (len prior) 1))
+    (when (> (+ prior-count (len entries)) 12)
+      (raise (ValueError "A candidate may contain at most twelve changes across edits and amend.")))
+    (setv entries [#* (cut prior 1 None) #* entries]))
+  (for [[index change] (enumerate entries)]
     (when (_tagged change 'edit-form)
       (.add structural (_edit-form change root selected pending test-name))
       (continue))
@@ -162,8 +182,11 @@
     (setv args (list (map str args)))
     (if create?
       (do (when (or (.exists path) (in name pending)) (raise (ValueError f"Path already exists: {name}")))
-          (setv (get pending name) (get args 0)))
-      (do (when (not (in name selected)) (raise (ValueError f"Select {name} before replacing text.")))
+          (setv (get pending name) (get args 0))
+          (when (< index prior-count) (.add prior-created name)))
+      (do (when (not (or (in name selected)
+                         (and (>= index prior-count) (in name prior-created))))
+            (raise (ValueError f"Select {name} before replacing text.")))
           (setv source (if (in name pending) (get pending name) (.decode (.read-bytes path)))
                 [old new] args)
           (setv matches (.count source old))

@@ -42,13 +42,20 @@
       (.reset _active-usage usage-token)
       (.reset active budget-token))))
 
+(defclass InsufficientTokens [ValueError]
+  "The requested reservation exceeds the available tokens.")
+
 (defclass RunBudget []
   (defn __init__ [self tokens seconds * [parent None]]
     (for [n [tokens seconds]]
       (when (and (is-not n None) (not (and (is (type n) int) (> n 0))))
         (raise (ValueError "Run budgets must be positive integers."))))
-    (setv self.tokens tokens self.seconds (if parent parent.seconds seconds)
-          self.start (if parent parent.start (monotonic))
+    (setv start (if (and parent (is seconds None)) parent.start (monotonic)))
+    ;; Keep the start and duration of the earlier deadline together.
+    (when (and parent (is-not parent.seconds None)
+               (or (is seconds None) (>= seconds (- parent.seconds (- start parent.start)))))
+      (setv seconds parent.seconds start parent.start))
+    (setv self.tokens tokens self.seconds seconds self.start start
           self.held 0 self.charged 0 self.lock (if parent parent.lock (Lock))
           self.parent parent self.closed False)
     (when parent
@@ -69,7 +76,7 @@
           (raise (ValueError "Run token budget allocation is closed.")))
         (setv scope scope.parent))
       (when (and (is-not self.tokens None) (> (+ n self.held self.charged) self.tokens))
-        (raise (ValueError f"Run token budget cannot reserve {n} tokens ({(- self.tokens self.held self.charged)} available).")))
+        (raise (InsufficientTokens f"Run token budget cannot reserve {n} tokens ({(- self.tokens self.held self.charged)} available).")))
       (+= self.held n)))
 
   (defn _allocation-hold [self]
@@ -106,21 +113,32 @@
         (.update view {"run-seconds" self.seconds "seconds-left" (round (max 0 (.time-left self)) 3)}))
       view)))
 
+(defn used-tokens []
+  "Return settled charges in the active scope, excluding reservations."
+  (setv budget (.get active))
+  (when (is-not budget None)
+    (with [budget.lock] budget.charged)))
+
 (defn [contextmanager] run-budget [tokens seconds]
   "The host opens this scope once. pmap copies the binding, sharing the ledger."
   (setv token (.set active (RunBudget tokens seconds)))
   (try (yield (.get active)) (finally (.reset active token))))
 
-(defn [contextmanager] allocate [tokens]
-  "Hold a child token allowance from the active budget for this host scope."
+(defn [contextmanager] allocate [tokens * [seconds None]]
+  "Hold child tokens and optionally shorten the active deadline for this host scope."
   (setv parent (.get active))
   (when (is parent None)
     (raise (ValueError "Token allocation requires an active run budget.")))
-  (setv child (RunBudget tokens None :parent parent))
+  (setv child (RunBudget tokens seconds :parent parent))
   (try
     (setv token (.set active child))
     (try (yield child) (finally (.reset active token)))
     (finally (._close-allocation child))))
+
+(defn remaining-seconds []
+  "Observe the active deadline without enforcing it."
+  (setv budget (.get active) left (when budget (.time-left budget)))
+  (when (is-not left None) (max 0 left)))
 
 (defn time-limit [[maximum None]]
   (setv budget (.get active) left (when budget (.time-left budget)))
@@ -130,7 +148,7 @@
 
 (defn [contextmanager] model-reservation [invoke policy prompt [stage None]]
   (setv budget (.get active) ledger (.get _active-usage)
-        metered (and (is-not budget None) (is-not budget.tokens None)))
+        metered (is-not budget None))
   (when (and (not metered) (is ledger None)) (yield {}) (return))
   (setv instructions (getattr (getattr invoke "invoke" invoke) "context_instructions" "")
         projected (+ (estimate (+ (len (.encode prompt)) (len (.encode instructions))))

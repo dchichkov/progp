@@ -1,9 +1,15 @@
-"""Portable checkpoints for a single root frame at a direct host call.
+"""Portable checkpoints for a pending host call in a checked computation.
 
-Locals and request arguments are JSON scalars and acyclic lists. Stack slots
-can also hold the root itself or named host capabilities. List aliases among
+A checked call chain pins each program source and call site. All frames share
+one remaining fuel counter and one list table. A call through a lexical slot
+pins its stored callee by exact revision ID. Existing two-frame formats are unchanged.
+
+Locals and request arguments are JSON scalars and acyclic lists. Stored-call
+checkpoints also allow revision handles in locals and stack slots. Stack slots
+can hold the root itself or named host capabilities. List aliases among
 these values survive round trips. Capability maps contain host callables or
-JSON scalars; callable aliases must have the same shape after rebinding.
+JSON scalars, plus the directly named helper in a nested caller's map.
+Callable aliases must have the same shape after rebinding.
 The codec checks structure and compatibility, not authenticity or host
 behavior. Use an integrity-checked store for the payload and simulator state.
 """
@@ -13,9 +19,13 @@ behavior. Use an integrity-checked store for the payload and simulator state.
 (import math [isfinite])
 (import types [MappingProxyType])
 (import hy.models [Symbol])
-(import prog_eval [Need Suspension _Closure _call-frame])
+(import prog_eval [Need Suspension _Closure _as-closure _call-frame])
 
 (setv _version 1
+      _nested-version 2
+      _stored-version 3
+      _chain-version 4
+      _stored-chain-version 5
       _depth-limit 64
       _data-limit 1048576
       _fields #{"version" "program" "source_hash" "initial_fuel" "fuel"
@@ -62,22 +72,27 @@ behavior. Use an integrity-checked store for the payload and simulator state.
   (when (is-not (type value) list) (_fail message))
   value)
 
-(defn _profile [program]
+(defn _check-program [program]
   (when (not (and (is (type program) _Closure) (is-not program.form None)))
-    (_fail "expected a compiled root program."))
+    (_fail "expected a compiled program.")))
+
+(defn _profile [program [helper None]]
+  (_check-program program)
   (when (any (gfor [op _] program._code (= op "closure")))
     (_fail "nested closures are not supported."))
   (setv caps (get program._env 0) shape [] host-names {})
   (for [name (sorted caps)]
     (setv value (get caps name))
     (cond
+      (and (is-not helper None) (is value helper))
+      (.append shape [name "checked"])
       (and (callable value) (is-not (type value) _Closure))
       (.append shape [name "host" (.setdefault host-names (id value) name)])
       (_scalar value) (.append shape [name (getattr (type value) "__name__") value])
       True (_fail (+ "unsupported capability value: " name))))
   #(caps shape host-names))
 
-(defn _position [program caps pc]
+(defn _position [program caps pc [allow-local False]]
   ;; Compile-time control flow is forward-only in a single frame. Walk its
   ;; shapes without executing any op. Both arms join with the same layout.
   (setv code program._code)
@@ -97,8 +112,9 @@ behavior. Use an integrity-checked store for the payload and simulator state.
         (setv [name scope] scope)
         (.append names name))
       (.reverse names)
-      (when (or (in cap names) (in cap program._params) (= cap program._name)
-                (not (and (in cap caps) (callable (get caps cap)))))
+      (setv local (or (in cap names) (in cap program._params)))
+      (when (not (if local allow-local
+                     (and (!= cap program._name) (in cap caps) (callable (get caps cap)))))
         (_fail "application does not name an unshadowed host capability."))
       (return #((- height arity 1) names spent cap (_source-text form))))
     (setv [op arg] (get code i) next (+ i 1) branch None)
@@ -195,30 +211,293 @@ behavior. Use an integrity-checked store for the payload and simulator state.
   (when (not (and (is (type name) str) name))
     (_fail "invalid request name.")))
 
-(defn freeze [pending program]
-  "Copy a pending continuation to JSON data without consuming it."
-  (when (is-not (type pending) Suspension) (_fail "expected a suspension."))
-  (setv [budget [[code pc env fuel] stack callers]] (pending._continuation)
-        [caps shape host-names] (_profile program))
-  (when callers (_fail "caller frames are not supported."))
-  (when (or (is-not code program._code) (!= fuel program._fuel))
-    (_fail "suspension does not belong to the supplied root program."))
-  (setv [height names spent cap site] (_position program caps pc)
-        remaining (get budget 0)
-        request pending.request)
-  (_fuel remaining program spent)
-  (when (or (!= (len stack) height) (is-not pending._callee (get caps cap)))
-    (_fail "suspended application does not match the root call site."))
+(defn _plain-request [pending]
+  (setv request pending.request)
   (when (or (is-not (type request) Need) (is-not (type request.args) tuple))
     (_fail "invalid Need request."))
   (_request-name request.name)
-  (setv rows [] pack (_packer rows)
+  request)
+
+(defn _pack-stack [stack program hosts pack]
+  (lfor value stack
+    (cond
+      (is value program) ["self"]
+      (in (id value) hosts) ["host" (get hosts (id value))]
+      True (pack value))))
+
+(defn _layout [program position shape hosts]
+  (setv [height names spent cap site] position)
+  #(height names spent cap
+    [program._name (_source-hash program) program._fuel shape cap site] hosts))
+
+(defn _checked-layouts [program pcs [read-slot None]]
+  ;; Follow compiled bindings, using the caller's lexical slot for stored callees.
+  (setv layouts [] stored False)
+  (for [[index pc] (enumerate pcs)]
+    (_check-program program)
+    (setv caps (get program._env 0)
+          caller (< (+ index 1) (len pcs))
+          [position slot] (if (and caller (is-not read-slot None))
+                            (_stored-caller program pc)
+                            #((_position program caps pc) None))
+          direct (is slot None)
+          callee (if direct
+                   (get caps (get position 3))
+                   (_stored-helper (read-slot index program (get position 1) slot))))
+    (when (and caller (is-not (type callee) _Closure))
+      (_fail "return site does not name a checked helper."))
+    (when (not direct) (setv stored True))
+    (setv [_ shape hosts] (_profile program (if (and caller direct) callee None)))
+    (.append layouts #(program (_layout program position shape hosts)))
+    (when caller (setv program callee)))
+  #(layouts callee stored))
+
+(defn _nested-layouts [program caller-pc pc]
+  (setv [layouts _ _] (_checked-layouts program [caller-pc pc])
+        [[_ caller] [helper active]] layouts)
+  #(helper caller active))
+
+(defn _host-aliases [caller active]
+  (setv helper-hosts (get active 5))
+  (lfor [key name] (.items (get caller 5)) :if (in key helper-hosts)
+    [name (get helper-hosts key)]))
+
+;; Version 3 pins a stored callee through its lexical slot at the caller's
+;; return site. Direct revision values in frame locals and slots travel by ID.
+(defn _stored-caller [program pc]
+  (_check-program program)
+  (setv site (_position program (get program._env 0) pc True)
+        bindings (+ (list program._params) (get site 1))
+        slots (dfor [index name] (enumerate bindings) name index))
+  #(site (.get slots (get site 3))))
+
+(defn _revision-wire [value]
+  (import prog_store [stored-revision?])
+  (when (stored-revision? value) {"revision" value.id}))
+
+(defn _revision-reader [resolve]
+  (import prog_store [stored-revision?])
+  (when (not (callable resolve)) (_fail "a stored revision resolver is required."))
+  (setv resolved {})
+  (defn read-ref [wire]
+    (when (not (and (is (type wire) dict) (= (set wire) #{"revision"})
+                    (is (type (get wire "revision")) str) (get wire "revision")))
+      (_fail "invalid stored revision reference."))
+    (setv ident (get wire "revision"))
+    (when (not (in ident resolved))
+      (setv revision (resolve ident))
+      (when (not (and (stored-revision? revision) (= revision.id ident)))
+        (_fail "resolver did not return the pinned stored revision."))
+      (setv (get resolved ident) revision))
+    (get resolved ident))
+  read-ref)
+
+(defn _stored-helper [revision]
+  (when (is (_revision-wire revision) None)
+    (_fail "lexical call does not name a stored revision."))
+  (_as-closure revision))
+
+(defn _stored-layouts [program site revision pc]
+  (setv helper (_stored-helper revision)
+        [_ root-shape root-hosts] (_profile program)
+        [caps shape hosts] (_profile helper))
+  #(helper (_layout program site root-shape root-hosts)
+    (_layout helper (_position helper caps pc) shape hosts)))
+
+(defn _frame-wire [program frame slots layout pack [stored False]]
+  (setv [code pc env fuel] frame)
+  (when (or (is-not code program._code) (!= fuel program._fuel))
+    (_fail "suspended frame does not belong to the pinned program."))
+  (setv hosts (get layout 5))
+  [pc (get layout 4)
+   (lfor value (_locals program env (get layout 1))
+     (or (and stored (_revision-wire value)) (pack value)))
+   (if stored
+     (lfor value slots
+       (or (_revision-wire value) (get (_pack-stack [value] program hosts pack) 0)))
+     (_pack-stack slots program hosts pack))])
+
+(defn _check-chain-size [frames]
+  ;; The wire's frame array is flat, so the JSON nesting limit cannot bound it.
+  (when (not (<= 3 (len frames) _depth-limit))
+    (_fail "invalid checked frame count.")))
+
+(defn _chain-fuel [remaining program layouts]
+  (_fuel remaining program (sum (gfor [_ layout] layouts (get layout 2)))))
+
+(defn _chain-aliases [layouts]
+  ;; Number host identities by first occurrence, including nonadjacent frames.
+  (setv ids {})
+  (lfor [_ layout] layouts
+    (lfor key (get layout 5) (.setdefault ids key (len ids)))))
+
+(defn _freeze-chain [pending program budget frames stack]
+  (_check-chain-size frames)
+  (defn read-slot [index owner names slot]
+    (get (_locals owner (get frames index 2) names) slot))
+  (setv [layouts callee stored] (_checked-layouts program
+    (lfor frame frames (get frame 1)) read-slot)
+        remaining (get budget 0))
+  (when (or (is-not pending._callee callee)
+            (!= (len stack) (sum (gfor [_ layout] layouts (get layout 0)))))
+    (_fail "suspended application does not match the checked call chain."))
+  (_chain-fuel remaining program layouts)
+  (setv request (_plain-request pending) rows [] pack (_packer rows)
+        wires [] offset 0)
+  (for [[[owner layout] frame] (zip layouts frames)]
+    (setv end (+ offset (get layout 0)))
+    (.append wires (_frame-wire owner frame (cut stack offset end) layout pack stored))
+    (setv offset end))
+  (_copy-json {"version" (if stored _stored-chain-version _chain-version)
+               "fuel" remaining "frames" wires
+               "host_aliases" (_chain-aliases layouts)
+               "request" [request.name (lfor value request.args (pack value))]
+               "lists" rows}
+              [_data-limit] 0))
+
+(defn _freeze-nested [pending program budget frame stack callers]
+  (when (> (len callers) 1)
+    (return (_freeze-chain pending program budget (+ (list callers) [frame]) stack)))
+  (setv caller-frame (get callers 0)
+        caller-pc (get caller-frame 1)
+        pc (get frame 1)
+        [site slot] (_stored-caller program caller-pc)
+        stored (is-not slot None))
+  (setv [helper caller active]
+    (if stored
+      (_stored-layouts program site
+        (get (_locals program (get caller-frame 2) (get site 1)) slot) pc)
+      (_nested-layouts program caller-pc pc))
+    split (get caller 0)
+    remaining (get budget 0))
+  (when (or (!= (len stack) (+ split (get active 0)))
+            (is-not pending._callee (get (get helper._env 0) (get active 3))))
+    (_fail "suspended application does not match the two call sites."))
+  (_fuel remaining program (+ (get caller 2) (get active 2)))
+  (setv request (_plain-request pending) rows [] pack (_packer rows))
+  (_copy-json {"version" (if stored _stored-version _nested-version) "fuel" remaining
+               "caller" (_frame-wire program caller-frame (cut stack 0 split) caller pack stored)
+               "helper" (_frame-wire helper frame (cut stack split None) active pack stored)
+               "host_aliases" (_host-aliases caller active)
+               "request" [request.name (lfor value request.args (pack value))]
+               "lists" rows}
+              [_data-limit] 0))
+
+(defn _wire-frame [wire]
+  (when (!= (len (_array wire "invalid frame.")) 4) (_fail "invalid frame."))
+  wire)
+
+(defn _wire-local [wire slot]
+  (setv values (_array (get wire 2) "invalid frame locals."))
+  (when (or (is slot None) (>= slot (len values)))
+    (_fail "missing lexical slot for the stored callee."))
+  (get values slot))
+
+(defn _restore-frame [program wire layout rows [read-ref None]]
+  (setv [pc _ values slots] wire
+        [height names _ _ _ host-names] layout
+        arity (len program._params))
+  (when (or (!= (len (_array values "invalid frame locals.")) (+ arity (len names)))
+            (!= (len (_array slots "invalid frame stack.")) height))
+    (_fail "invalid frame layout."))
+  (defn revision-ref? [item]
+    (and (is-not read-ref None) (is (type item) dict) (in "revision" item)))
+  (setv values (lfor value values
+                 (if (revision-ref? value) (read-ref value) (_unpack value rows)))
+        [code _ env fuel] (_call-frame program (cut values 0 arity))
+        caps (get program._env 0)
+        hosts (dfor name (.values host-names) name (get caps name)))
+  (for [[name value] (zip names (cut values arity None))]
+    (setv env #((MappingProxyType {name value}) env)))
+  #(#(code pc env fuel)
+    (lfor item slots
+      (if (revision-ref? item) (read-ref item) (_stack-value item program hosts rows)))))
+
+(defn _check-frame-pin [wire layout]
+  (setv pin (get wire 1))
+  (when (or (!= pin (get layout 4)) (is-not (type (get pin 2)) int))
+    (_fail "program or call site mismatch.")))
+
+(defn _restore-request [data]
+  (setv request (_array (get data "request") "invalid request."))
+  (when (!= (len request) 2) (_fail "invalid request."))
+  (setv [name args] request)
+  (_request-name name)
+  (setv rows (_restore-lists (get data "lists"))
+        args (lfor item (_array args "invalid request arguments.") (_unpack item rows)))
+  #((Need name #* args) rows))
+
+(defn _thaw-chain [data program resolve-revision]
+  (setv wires (_array (get data "frames") "invalid frames.")
+        remaining (get data "fuel")
+        stored (= (get data "version") _stored-chain-version))
+  (_check-chain-size wires)
+  (setv pcs (lfor wire wires (get (_wire-frame wire) 0))
+        read-ref (if stored (_revision-reader resolve-revision) None))
+  (defn read-slot [index _owner _names slot]
+    (read-ref (_wire-local (get wires index) slot)))
+  (setv [layouts callee has-stored] (_checked-layouts program pcs
+    (if stored read-slot None)))
+  (when (and stored (not has-stored))
+    (_fail "stored call chain does not contain a lexical stored call."))
+  (for [[wire [_ layout]] (zip wires layouts)]
+    (_check-frame-pin wire layout))
+  (when (!= (json.dumps (get data "host_aliases")) (json.dumps (_chain-aliases layouts)))
+    (_fail "host aliases across frames do not match."))
+  (_chain-fuel remaining program layouts)
+  (setv [request rows] (_restore-request data) frames [] stack [])
+  (for [[wire [owner layout]] (zip wires layouts)]
+    (setv [frame slots] (_restore-frame owner wire layout rows read-ref))
+    (.append frames frame)
+    (.extend stack slots))
+  (setv active (.pop frames))
+  (Suspension request [remaining] #(active stack frames) callee))
+
+(defn _thaw-nested [data program resolve-revision]
+  (setv caller-wire (_wire-frame (get data "caller"))
+        helper-wire (_wire-frame (get data "helper"))
+        caller-pc (get caller-wire 0)
+        pc (get helper-wire 0)
+        remaining (get data "fuel")
+        read-ref None)
+  (setv [helper caller active]
+    (if (= (get data "version") _stored-version)
+      (do
+        (setv [site slot] (_stored-caller program caller-pc)
+              value (_wire-local caller-wire slot)
+              read-ref (_revision-reader resolve-revision))
+        (_stored-layouts program site (read-ref value) pc))
+      (_nested-layouts program caller-pc pc)))
+  (_check-frame-pin caller-wire caller)
+  (_check-frame-pin helper-wire active)
+  (when (!= (get data "host_aliases") (_host-aliases caller active))
+    (_fail "host aliases across frames do not match."))
+  (_fuel remaining program (+ (get caller 2) (get active 2)))
+  (setv [request rows] (_restore-request data)
+        [caller-frame caller-slots] (_restore-frame program caller-wire caller rows read-ref)
+        [frame slots] (_restore-frame helper helper-wire active rows read-ref))
+  (Suspension request [remaining]
+    #(frame (+ caller-slots slots) [caller-frame])
+    (get (get helper._env 0) (get active 3))))
+
+(defn freeze [pending program]
+  "Copy a pending continuation to JSON data without consuming it."
+  (when (is-not (type pending) Suspension) (_fail "expected a suspension."))
+  (setv [budget [frame stack callers]] (pending._continuation))
+  (when callers (return (_freeze-nested pending program budget frame stack callers)))
+  (setv [code pc env fuel] frame
+        [caps shape host-names] (_profile program))
+  (when (or (is-not code program._code) (!= fuel program._fuel))
+    (_fail "suspension does not belong to the supplied root program."))
+  (setv [height names spent cap site] (_position program caps pc)
+        remaining (get budget 0))
+  (_fuel remaining program spent)
+  (when (or (!= (len stack) height) (is-not pending._callee (get caps cap)))
+    (_fail "suspended application does not match the root call site."))
+  (setv request (_plain-request pending)
+        rows [] pack (_packer rows)
         locals-wire (lfor value (_locals program env names) (pack value))
-        stack-wire (lfor value stack
-                     (cond
-                       (is value program) ["self"]
-                       (in (id value) host-names) ["host" (get host-names (id value))]
-                       True (pack value)))
+        stack-wire (_pack-stack stack program host-names pack)
         args-wire (lfor value request.args (pack value)))
   (_copy-json {"version" _version "program" program._name
                "source_hash" (_source-hash program) "initial_fuel" program._fuel
@@ -228,9 +507,19 @@ behavior. Use an integrity-checked store for the payload and simulator state.
                "locals" locals-wire "stack" stack-wire "lists" rows}
               [_data-limit] 0))
 
-(defn thaw [payload program]
-  "Validate a checkpoint and create a new thread-owned continuation without running it."
+(defn thaw [payload program [resolve-revision None]]
+  "Validate and reopen a continuation without running it. Resolve stored references by exact ID."
   (setv data (_copy-json payload [_data-limit] 0))
+  (when (and (is (type data) dict)
+             (= (set data) #{"version" "fuel" "frames" "host_aliases" "request" "lists"})
+             (is (type (get data "version")) int)
+             (in (get data "version") #(_chain-version _stored-chain-version)))
+    (return (_thaw-chain data program resolve-revision)))
+  (when (and (is (type data) dict)
+             (= (set data) #{"version" "fuel" "caller" "helper" "host_aliases" "request" "lists"})
+             (is (type (get data "version")) int)
+             (in (get data "version") #(_nested-version _stored-version)))
+    (return (_thaw-nested data program resolve-revision)))
   (when (not (and (is (type data) dict) (= (set data) _fields)))
     (_fail "invalid payload fields."))
   (when (not (and (is (type (get data "version")) int) (= (get data "version") _version)))

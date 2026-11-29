@@ -45,9 +45,17 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     "Whether this suspension still has an unused continuation."
     (bool self._pending))
 
-  (defn _continuation [self [consume False]]
+  (defn _check-owner [self]
     (when (is-not (current-thread) self._owner)
-      (raise (RuntimeError "This suspension belongs to another thread.")))
+      (raise (RuntimeError "This suspension belongs to another thread."))))
+
+  (defn _discard [self]
+    ;; Unlike resuming, discarding is safe during another checked invocation.
+    (self._check-owner)
+    (.clear self._pending))
+
+  (defn _continuation [self [consume False]]
+    (self._check-owner)
     (when (is-not (getattr _invocation "budget" None) None)
       (raise (RuntimeError "Cannot resume during an active program invocation.")))
     (try
@@ -72,6 +80,15 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
           [budget [caller stack callers]] (self._continuation True))
     (.append callers caller)
     (_with-budget budget _evaluate budget True #(callee stack callers))))
+
+(defn _start-process [program #* args]
+  ;; Each process gets a separate VM; a nested one shares its caller's fuel.
+  (setv closure (_as-closure program))
+  (when (is closure None)
+    (raise (TypeError "start expects a checked program.")))
+  (if (is (getattr _invocation "budget" None) None)
+    (_with-budget [closure._fuel] _run closure args True)
+    (_run closure args True)))
 
 (defn _with-budget [budget run #* args]
   ;; Only entered when there is no active invocation on this thread.
@@ -223,8 +240,14 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (_compile-expr (get body -1) scope code))
     (_emit code "constant" None)))
 
-(defn _compile-body [body scope]
-  (setv code [])
+(defclass _Code [list]
+  "Instruction buffer with compile-time context; only its instructions are kept."
+  (defn __init__ [self resolve-revision]
+    (.__init__ (super))
+    (setv self.resolve-revision resolve-revision)))
+
+(defn _compile-body [body scope [resolve-revision None]]
+  (setv code (_Code resolve-revision))
   (_sequence body scope code)
   (_emit code "return")
   (tuple code))
@@ -254,6 +277,13 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (setv head (get node 0)
             tag (if (is (type head) Symbol) (str head) None))
       (cond
+        (and (= tag "stored-revision") (is-not code.resolve-revision None)
+             (not (in tag scope)))
+        (do
+          (when (not (and (= (len node) 2) (is (type (get node 1)) String)))
+            (raise (ValueError "stored-revision takes one literal revision ID string.")))
+          (_emit code "constant" (code.resolve-revision (str (get node 1)))))
+
         (= tag "quote")
         (do
           (when (!= (len node) 2) (raise (ValueError "quote takes one form.")))
@@ -277,8 +307,8 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
         (do
           (when (< (len node) 3) (raise (ValueError "fn needs parameters and a body.")))
           (setv params (_parameters (get node 1))
-                body (_compile-body (cut node 2 None) (.union scope params)))
-          (_emit code "closure" #(params body)))
+                body (_compile-body (cut node 2 None) (.union scope params) code.resolve-revision))
+          (_emit code "closure" #(params body node)))
 
         (= tag "let")
         (do
@@ -328,6 +358,79 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (return (if (is (type runner) _Closure) runner None))))
   None)
 
+(defn _free-names [code params]
+  (setv names (set))
+  (defn visit [code bound]
+    ;; Each compiled branch balances its lexical bindings, so a linear
+    ;; scan sees the right scope without evaluating either branch.
+    (for [[op operand] code]
+      (cond
+        (= op "load") (when (not (in operand bound)) (.add names operand))
+        (= op "bind") (.append bound operand)
+        (= op "unbind") (when operand (setv bound (cut bound 0 (- operand))))
+        (= op "closure")
+        (do
+          (setv [params body _] operand)
+          (visit body (+ bound (list params)))))))
+  (visit code (list params))
+  names)
+
+(defn _source-form [node]
+  (setv kind (type node))
+  (cond
+    (is kind Expression) (+ "(" (.join " " (map _source-form node)) ")")
+    (is kind List) (+ "[" (.join " " (map _source-form node)) "]")
+    (is kind String) (hy.repr (str node))
+    (is kind Integer) (str (int node))
+    (is kind Symbol) (str node)
+    True (raise (TypeError "Cannot render an unchecked form."))))
+
+(defn closure-source [closure [name None]]
+  "Export a returned checked fn as defprog source, optionally under a given name.
+
+  Compile (defprog make-adder [offset] (fn [x] (+ x offset))) with +
+  supplied as a capability. Calling make-adder with 7 gives a live fn
+  that returns 12 on input 5. Exporting that fn gives:
+
+    (defprog exported-closure [x] (let [offset 7] (+ x offset)))
+
+  Pass this text to read-prog and compile-prog in a fresh environment
+  supplying +, and the resulting program still returns 12 on input 5.
+  Only referenced lexical integers and strings are retained. Supply any
+  capabilities and any stored-revision resolver separately at compile time.
+  "
+  (when (not (and (is (type closure) _Closure) (is closure._name None)))
+    (raise (TypeError "closure-source expects a returned checked fn.")))
+  (setv free (_free-names closure._code closure._params) bindings [])
+  (for [capture (sorted free)]
+    (setv env closure._env)
+    ;; The last frame holds capabilities, not lexical captures.
+    (while (is-not (get env 1) None)
+      (setv [frame env] env)
+      (when (in capture frame)
+        (setv value (get frame capture))
+        (when (not (in (type value) #(int str)))
+          (raise (TypeError (+ "Cannot export lexical capture: " capture))))
+        (.extend bindings [capture (if (is (type value) str) (hy.repr value) (str value))])
+        (break))))
+  (cond
+    (is name None)
+    (do
+      (setv name "exported-closure" suffix 0)
+      (while (in name free)
+        (setv suffix (+ suffix 1) name (.format "exported-closure-{}" suffix))))
+    (not (and (is (type name) str) (_binding-spelling name)))
+    (raise (ValueError "Expected a checked program name."))
+    ;; A recursive binding can also shadow the literal stored-revision form.
+    (or (in name free) (= name "stored-revision"))
+    (raise (ValueError (+ "Export name would shadow a reference: " name))))
+  (setv body (.join " " (map _source-form (cut closure.form 2 None))))
+  (when bindings
+    (setv body (.format "(let [{}] {})" (.join " " bindings) body)))
+  (setv source (.format "(defprog {} [{}] {})" name (.join " " closure._params) body))
+  (read-prog source)
+  source)
+
 (defn start [program #* args]
   "Run a checked program to a result or a Suspension.
 
@@ -336,10 +439,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   "
   (when (is-not (getattr _invocation "budget" None) None)
     (raise (RuntimeError "Cannot start during an active program invocation.")))
-  (setv closure (_as-closure program))
-  (when (is closure None)
-    (raise (TypeError "start expects a checked program.")))
-  (_with-budget [closure._fuel] _run closure args True))
+  (_start-process program #* args))
 
 (defn _call-frame [closure args]
   (when (!= (len args) (len closure._params))
@@ -384,8 +484,8 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (= op "unbind") (for [_ (range operand)] (setv env (get env 1)))
       (= op "closure")
       (do
-        (setv [params body] operand)
-        (.append stack (_Closure params body env fuel)))
+        (setv [params body form] operand)
+        (.append stack (_Closure params body env fuel :form form)))
       (= op "apply")
       (do
         (setv arity (get operand 0)
@@ -411,12 +511,14 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
         (return (.pop stack)))
       True (raise (RuntimeError "Invalid evaluator instruction.")))))
 
-(defn compile-prog [form caps [fuel 4096]]
+(defn compile-prog [form caps [fuel 4096] [resolve-revision None]]
   "Check a Hy defprog form, then return a callable exposing it as .form.
 
   The capability mapping is snapshotted. Vectors evaluate to Python lists;
   quote returns inert Hy models. Fuel is shared by checked calls within one
   invocation. A closure called independently starts with its configured fuel.
+  When a revision resolver is supplied, an unbound stored-revision in operator
+  position takes a literal ID string and embeds the resolver's result.
   "
   (when (not (and (is (type fuel) int) (>= fuel 0)))
     (raise (ValueError "fuel must be a nonnegative integer.")))
@@ -429,6 +531,6 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (raise (ValueError "Each capability key must be a valid string name.")))
     (setv (get values key) value))
   (setv scope (.union (set values) params [name])
-        code (_compile-body body scope)
+        code (_compile-body body scope resolve-revision)
         env #((MappingProxyType values) None))
   (_Closure params code env fuel name form))

@@ -3,15 +3,24 @@
 Space operations that touch SQLite belong to the connection owner. A pinned
 Revision contains only immutable revision data and a compiled callable; it
 never consults the connection or the active route when invoked.
+
+In Space source, a literal stored-revision reference yields a checked callable.
+Commit and load resolve literal IDs, including transitive references, in the
+same store without consulting active routes. Missing dependencies fail before
+execution, and the compiled caller works after the connection closes. An
+existing lexical or capability binding named stored-revision still takes
+precedence. This pins the referenced checked revisions, not the behavior of
+host capabilities, whose bindings come from the Space compiling them.
 """
 
 (import threading)
+(import contextvars [copy_context])
 (import collections [namedtuple])
 (import types [MappingProxyType])
 (import weakref [WeakValueDictionary])
 
 (import hy releases)
-(import prog_eval [compile-prog read-prog _signature _register-checked-wrapper])
+(import prog_eval [compile-prog read-prog closure-source _signature _register-checked-wrapper])
 (import releases [replace-subtree])
 
 
@@ -71,9 +80,24 @@ never consults the connection or the active route when invoked.
     (when (is-not (threading.current-thread) self._owner)
       (raise (RuntimeError "This SQLite program space belongs to another thread."))))
 
-  (defn _compile [self form]
-    ;; Give the compiler its own copy of the frozen capability bindings.
-    (compile-prog form (dict self._caps)))
+  (defn _revision-resolver [self]
+    ;; Share dependencies within one compilation, not across separate loads.
+    (setv pinned {} loading (set))
+    (defn resolve [ident]
+      (when (in ident loading)
+        (raise (ValueError (+ "Cyclic stored revision dependency: " ident))))
+      (when (not (in ident pinned))
+        (.add loading ident)
+        (try
+          (setv (get pinned ident)
+                (self._pin (releases.invocation-revision self._db ident) resolve))
+          (finally (.remove loading ident))))
+      (get pinned ident))
+    resolve)
+
+  (defn _compile [self form [resolve None]]
+    (compile-prog form (dict self._caps) :resolve-revision
+      (if (is resolve None) (self._revision-resolver) resolve)))
 
   (defn _stored [self rev]
     (_require-revision rev)
@@ -82,13 +106,13 @@ never consults the connection or the active route when invoked.
       (raise (ValueError "Revision handle does not match the stored source.")))
     row)
 
-  (defn _pin [self row]
+  (defn _pin [self row [resolve None]]
     (setv form (read-prog (get row :source))
           [program params _] (_signature form))
     (when (!= #(program params) #((get row :name) (tuple (map str (get row :params)))))
       (raise (ValueError "Stored signature does not match the defprog form.")))
     (_issue (get row :id) (get row :source) program params (get row :parent)
-              (self._compile form)))
+              (self._compile form resolve)))
 
   (defn commit [self form [parent None]]
     "Validate source or a form, then intern it as a root or a compatible child."
@@ -163,16 +187,25 @@ never consults the connection or the active route when invoked.
 
   (defn operations [self]
     "Return explicit revision capabilities for a checked program."
-    (defn source [rev]
-      (_require-revision rev)
-      rev.form)
+    (import prog_library [default-develop])
+    (defn source [value [name None]]
+      "Read a revision's form or export a checked fn under an explicit name."
+      (if (is name None)
+        (do
+          (_require-revision value)
+          value.form)
+        (read-prog (closure-source value name))))
     (defn version [rev]
       (_require-revision rev)
       rev.id)
-    {"source" source "version" version "fork" self.fork
+    (defn pmap [work values]
+      "Map in input order on the SQLite owner thread, isolating each branch's context."
+      (self._require-owner)
+      (lfor value values (.run (copy_context) work value)))
+    {"source" source "version" version "fork" self.fork "pmap" pmap
      "commit" (fn [parent form] (self.commit form parent))
      "edit" self.edit "diff" self.diff "merge" self.merge
-     "history" self.history})
+     "history" self.history "develop" (default-develop)})
 
   (defn authorize [self environment program suite-id predicate]
     "Configure a host predicate for a route. It must return True on a passing revision."

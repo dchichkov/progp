@@ -85,8 +85,8 @@
              "normalization" "Traceback directories and unittest elapsed time only"
              "miss" (dfor key ["goal" "status" "error"] key (get miss key))}})
 
-(defn demo [out]
-  "Retain the linked proof in OUT/receipt.json and return it."
+(defn demo [out [recover False]]
+  "Write and return OUT/receipt.json; opt in to review recovery with :recover True."
   (setv out (.resolve (Path out)) receipt {} old-state (.get os.environ "XDG_STATE_HOME"))
   (.mkdir out :parents True :exist-ok True)
   (try
@@ -109,7 +109,7 @@
                                      "parent-before" before "parent-held" held
                                      "child" local "parent-after" after})
         (get receipt "project" "review" "score"))
-      (setv world (review_world.demo supply)))
+      (setv world (review_world.demo supply :recover recover)))
     (finally
       (if (is old-state None)
         (.pop os.environ "XDG_STATE_HOME" None)

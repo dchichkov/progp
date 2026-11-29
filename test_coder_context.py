@@ -196,6 +196,9 @@ class CoderContextTest(unittest.TestCase):
         self.assertIn("compactable", check)
         self.assertIn("sha256", compacted["sources"]["x.hy"])
         self.assertEqual(extended.pop("requested_excerpt")["text"], "first line")
+        if "read_allowance" in compacted or "read_allowance" in extended:
+            self.assertEqual(compacted.pop("read_allowance"), "(read-allowance :excerpts 4 :work True)")
+            self.assertEqual(extended.pop("read_allowance"), "(read-allowance :excerpts 3 :work True)")
         self.assertEqual(extended, compacted)
 
     def test_oversized_positive_excerpt_uses_one_bounded_read(self):

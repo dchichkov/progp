@@ -59,6 +59,39 @@ third failed score declined
 
 In `(waiting request continuation)`, the continuation is a function saved for later, not shown in the trace. The host calls the second process's continuation before touching the first's. A reply produces `(done value)`; in this example, `None` declines the request and produces `(failed evidence)`. No scheduler or practical VM is needed.
 
+### A repair waits for judgment
+
+`prog-waiting` uses `then-state` for both callbacks: a completed judge supplies `None` for acceptance or evidence for the editor, and a completed edit supplies the next candidate. A failed callback passes through unchanged. A waiting callback keeps its request and wraps its actual continuation, so a reply advances the repair without calling that callback again.
+
+Run this in Hy from `abstract/`:
+
+```hy
+(import hy)
+(import prog [prog-waiting])
+(import self_edit [seed shift gap-at-three])
+
+(setv edits [])
+(defn edit-now [form gap] #("done" (shift form gap)))
+(defn edit [form gap]
+  (.append edits gap)
+  (edit-now form gap))
+(defn judge [form]
+  (if (= form seed)
+      #("done" (gap-at-three form))
+      #("waiting" #("judgment" form)
+        (fn [score] #("done" (or (- 5 score) None))))))
+(defn judge-now [form] #("done" (gap-at-three form)))
+
+(setv [status [_ candidate] reply] (prog-waiting seed judge edit 1))
+(print "first" status)
+(setv [status other] (prog-waiting (shift seed 1) judge-now edit-now 1))
+(print "second" status (hy.repr other))
+(setv [status repaired] (reply ((hy.eval candidate) 3)))
+(print "first" status (hy.repr repaired) "edits:" (len edits))
+```
+
+The first repair waits on `(fn [x] (+ x 2))`. The second repair finishes before the host supplies the first candidate's score of `5`. The first then returns that same form with one edit recorded. The host is responsible for replying once to each request; these in-memory closures cannot survive a restart.
+
 ## A goal arrives by mail
 
 A selection pairs a mailbox with a Lisp pattern. When a message arrives, the subscription replays that selection from its cursor into the recipient’s context. The judge can take its goal from that context.

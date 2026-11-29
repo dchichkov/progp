@@ -1,11 +1,12 @@
 """An in-memory driver for checked programs, on the evaluator's owner thread."""
 
+(import prog_checkpoint)
 (import collections.abc [Mapping])
 (import copy [deepcopy])
 (import prog_store [stored-revision?])
 (import itertools [count])
 (import threading [current-thread])
-(import prog_eval [RepairNeed Suspension start])
+(import prog_eval [Need RepairNeed Suspension _Closure _start-process])
 (import prog_store [Revision])
 (import run_budget [UsageLedger active process-accounting time-limit])
 
@@ -14,17 +15,22 @@
 (defclass _Process []
   (defn __init__ [self program services]
     (when (and (is-not services None) (not (isinstance services Mapping)))
-      (raise (ValueError "Expected a mapping of service names to revisions.")))
-    (setv self._services (if (is services None) {} (dict services)))
-    (for [[name rev] (.items self._services)]
-      (when (not (and (is (type name) str) name (stored-revision? rev)))
-        (raise (ValueError "Expected a service name and a stored revision handle."))))
-    (setv self._id (str (next _ids))
-          self._owner (current-thread)
+      (raise (ValueError "Expected a mapping of service names to revisions or checked closures.")))
+    (setv self._id (str (next _ids)) self._services {})
+    (for [[name target] (.items (if (is services None) {} (dict services)))]
+      (when (not (and (is (type name) str) name))
+        (raise (ValueError "Expected a nonempty service name.")))
+      (setv service-id (cond
+        (stored-revision? target) target.id
+        (is (type target) _Closure) (.format "closure:{}:{}" self._id name)
+        True (raise (ValueError "Expected a stored revision handle or checked closure."))))
+      (setv (get self._services name) #(service-id target)))
+    (setv self._owner (current-thread)
           self._revision (getattr program "revision_id" (getattr program "id" None))
           self._budget (.get active)
           self._usage (UsageLedger)
           self._wait None
+          self._forwarded-by None
           self._handling False
           self._result None
           self._evidence []))
@@ -65,9 +71,68 @@
 (defn _publish [process state [wait None]]
   ;; Capture evidence now, without replacing the value a consumer will receive.
   (setv snapshot (_evidence-copy state)
-        process._result (.get state "result")
+        previous (when (is-not process._wait None) (get process._wait 1))
+        pending (when (is-not wait None) (get wait 1)))
+  ;; Claim or transfer the child wait before retiring the old forwarding token.
+  (when (isinstance pending _ForwardedWait)
+    (_lookup-wait pending._child pending._ident
+      (when (and (isinstance previous _ForwardedWait)
+                 (is previous._child pending._child))
+        previous))
+    (setv pending._child._forwarded-by pending))
+  (when (and (isinstance previous _ForwardedWait)
+             (is previous._child._forwarded-by previous))
+    (setv previous._child._forwarded-by None))
+  (setv process._result (.get state "result")
         process._wait wait)
   (.append process._evidence snapshot))
+
+(defclass _AwaitNeed [Need]
+  (defn __init__ [self child finish]
+    (.__init__ (super) "await-result")
+    (setv self.child child self.finish finish)))
+
+(defclass _ForwardedWait [Suspension]
+  "Expose one child request while retaining the waiting parent continuation."
+  (defn __init__ [self parent awaiting]
+    (setv child awaiting.child
+          [ident pending] child._wait
+          self._parent parent self._child child self._awaiting awaiting
+          self._ident ident self._pending-child pending
+          self.request pending.request self._callee pending._callee))
+
+  (defn [property] pending [self]
+    self._pending-child.pending)
+
+  (defn _discard [self]
+    ;; Discard only the parent continuation; publishing releases the child wait.
+    (self._parent._discard))
+
+  (defn _continuation [self]
+    (self._parent._continuation)
+    (._continuation (_lookup-wait self._child self._ident self)))
+
+  (defn _advance [self handler]
+    (setv child (_handle-wait self._child self._ident handler self))
+    (if (is child._wait None)
+      (self._parent.resume (self._awaiting.finish child))
+      (_ForwardedWait self._parent self._awaiting)))
+
+  (defn resume [self value]
+    (self._advance (fn [wait] (wait.resume value))))
+
+  (defn call [self closure #* args]
+    (self._advance (fn [wait] (wait.call closure #* args)))))
+
+(defn _request-service [issuer pending]
+  ;; Resolve the captured origin; handle! still validates the live wait chain.
+  (while (isinstance pending _ForwardedWait)
+    (setv issuer pending._child
+          pending pending._pending-child))
+  (setv name pending.request.name)
+  (if (isinstance name str)
+    (.get issuer._services (str.__str__ name) #(None None))
+    #(None None)))
 
 (defn _drive [process run [pending None]]
   (try
@@ -78,11 +143,17 @@
       (raise (RuntimeError "Handler returned without consuming the continuation.")))
     (if (isinstance outcome Suspension)
       (do
+        (when (isinstance outcome.request _AwaitNeed)
+          (setv outcome (_ForwardedWait outcome outcome.request)))
         (setv need outcome.request
               ident (str (next _ids))
               request {"id" ident "name" need.name "args" need.args})
         (when (isinstance need RepairNeed)
           (setv (get request "failure") need.failure))
+        (when (isinstance outcome _ForwardedWait)
+          (setv [service-id _] (_request-service process outcome))
+          (when (is-not service-id None)
+            (setv (get request "service-id") service-id)))
         (_publish process {"status" "waiting" "request" request} #(ident outcome)))
       (_publish process {"status" "done" "result" outcome}))
     (except [error Exception]
@@ -93,7 +164,7 @@
 
 (defn launch [program args [services None]]
   "Pin service bindings, then run a checked program until it waits, returns, or fails."
-  (_drive (_Process program services) (fn [] (start program #* args))))
+  (_drive (_Process program services) (fn [] (_start-process program #* args))))
 
 (defn result [process]
   "Return the original value of a done process, without copying or rerunning it."
@@ -101,17 +172,42 @@
     (raise (RuntimeError "Process has not completed successfully.")))
   process._result)
 
+(defn _await-child [process finish]
+  (when (is-not process._wait None)
+    (_lookup-wait process (get process._wait 0))
+    (return (_AwaitNeed process finish)))
+  (finish process))
+
+(defn _await-completion [process]
+  (_await-child process (fn [child] child)))
+
+(defn _awaited-result [process]
+  (when (and process._evidence (= (get process._evidence -1 "status") "failed"))
+    (raise (RuntimeError (+ "Awaited process failed: " (get process._evidence -1 "error")))))
+  (result process))
+
+(defn await-result [process]
+  "Return a completed child's value, or forward its waits through the calling process.
+
+  Bind this capability explicitly in a checked program driven by launch.
+  While it waits, handle the child's requests through the caller's request IDs."
+  (_await-child process _awaited-result))
+
 (defn observe [process]
-  "Return detached state and evidence, the shared allowance, and process-local usage."
+  "Return detached state and evidence, the shared allowance, and process-local usage.
+
+  Service IDs are revision IDs for stored handlers and process-local binding IDs
+  for lexical closures. A forwarded request includes its issuer's service-id
+  when pinned; services still describes only the observed process."
   (setv view (deepcopy (dict (get process._evidence -1)
                             :id process.id :evidence process._evidence)))
   (.update view {"revision" process._revision
-                 "services" (dfor [name rev] (.items process._services) name rev.id)
+                 "services" (dfor [name [service-id _]] (.items process._services) name service-id)
                  "budget" (when (is-not process._budget None) (.snapshot process._budget))
                  "usage" (.snapshot process._usage)})
   view)
 
-(defn _lookup-wait [process request-id]
+(defn _lookup-wait [process request-id [forwarded-by None]]
   (setv wait process._wait)
   (when (or (is wait None) (is-not (type request-id) str)
             (!= request-id (get wait 0)))
@@ -120,11 +216,25 @@
     (raise (RuntimeError "This process belongs to another thread.")))
   (when process._handling
     (raise (RuntimeError "This wait is already being handled.")))
+  (when (is-not process._forwarded-by forwarded-by)
+    (raise (RuntimeError "This wait is owned by a forwarding process.")))
   (get wait 1))
+
+(defn checkpoint [process request-id program]
+  "Export the current owned wait without consuming its continuation."
+  (prog_checkpoint.freeze (_lookup-wait process request-id) program))
+
+(defn restore [program payload [resolve-revision None] [services None]]
+  "Validate a checkpoint and publish its wait at a fresh address without starting the program."
+  (setv pending (prog_checkpoint.thaw payload program :resolve-revision resolve-revision))
+  (_drive (_Process program services) (fn [] pending)))
 
 (defn handle! [process request-id handler]
   "Pass the pending suspension to handler, which must consume it and return the next evaluator state."
-  (setv pending (_lookup-wait process request-id))
+  (_handle-wait process request-id handler))
+
+(defn _handle-wait [process request-id handler [forwarded-by None]]
+  (setv pending (_lookup-wait process request-id forwarded-by))
   (pending._continuation)
   ;; Block re-entry without retiring the wait before the handler accepts it.
   (setv process._handling True)
@@ -135,11 +245,18 @@
 (defn serve! [process request-id expected-revision-id]
   "Dispatch the current request only if its admitted service matches the expected ID."
   (setv pending (_lookup-wait process request-id)
-        rev (.get process._services pending.request.name))
-  (when (or (is rev None) (is-not (type expected-revision-id) str)
-            (!= rev.id expected-revision-id))
-    (raise (ValueError "No matching pinned revision for this request.")))
-  (handle! process request-id (fn [wait] (wait.call rev #* wait.request.args))))
+        [service-id target] (_request-service process pending))
+  (when (or (is-not (type expected-revision-id) str)
+            (!= service-id expected-revision-id))
+    (raise (ValueError "No matching pinned service for this request.")))
+  (handle! process request-id (fn [wait] (wait.call target #* wait.request.args))))
+
+(defn cancel! [process request-id]
+  "Cancel the current request without running its continuation."
+  (setv pending (_lookup-wait process request-id))
+  (pending._discard)
+  (_publish process {"status" "cancelled"})
+  process)
 
 (defn reply! [process request-id value]
   "Supply the named request's result and drive the same process onward."
@@ -148,6 +265,25 @@
 (defn fail! [process request-id reason]
   "Retire the named wait without running its continuation."
   (_lookup-wait process request-id)
-  (setv process._wait None)
-  (_publish process {"status" "failed" "error" (str reason)})
+  (setv process._handling True)
+  (try
+    (_publish process {"status" "failed" "error" (str reason)})
+    (finally (setv process._handling False)))
   process)
+
+(defn fallback-supervisor []
+  "Load the checked supervisor for an ordered list of pinned workers and their arguments."
+  (import prog_library [library])
+  (defn no-workers []
+    (raise (ValueError "Fallback supervisor requires at least one worker.")))
+  (library "fallback-supervisor"
+    {"launch" launch "observe" observe "result" result
+     "await-completion" _await-completion "await-result" await-result
+     "no-workers" no-workers}))
+
+(defn retry-supervisor []
+  "Load the checked supervisor for a pinned worker, its arguments, and an attempt limit."
+  (import prog_library [library])
+  (library "retry-supervisor"
+    {"launch" launch "observe" observe "result" result "dict" dict
+     "record!" (fn [attempts observation] (.append attempts observation))}))

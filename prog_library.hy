@@ -1,5 +1,6 @@
 "General data operations used by checked program-processing strategies."
 (import operator)
+(import functools [cache])
 (import pathlib [Path])
 (import hy.models [Expression List Symbol])
 (import prog_eval [compile-prog read-form read-prog])
@@ -19,7 +20,11 @@
       (.append seen item)))
   seen)
 
-(setv data { "str" str "subset?" (fn [items available] (.issubset (set items) available)) "+" operator.add "-" operator.sub "*" operator.mul "=" operator.eq "<" operator.lt
+(defn _fallback-supervisor []
+  (import proc)
+  (proc.fallback-supervisor))
+
+(setv data {"fallback-supervisor" _fallback-supervisor "str" str "subset?" (fn [items available] (.issubset (set items) available)) "+" operator.add "-" operator.sub "*" operator.mul "=" operator.eq "<" operator.lt
              "min" min "max" max "nil?" (fn [x] (is x None)) "positive?" (fn [x] (> x 0))
              "dec" (fn [x] (- x 1)) "get" operator.getitem "len" len
              "out-of-fuel" exhausted "map" (fn [f xs] (list (map f xs)))
@@ -29,9 +34,13 @@
 
 (defn library [name [caps None]]
   "Load a checked strategy shipped with this harness. Callers select additional capabilities."
-  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review"]))
+  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "retry-supervisor" "fallback-supervisor"]))
     (raise (ValueError "Unknown program library entry.")))
   (compile-prog (read-prog (.read-text (/ root (+ name ".arti")))) (| data (or caps {}))))
+
+(defn [cache] default-develop []
+  "Share the default checked developer without changing library's caller bindings."
+  (library "develop"))
 
 (defn milestone-bindings []
   "Supply checked recall, its inert data, and reviewed to the project strategy."

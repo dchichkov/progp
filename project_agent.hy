@@ -1,5 +1,5 @@
 (require coder [defagent])
-(import argparse hashlib json os sqlite3 subprocess time)
+(import argparse dataclasses hashlib json os sqlite3 subprocess time)
 (import coder_context :as ctx)
 (import plan_submission [interface plan-action read-plan reserve tagged])
 (import agent_forms [source-of])
@@ -36,7 +36,8 @@
       read-syntax (+ syntax " For up to four original excerpts per stage response, return (context-read \"field\" \"member or empty\" start count). "
                      "Use a 1-based start and a positive integer count. Counts above 80 are capped at 80 lines. "
                      "To continue after a capped read, use the same field and member and add 80 to start (for example, start at 81 after starting at 1). "
-                     "For a single source file use its path as member. After the last excerpt return the stage response."))
+                     "Read only fields present in this request. To batch excerpts, use (inspect (context-read ...) (context-read ...)). Each excerpt counts toward the same four-excerpt limit. After the last excerpt return the stage response.")
+      source-read-hint " For pinned source excerpts, use a supplied source path as member, for example (inspect (context-read \"sources\" \"file.hy\" 1 20) (context-read \"sources\" \"file.hy\" 41 20)).")
 
 (defclass ProjectContextError [ValueError])
 
@@ -119,7 +120,15 @@
   (disposition invoke reply "parsed")
   form)
 
-(defn prepare-context [run stage view]
+(defn prepare-context [run stage view [read-allowance None]]
+  (setv actor (.get run ':principal))
+  (when (isinstance actor Principal)
+    (setv view (ctx.put view "mail" (lfor msg (private-mail actor) (source-of msg)))))
+  (when (is-not read-allowance None)
+    ;; Keep changing stage state after the selected evidence and refreshed mail.
+    (setv view (dataclasses.replace view :fields
+                 (tuple (gfor field view.fields :if (!= field.name "read_allowance") field)))
+          view (ctx.put view "read_allowance" read-allowance)))
   (setv threshold (.get run ':confirm-tokens 16000)
         ceiling (.get run ':context-tokens default-context-tokens)
         confirmation None)
@@ -190,17 +199,21 @@
   (setv context (| (dfor field ["tracked_files" "documents" "sources" "guidelines"]
                         :if (in field context) field (get context field))
                    context))
-  (setv excerpts [] corrected False
+  (setv excerpt-limit 4 excerpts [] corrected False
         can-inspect True
         protocol (+ read-syntax
                     " You may inspect work once on this turn, individually or together: "
                     (source-of `(inspect ~@queries))
                     ". List operations include (first (todo)) and (nth 0 (guidelines)). Use (todo 1 3) for entries or (guidelines 1 10) for lines. For referenced work results, use (context-read \"work\" \"(todo)\" 1 1) with the displayed query as member. Work members use 1024-character pages; continue at next_start. Then return the stage response.")
+        contract (if (.get context "sources") (+ contract source-read-hint) contract)
         view (ctx.for-stage protocol contract stage context (.get (get run :report) "base")))
   (defn query [q] (or (is-work-query q) (is-list-query q)))
   (defn read [q] (observe q run :step stage))
   (while True
-    (setv [view info] (prepare-context run stage view)
+    (setv remaining (- excerpt-limit (len excerpts))
+          allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"
+                       (if (= remaining 0) " No pinned excerpts remain; return the stage reply." ""))
+          [view info] (prepare-context run stage view allowance)
           result (invoke-context run stage view info))
     (setv work (cond (query result) [result]
                      (and (tagged result 'inspect) (> (len result) 1) (all (map query (cut result 1 None))))
@@ -210,22 +223,39 @@
       (setv view (ctx.put-work view (gfor q work #((source-of q) (source-of (read-value q read)))))
             can-inspect False)
       (continue))
-    (when (not (and (isinstance result Expression) result (= (get result 0) 'context-read)))
-      (return result))
-    (when (>= (len excerpts) 4) (raise (ProjectContextError "This stage already read four source excerpts.")))
-    (try (setv excerpt (read-excerpt view result))
-         (except [error ValueError]
-           (when corrected
-             (raise (ProjectContextError (+ "Invalid context read after correction: " (str error))) :from error))
-           (setv corrected True
-                 view (ctx.put view "context_read_error" (str error)))
-           (continue)))
-    (when (any (gfor old excerpts (= excerpt (dfor [k v] (.items old) :if (!= k "remaining_reads") k v))))
-      (raise (ProjectContextError "This stage already used that source excerpt.")))
-    (when excerpts (setv view (ctx.put view "previous_excerpts" excerpts)))
-    (setv (get excerpt "remaining_reads") (- 3 (len excerpts))
-          view (ctx.put view "requested_excerpt" excerpt))
-    (.append excerpts excerpt)))
+    (setv batch? (and (tagged result 'inspect) (> (len result) 1)
+                      (any (gfor request (cut result 1 None) (tagged request 'context-read))))
+          reads (cond batch? (cut result 1 None)
+                      (tagged result 'context-read) [result]))
+    (when (not reads) (return result))
+    (when (= remaining 0) (raise (ProjectContextError "This stage already read four source excerpts.")))
+    ;; Validate the whole group before spending any reads or changing the view.
+    (setv pending [])
+    (try
+      (when (> (len reads) remaining)
+        (raise (ValueError "The batch exceeds this stage's remaining source excerpts.")))
+      (for [request reads]
+        (setv excerpt (read-excerpt view request))
+        (when (or (in excerpt excerpts) (in excerpt pending))
+          (raise ((if batch? ValueError ProjectContextError) "This stage already used that source excerpt.")))
+        (.append pending excerpt))
+      (except [ProjectContextError] (raise))
+      (except [error ValueError]
+        (when corrected
+          (raise (ProjectContextError (+ "Invalid context read after correction: " (str error))) :from error))
+        (setv corrected True
+              view (ctx.put view "context_read_error" (str error)))
+        (continue)))
+    (.extend excerpts pending)
+    ;; Put the newest excerpt after the history, even if a prior reply installed it first.
+    (setv records (lfor [index excerpt] (enumerate excerpts)
+                        (| excerpt {"remaining_reads" (- excerpt-limit index 1)}))
+          view (dataclasses.replace view :fields
+                 (tuple (gfor field view.fields
+                         :if (not (in field.name ["requested_excerpt" "context_read_error"])) field))))
+    (when (> (len records) 1)
+      (setv view (ctx.put view "previous_excerpts" (cut records 0 -1))))
+    (setv view (ctx.put view "requested_excerpt" (get records -1)))))
 
 (defn summarize-context [run selection purpose [budget 400]]
   "Explicit model-backed handoff; repeated requests on a run reuse the recorded result."
@@ -309,22 +339,26 @@
   (finish result)
   result)
 
-(defn attempt! [run context name modules]
+(defn attempt! [run context name modules [retry None]]
   (setv root (get run :checkout) selected (get context "sources")
         report (get run :report) attempts (get report "attempts")
-        evidence (| context {"previous_attempts" attempts}))
+        evidence (| context {"previous_attempts" attempts})
+        prior (when (is-not retry None) (.pop retry "candidate" None)))
   (when (and attempts (.get (get attempts -1) "path"))
     (setv path (get attempts -1 "path") data (.encode (get selected path))
           (get evidence "retry_source") {"path" path "reason" (get attempts -1 "rejected") "start" 1
                                          "text" (.decode (cut data 0 12288) "utf-8" "ignore")
                                          "clipped" (> (len data) 12288)}))
   (setv proposal (ask run "edit"
-          (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. Each attempt starts from the supplied sources. For text replacements, use the shortest unique exact source anchor that identifies the change. Prefer a local form edit where applicable. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
+          (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. An (edits ...) reply starts from the supplied sources. For text replacements, use the shortest unique exact source anchor that identifies the change. Prefer a local form edit where applicable. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
+             (if (is-not prior None)
+                 "To keep the preceding CI-failed candidate, return (amend (replace ...) ...). Send only follow-up changes and match anchors against the candidate after the edits shown in previous_attempts. "
+                 "")
              (source-of `(edits (create "coder.arti" ~coder.agent-form)))
              " Work document edits use zero-based list positions. Examples of individual edits: "
              (source-of list-writes))
           evidence)
-        changes (edits proposal root selected name)
+        changes (edits proposal root selected name :prior prior)
         attempt {"files" (list changes) "edits" (get report "requests" -1 "source")})
   (.append attempts attempt)
   (for [[path value] (.items changes)] (.write-bytes (/ root path) (.encode value)))
@@ -337,11 +371,14 @@
     (if (in path selected)
         (.write-bytes (/ root path) (.encode (get selected path)))
         (.unlink (/ root path))))
+  (when (is-not retry None)
+    (setv (get retry "candidate") proposal))
   None)
 
 (defn choose-milestone [run intent files]
-  (setv contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files. You can select (todo) and (guidelines) by name. Include the implementations of interfaces the acceptance test will call."
-        contract (+ contract " You may instead emit the following plan reply. " (source-of interface))
+  (import project_forms [UnknownContextFiles])
+  (setv milestone-contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files. You can select (todo) and (guidelines) by name. Include the implementations of interfaces the acceptance test will call."
+        contract (+ milestone-contract " You may instead emit the following plan reply. " (source-of interface))
         context (| intent {"tracked_files" files})
         form (ask run "plan" (+ contract " Before deciding, you may make one optional inspection: return (inspect [\"path.hy\" ...]) for source or (inspect-activity) for recent project-coder activity.") context))
   (cond
@@ -349,20 +386,29 @@
     (setv [selection] (parts form 'inspect 1)
           paths (context-paths selection files)
           (get run :report "inspected") paths
-          form (ask run "plan" contract (| context {"sources" (dfor p paths p (read-file run p))})))
+          context (| context {"sources" (dfor p paths p (read-file run p))})
+          form (ask run "plan" contract context))
 
     (and (isinstance form Expression) form (= (get form 0) 'inspect-activity))
     (do
       (parts form 'inspect-activity 0)
-      (setv form (ask run "plan" contract
-                    (| context {"activity" (recent-project-activity (get run :invoke) (.get (get run :report) "identity" "project-coder"))})))))
-  (if (tagged form 'run-plan) form (milestone form files)))
+      (setv context (| context {"activity" (recent-project-activity (get run :invoke) (.get (get run :report) "identity" "project-coder"))})
+            form (ask run "plan" contract context))))
+  (when (tagged form 'run-plan) (return form))
+  (try
+    (milestone form files)
+    (except [error UnknownContextFiles]
+      (setv rejection (source-of `(milestone-rejected (unknown-context-files [~@error.paths]) ~form)))
+      (milestone (ask run "plan"
+                     (+ milestone-contract " Correct the rejected milestone using only files tracked in the pinned tree. This is the only correction opportunity.")
+                     (| context {"milestone_rejection" rejection}))
+                 files))))
 
 (defn prove-gap! [run context]
   (defn propose [feedback]
     (try
       (acceptance (ask run "test"
-        "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. No mocks of that behavior, skips or expected failures."
+        "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. If the test relies on a fixture, declare a unittest.TestCase named FixturePreflight with at least one test_ method. Use defclass directly at module level or inside module-level do groups, which may be nested. Do not generate the declaration with a macro. Exercise the same fixture setup and call contract used by the behavioral test, without calling or requiring the proposed behavior. FixturePreflight must pass in isolation on the pinned baseline before the behavioral red check. No mocks of that behavior, skips or expected failures."
         (| context feedback)) (get run :checkout))
       (except [error ProjectContextError] (raise))
       (except [error ValueError] error)))
@@ -381,13 +427,13 @@
   modules)
 
 (defn verified-patch! [run context name modules]
-  (setv report (get run :report) root (get run :checkout) remaining 2 issued None)
+  (setv report (get run :report) root (get run :checkout) remaining 2 issued None retry {})
   (defn attempt-patch []
     (nonlocal remaining issued)
     (when (or (= remaining 0) (is-not issued None))
       (raise (ValueError "No further edit attempts are available.")))
     (-= remaining 1)
-    (try (setv changed (attempt! run context name modules))
+    (try (setv changed (attempt! run context name modules retry))
          (except [error ProjectContextError] (raise))
          (except [error EditMatchError]
            (.append (get report "attempts") {"rejected" (str error) "path" error.path})
@@ -425,8 +471,7 @@
         files (sorted (get run :snapshot :entries))
         docs (dfor path (get report "documents") path (read-file run path))
         actor (get run :principal)
-        intent {"goal" goal "documents" docs "identity" actor.address
-                "mail" (lfor msg (private-mail actor) (source-of msg))}
+        intent {"goal" goal "documents" docs "identity" actor.address}
         review-required (in "GUIDELINES.md" docs)
         route (.get strategy-route)
         pinned (when route (route))
@@ -462,7 +507,8 @@
     (require-stage (and (is-not plan None) (not (submitted?)) (is gap None)) "prove-gap!")
     (setv (get report "milestone") plan
           sources (dfor path (get plan "files") path (read-file run path))
-          gap (prove-gap! run (| intent {"milestone" plan "sources" sources}))))
+          gap (prove-gap! run (| intent {"milestone" plan "sources" sources
+            "fixture_testing" "When an acceptance test runs a trusted inner project fixture, use (import project_fixture [check-fixture]) and wrap the inner experiment with (patch \"project_agent.check_project\" :side-effect check-fixture) from unittest.mock. This opt-in checker runs real unittest cases inside the enclosing sandbox and reports case counts and diagnostics. Keep production CI unchanged."}))))
 
   (defn repair []
     (nonlocal issued)

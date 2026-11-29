@@ -1,0 +1,17 @@
+(defprog retry-supervisor [worker args limit]
+  (let [attempts []
+        run (fn [again remaining]
+              (if (positive? remaining)
+                (let [child (launch worker args)
+                      observation (observe child)
+                      status (get observation "status")]
+                  (if (= status "waiting")
+                    (dict [["status" "waiting"] ["attempts" attempts] ["child" child]])
+                    (do
+                      (record! attempts observation)
+                      (if (= status "failed")
+                        (again again (dec remaining))
+                        (dict [["status" "done"] ["attempts" attempts]
+                               ["result" (result child)]])))))
+                (dict [["status" "exhausted"] ["attempts" attempts]])))]
+    (run run limit)))

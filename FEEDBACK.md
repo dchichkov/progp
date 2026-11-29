@@ -1,5 +1,9 @@
 # Articoder project feedback
 
+- [x] **Route the failing queue regression to the editor.** Both fixture arms start from the same patch: it ignores the cancelled attempt after requeue and restart, but also rejects the current completion. With one edit each, the same recorded editor passes both suites when given the actual regression log and still fails the regression when given only a generic rejection. The report separates suite runs, edit attempts, and diagnostic deliveries. Rerun with `hy -m unittest -v test_harness_queue_evidence` ([acceptance test](test_harness_queue_evidence.hy)). This measures evidence routing, not live model improvement or latency.
+
+- [x] **Batch pinned source excerpts.** `(inspect (context-read "sources" "file.hy" 1 20) (context-read "sources" "file.hy" 41 20))` delivers the same ordered excerpts and final answer in two recorded-provider calls instead of three. The mixed fixture checks that all four reads remain in order after a duplicate batch is rejected. **Next question:** How often would batching save a model call during a live repair?
+
 - [ ] **Keep time to a verified repair under control.** Re-run a representative self-repair after harness changes, using the same model, power mode and CI worker count. Use `hy audit.hy RUN/activity.sqlite3 --timing` to find avoidable waits in CI, process startup and orchestration. Aim for model calls to account for most of the wait. Once they do, put stable Lisp forms and shared source before changing task details, check provider-reported cached and uncached input tokens, and favor short Lisp replies that express the exact edit. Count retries and compare end-to-end time with the same acceptance and regression tests.
 
 - [x] **Inspect a suspended call by ID.** Use the existing simulated world to expose a read-only report with the pinned program revision, the source form at `need`, the skill contract and arguments, remaining fuel, and the last completed effect. The same report should let a person or a checked program find each candidate revision and its evaluation evidence. [Current live development proof](doc/live-development.md) · [AffrescoUI source mapping](https://github.com/RiccardoSottini/AffrescoUI/blob/e50272375b10f0ea7ab0e57abc8d1f8063c9ab2e/LISP.md) · [Glamorous Toolkit inspectors](https://book.gtoolkit.com/what-is-glamorous-toolkit--2tbpqa98apus4jnjk6bt9r8k8)
@@ -27,6 +31,16 @@ The review below records the historical baseline. The simulator now demonstrates
 **Further progress on the architectural review.** The default developer now recalls milestones from Lisp data. A separately versioned witness policy decides how to establish a failing acceptance test, shares its retry program with patching, and passes its pin to forked coders. The native coder also added revision history to stored programs; submitted Git plans can use the same expression. The paired benchmark and third-task deployment exercise these changes. Broader transfer across goals, uniform editing across repository backends, and physical effects remain open. [Working proof](doc/acceptance-witness.md)
 
 The in-memory process proof now covers stored-program application, addressed waits, review decisions, and child token allocations. A waiting review retains its pinned code while a successor serves new work. General durable process recovery and CPU/GPU accounting remain open. [Run the proof and inspect its evidence](doc/processes.md)
+
+A checked Git plan can ask `(remaining-tokens)` and reserve a worker’s share with `(with-tokens 40 (fn [] (worker repo goal)))`. The worker’s spend is charged to its parent and unused tokens return. At the Hy boundary, `(allocate n :seconds s)` can shorten a child’s deadline. [Checked token scope](test_checked_plan_tokens.hy) · [Child deadline](test_child_wall_clock_budget.hy)
+
+A stored program can name a checked callee with `(stored-revision "revision-id")`. Two callers retain their different results after a route change, a SQLite reopen and closing the connection. Host functions still come from the capability bindings supplied at load time. [Dependency pinning](test_prog_stored_revision.hy)
+
+The same checked branch-search form now edits two Git forks or two stored revisions, keeps the base and returns the first passing fork on a tie. Git workers can run concurrently. SQLite edits run in input order on the owner thread with a separate context per branch. One Git fixture runs the declared acceptance module at each edited root through the opt-in `project_fixture.check-fixture` helper. [Git test and shared form](test_project_prog.hy) · [Stored-program test](test_cross_backend_branch_search.hy) · [Fixture result counts](test_fixture_checker.hy)
+
+`project_review_trial.demo(out, recover=True)` runs the local Git trial once and records the original review checkpoint, successor activation, and restoration under the original revision in `receipt.json`. Both reviewers receive the published commit's score and apply their own pinned thresholds. Recovery remains off by default. [Git trial recovery test](test_project_review_trial_recovery.hy) · [Pinned-review regression](test_review_process_recovery.hy), which checks that the restored reviewer rejects a score of 8 while its successor accepts it.
+
+**Next question:** Can a versioned capability pin reject a changed trial supplier before a restored review invokes it?
 
 <a id="first-architectural-review"></a>
 
@@ -2060,6 +2074,8 @@ The repository has now implemented enough of the former that we can meaningfully
 - [ ] **a budget should be a first-class property of a process, rather than of a program**. The same program can be executed with different resources, and an ongoing process can decide how to distribute its resources among the processes it creates.
 
 I would start with a multidimensional budget, without attempting to convert everything into dollars or some universal unit of computation.
+
+**Checked planner proof.** A submitted `defprog` can run `(with-budget 100000 25 (fn [] (worker repo target)))` using the host's existing allocation scope. Run `hy -m unittest -v test_native_checked_plan_budget`: the recorded provider receives the real planner menu and submits a plan whose coder repairs a Git fixture and passes acceptance and regression checks. The test observes the worker's child token allowance, checks both a shortened deadline and an inherited deadline, and verifies that the legacy `with-tokens` fallback runs only on reservation denial.
 
 ## **1. Elementary resource dimensions**
 

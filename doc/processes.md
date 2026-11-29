@@ -29,7 +29,19 @@ A checked program can yield anywhere it calls a bound capability that returns `N
 (proc.result p)  ; 8
 ```
 
-`observe` returns detached evidence. `result` returns the actual completed value, which may itself be a program or another process. A request ID identifies one wait. A stale ID leaves the current wait available. A trusted handler can supply a value or run a checked program on the saved stack. Use `(proc.launch program args :services bindings)` to pin a mapping of service names to stored revisions, then `(proc.serve! p request-id revision-id)` to dispatch to the admitted binding. These processes run in memory on the evaluator's owner thread. Durable recovery currently has a smaller supported subset. [Process API](../proc.hy) · [Checkpoint format and recovery](live-development.md)
+`observe` returns detached evidence. `result` returns the actual completed value, which may itself be a program or another process. A request ID identifies one wait. A stale ID leaves the current wait available. Use `(proc.cancel! p request-id)` to discard the current continuation without running it. A checked supervisor can call `proc.cancel!` as a bound capability. The process then reports `cancelled`, and a late reply is rejected. A trusted handler can supply a value or run a checked program on the saved stack. Use `(proc.launch program args :services bindings)` to pin a mapping of service names to stored revisions, then `(proc.serve! p request-id revision-id)` to dispatch to the admitted binding. These processes run in memory on the evaluator's owner thread. Durable recovery currently has a smaller supported subset. [Process API](../proc.hy) · [Checkpoint format and recovery](live-development.md)
+
+## Await a child process
+
+Bind `proc.await-result` in a checked parent program to return a finished child's value or forward a waiting child's requests. Each forwarded request gets a fresh parent ID. Only one parent can forward a given child: a competing await fails without publishing a request. The child's own ID remains visible in `observe`, but `handle!`, `serve!`, `reply!`, and `fail!` reject direct use of that ID while the parent owns the wait. For nested awaits, answer through the outermost parent.
+
+Failing the owning parent retires its forwarded ID and releases, rather than fails, its immediate child. That child is still waiting under its original ID and can be handled directly or awaited by another parent. If the released child itself forwards a request, it still owns that next wait.
+
+## Retry a failed worker
+
+Launch `(proc.retry-supervisor)` with `[worker args limit]`, where `worker` is a pinned checked worker and `limit` is an integer counting all launches, including the first. Each retry starts a fresh child with the same worker and arguments. Read the report with `proc.result`: `attempts` contains the terminal child observations in launch order, and `done` includes the original worker value under `result`. If all attempts fail, the report is `exhausted`; a zero limit exhausts without launching a child.
+
+If a child waits, the supervisor returns a `waiting` report with the live process under `child`. The caller can handle that child's existing request directly. The supervisor does not forward the request, replay the child, or schedule more retries after handing it back.
 
 ## Repair a failed step in place
 

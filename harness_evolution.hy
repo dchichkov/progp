@@ -1,5 +1,5 @@
 "Benchmark, develop and deploy the actual project strategy. All projects use ordinary Git and project CI."
-(import argparse json os shutil time)
+(import argparse json os time)
 (import pathlib [Path])
 (import contextlib [closing])
 (import agent_forms [source-of])
@@ -31,18 +31,25 @@
                  (select!)))
   (hy.as-model `(edits (edit-form ~name [3 2] (select!) ~select))))
 
-(defn repair-project [folder filename start]
+(defn init-project [folder]
   (.mkdir folder :parents True)
   (git folder "init" "-q" "-b" "main")
   (git folder "config" "user.name" "Fixture")
-  (git folder "config" "user.email" "fixture@progp.test")
-  (for [[path text] (.items {"README.md" "The public function reading accepts an integer."
+  (git folder "config" "user.email" "fixture@progp.test"))
+
+(defn seed-project [folder contract filename source message]
+  (init-project folder)
+  (for [[path text] (.items {"README.md" contract
                             "GUIDELINES.md" "Review the change against its public contract."
                             "test_base.hy" "(import unittest) (defclass Base [unittest.TestCase] (defn test [self] (.assertTrue self True)))"
-                            filename (+ "(defn reading [x] " start ")\n")})]
+                            filename source})]
     (.write-text (/ folder path) text))
   (git folder "add" ".")
-  (git folder "-c" "commit.gpgsign=false" "commit" "-qm" "Seed reading task"))
+  (git folder "-c" "commit.gpgsign=false" "commit" "-qm" message))
+
+(defn repair-project [folder filename start]
+  (seed-project folder "The public function reading accepts an integer." filename
+    (+ "(defn reading [x] " start ")\n") "Seed reading task"))
 
 (defn fixture-model [filename start]
   (setv module (. (Path filename) stem)
@@ -52,12 +59,19 @@
           `(edits (replace ~filename ~(+ "(defn reading [x] " start ")") "(defn reading [x] (max 0 (min 10 x)))"))
           '(review "Both bounds and the interior are covered." 8)))
 
-(defn exercise [folder pin filename start goal provider]
+(defn clamp-oracle [filename]
+  (setv module (. (Path filename) stem))
+  [(+ "import unittest\nfrom " module " import reading\nclass Heldout(unittest.TestCase):\n"
+      "    def test_full_interval(self):\n        for x in range(-37, 42):\n"
+      "            self.assertEqual(reading(x), max(0, min(10, x)))\n")
+   "heldout-inputs" 79])
+
+(defn run-repair [folder pin goal provider prepare make-model oracle]
   (setv repo (/ folder "project") output (/ folder "run")
         begin (time.monotonic) allowance (CallBudget 8)
         backend (if provider "subscription" "fixture")
-        delegate (or provider (fixture-model filename start)))
-  (repair-project repo filename start)
+        delegate (or provider (make-model)))
+  (prepare repo)
   (defn invoke [p prompt] (.reserve allowance) (delegate p prompt))
   (setv token (.set strategy-route pin))
   (try
@@ -66,21 +80,173 @@
   (when (!= (.get report "status") "passed")
     (raise (ValueError (+ folder.name ": " (get report "error")))))
   ;; The independent oracle is introduced after publication. The coder never sees it.
-  (setv verify (/ folder "holdout") module (. (Path filename) stem))
+  (setv verify (/ folder "holdout"))
   (git folder "clone" "--quiet" "--branch" "candidate" (str repo) (str verify))
-  (.write-text (/ verify "test_heldout.py")
-    (+ "import unittest\nfrom " module " import reading\nclass Heldout(unittest.TestCase):\n"
-       "    def test_full_interval(self):\n        for x in range(-37, 42):\n            self.assertEqual(reading(x), max(0, min(10, x)))\n"))
+  (setv [test-source count-key verified-count] (oracle))
+  (.write-text (/ verify "test_heldout.py") test-source)
   (setv hidden (check-project verify ["test_heldout"]))
   (when (not (get hidden "passed")) (raise (ValueError (get hidden "log"))))
   (setv calls (get report "requests"))
   {"revision" (get report "strategy" "revision") "commit" (get report "commit")
    "backend" backend "goal" goal "calls" (len calls) "allowance" 8
    "stages" (lfor item calls (get item "stage"))
-   "review" (get report "review") "heldout-inputs" 79
+   "review" (get report "review") count-key verified-count
    "seconds" (- (time.monotonic) begin) "report" (str (/ output "report.json"))})
 
-(defn study [out provider]
+(defn exercise [folder pin filename start goal provider]
+  (run-repair folder pin goal provider
+    (fn [repo] (repair-project repo filename start))
+    (fn [] (fixture-model filename start))
+    (fn [] (clamp-oracle filename))))
+
+(setv credit-goal "Apply each credit command ID at most once, even after other credits."
+      credit-loop "  (setv total 0 history [])\n  (for [[command-id amount] commands]\n    (+= total amount)")
+
+(defn credit-model []
+  (replay `(milestone ~credit-goal ["credits.hy"] "Review the running balance after each command.")
+    '(acceptance "test_credit_retry.hy"
+       "(import unittest credits)\n(defclass Retry [unittest.TestCase]\n  (defn test_retry [self]\n    (.assertEqual self (credits.balances [[\"a\" 3] [\"a\" 3]]) [3 3])))\n")
+    `(edits (replace "credits.hy" ~credit-loop
+       "  (setv total 0 history [] seen (set))\n  (for [[command-id amount] commands]\n    (when (not (in command-id seen))\n      (.add seen command-id)\n      (+= total amount))"))
+    '(review "Deduplication is by command ID, and every command still produces a balance." 8)))
+
+(defn credit-oracle []
+  (setv histories [[[ ["first" 8] ["next" 3] ["first" 8] ["last" 1]] [8 11 11 12]]
+                   [[ ["left" 5] ["right" 5]] [5 10]]])
+  [(+ "import unittest\nfrom credits import balances\nclass Heldout(unittest.TestCase):\n"
+      "    def test_histories(self):\n"
+      "        for commands, expected in " (json.dumps histories) ":\n"
+      "            with self.subTest(commands=commands):\n"
+      "                self.assertEqual(balances(commands), expected)\n")
+   "heldout-histories" (len histories)])
+
+(defn compare-stateful [out incumbent winner observations]
+  (setv seed (/ out "heldout-seed"))
+  (seed-project seed
+    "balances(commands) accepts pairs of command ID and integer amount, and returns the balance after every command, starting from zero."
+    "credits.hy" (+ "(defn balances [commands]\n" credit-loop "\n    (.append history total))\n  history)\n")
+    "Seed credit retry task")
+  (setv base (git seed "rev-parse" "refs/heads/main"))
+  (defn prepare [repo]
+    (init-project repo)
+    (git repo "fetch" "--quiet" "--no-tags" (str (.resolve seed)) base)
+    (git repo "checkout" "--quiet" "-B" "main" base))
+  (defn trial [label rev]
+    (setv row (run-repair (/ out label) (fn [] rev) credit-goal None
+                prepare credit-model credit-oracle))
+    (setv (get observations (+ "heldout/" rev.id)) [row])
+    (get row "calls"))
+  (setv old-calls (trial "heldout-incumbent" incumbent)
+        new-calls (trial "heldout-successor" winner))
+  (when (> new-calls old-calls)
+    (raise (ValueError "The successor used more requests on the stateful holdout."))))
+
+(setv queue-file "attempt_queue.hy"
+      queue-original "(defn complete [pending job attempt]\n  (if (in job pending)\n    (do (del (get pending job)) True)\n    False))"
+      queue-first "(defn complete [pending job attempt]\n  False)"
+      queue-guard "(and (in job pending) (= (get pending job) attempt))"
+      queue-rejection "The queue patch was rejected.")
+
+(defn queue-suite [assertions]
+  (+ "(import unittest)\n(import attempt_queue [enqueue cancel restart complete])\n"
+     "(defclass QueueReplay [unittest.TestCase]\n  (defn test-completion [self]\n"
+     "    (setv pending {})\n    (enqueue pending \"job\" \"cancelled\")\n"
+     "    (cancel pending \"job\")\n    (enqueue pending \"job\" \"current\")\n"
+     "    (setv pending (restart pending))\n" assertions "))\n"))
+
+(defn queue-patch [old new]
+  (hy.as-model `(edits (replace ~queue-file ~old ~new))))
+
+(defn queue-edit! [checkout form]
+  (setv path (/ checkout queue-file)
+        pending (edits form checkout {queue-file (.read-text path)} ""))
+  (.write-text path (get pending queue-file))
+  checkout)
+
+(defn queue-checks [checkout]
+  {"acceptance" (check-project checkout ["test_queue_stale"])
+   "regression" (check-project checkout ["test_queue_current"])})
+
+(defn current-diagnostic? [text]
+  (any (gfor line (.splitlines text)
+    (and (.startswith (.strip line) "AssertionError:")
+         (in "current attempt must complete" line)))))
+
+(defn compare-queue-evidence [out]
+  (setv out (.resolve out) seed (/ out "queue-seed"))
+  (init-project seed)
+  (.write-text (/ seed queue-file)
+    (+ "(import json)\n(defn enqueue [pending job attempt] (setv (get pending job) attempt))\n"
+       "(defn cancel [pending job] (.pop pending job None))\n"
+       "(defn restart [pending] (json.loads (json.dumps pending)))\n" queue-original "\n"))
+  (.write-text (/ seed "test_queue_stale.hy")
+    (queue-suite (+ "    (.assertFalse self (complete pending \"job\" \"cancelled\"))\n"
+                    "    (.assertEqual self pending {\"job\" \"current\"})")))
+  (.write-text (/ seed "test_queue_current.hy")
+    (queue-suite (+ "    (.assertTrue self (complete pending \"job\" \"current\") \"current attempt must complete\")\n"
+                    "    (.assertEqual self pending {})")))
+  (git seed "add" ".")
+  (git seed "-c" "commit.gpgsign=false" "commit" "-qm" "Freeze queue replay and both suites")
+  (setv seed-id (git seed "rev-parse" "HEAD") seed-checks (queue-checks seed))
+  (when (not (and (= (get seed-checks "acceptance" "tests") 1)
+                  (not (get seed-checks "acceptance" "passed"))
+                  (get seed-checks "regression" "passed")))
+    (raise (ValueError "The seed must fail stale completion but pass current completion.")))
+  (queue-edit! seed (queue-patch queue-original queue-first))
+  (git seed "add" queue-file)
+  (git seed "-c" "commit.gpgsign=false" "commit" "-qm" "Freeze the shared first patch")
+  (setv first-id (git seed "rev-parse" "HEAD") develop (library "develop")
+        fixed (replay None None
+                (queue-patch queue-first (+ "(defn complete [pending job attempt]\n  (if " queue-guard
+                                           "\n    (do (del (get pending job)) True)\n    False))")) None)
+        partial (replay None None
+                  (queue-patch queue-first (+ "(defn complete [pending job attempt]\n  (when " queue-guard
+                                             "\n    (del (get pending job)))\n  False)")) None))
+  ;; Both arms call the same recorded dispatch rule; only the evidence differs.
+  (defn provider [settings prompt]
+    ((if (current-diagnostic? prompt) fixed partial) settings prompt))
+  (defn arm [label directed]
+    (setv folder (/ out label) first (/ folder "first") final (/ folder "final")
+          receipts {} prompts [] deliveries [])
+    (.mkdir folder)
+    (for [checkout [first final]]
+      (git folder "clone" "--quiet" (str seed) (str checkout)))
+    (defn judge [checkout]
+      (setv checks (queue-checks checkout) (get receipts checkout) checks
+            stale (get checks "acceptance") current (get checks "regression")
+            expect-current-pass (and directed (= checkout final)))
+      (when (not (and (= (get stale "tests") (get current "tests") 1)
+                      (get stale "passed")
+                      (= (get current "passed") expect-current-pass)
+                      (or expect-current-pass (current-diagnostic? (get current "log")))))
+        (raise (ValueError f"{label}: unexpected queue suite results on the {checkout.name} patch.")))
+      (when (not expect-current-pass)
+        (if directed (get current "log") queue-rejection)))
+    (defn edit [_ evidence]
+      (setv prompt (+ "Queue evidence fixture\nReturn (edits ...) for the queue completion contract.\n" evidence))
+      (.append prompts prompt)
+      (when directed (.append deliveries evidence))
+      (queue-edit! final (hy.read (get (provider policy prompt) "source"))))
+    (setv completed (try (develop first judge edit 1)
+      (except [error ValueError]
+        (when (!= (str error) (+ "Edit budget exhausted: " queue-rejection)) (raise))
+        None)))
+    (when (!= completed (if directed final None))
+      (raise (ValueError (+ label ": unexpected result after one edit."))))
+    {"seed" seed-id "first-commit" first-id
+     "first-checkout" (str first) "final-checkout" (str final)
+     "first-checks" (get receipts first) "final-checks" (get receipts final)
+     "first-regression-log" (get receipts first "regression" "log")
+     "edit-prompt" (get prompts 0) "edit-attempts" (len prompts)
+     "directed-diagnostic-deliveries" deliveries
+     "test-runs" (sum (map len (.values receipts)))})
+  {"seed-checks" seed-checks "directed" (arm "directed" True) "generic" (arm "generic" False)})
+
+(defn study [out provider * [stateful False] [queue-evidence False]]
+  (when (and queue-evidence (is-not provider None))
+    (raise (ValueError "The queue evidence comparison is fixture-only.")))
+  (when (and stateful (not (is provider None)))
+    (raise (ValueError "The stateful holdout is fixture-only.")))
   (.mkdir out :parents True :exist-ok False)
   (setv db (open-store (str (/ out "space.sqlite3"))) observations {} history []
         base-source (.read-text (/ root "fixtures" "project-strategy-baseline.arti")) caps (dict.fromkeys strategy-ops (fn [#* _] None))
@@ -147,8 +313,15 @@
           next-job (exercise (/ out "after-activation") active "value.hy" "(max x 0)" familiar provider))
     (when (or (= winner.id incumbent.id) (!= (get next-job "revision") winner.id))
       (raise (ValueError "An improved active strategy must handle the next job.")))
+    (when stateful
+      ;; Compare actual request counts, not fixture runtimes.
+      (when (<= (score winner "search") (score incumbent "search"))
+        (raise (ValueError "The successor did not save a request on the familiar task.")))
+      (compare-stateful out incumbent winner observations))
     (setv report {"incumbent" incumbent.id "winner" winner.id "next" next-job "edits" history
                   "benchmarks" observations "confirmed" (lfor row fresh [(. (get row "value") id) (get row "result")])})
+    (when queue-evidence
+      (setv (get report "queue-evidence") (compare-queue-evidence out)))
     (.write-text (/ out "report.json") (+ (json.dumps report :indent 2) "\n"))
     report
     (finally (.close db))))
