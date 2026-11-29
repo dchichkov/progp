@@ -33,6 +33,10 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (.__init__ (super) name #* args)
     (setv self.failure failure)))
 
+(defclass AuthorizationNeed [Need]
+  "A request that authorizes continuing, not substituting a result or program."
+  (setv authorization "run"))
+
 (defclass Suspension []
   "A paused application with a single-use continuation owned by its thread."
   (defn __init__ [self request budget state [callee None]]
@@ -65,6 +69,10 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
 
   (defn resume [self value]
     "Supply the application's result and continue evaluation."
+    (when (and (isinstance self.request AuthorizationNeed)
+               (not (and (is (type value) str) (= value self.request.authorization))))
+      (self._continuation)
+      (raise (ValueError "Authorization requires the reply 'run'.")))
     (setv [budget [frame stack callers]] (self._continuation True))
     (.append stack value)
     (_with-budget budget _evaluate budget True #(frame stack callers)))
@@ -72,6 +80,8 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   (defn call [self closure #* args]
     "Run a checked program in place of the application's missing result."
     (self._continuation)
+    (when (isinstance self.request AuthorizationNeed)
+      (raise (TypeError "An authorization request must be answered with a reply.")))
     (setv closure (_as-closure closure))
     (when (is closure None)
       (raise (TypeError "Suspension.call expects a checked program.")))
@@ -81,13 +91,28 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (.append callers caller)
     (_with-budget budget _evaluate budget True #(callee stack callers))))
 
+(defn _entry-budget [closure]
+  (or (getattr _invocation "parked" None) [closure._fuel]))
+
+(defn _with-process-driver [drive]
+  ;; A host call can drive a child to completion before returning to its VM.
+  ;; Park the caller between child invocations, but keep their fuel shared.
+  (setv outer (getattr _invocation "budget" None))
+  (when (is outer None) (return (drive)))
+  (setv parked (getattr _invocation "parked" None)
+        _invocation.parked outer)
+  (del _invocation.budget)
+  (try
+    (drive)
+    (finally (setv _invocation.budget outer _invocation.parked parked))))
+
 (defn _start-process [program #* args]
   ;; Each process gets a separate VM; a nested one shares its caller's fuel.
   (setv closure (_as-closure program))
   (when (is closure None)
     (raise (TypeError "start expects a checked program.")))
   (if (is (getattr _invocation "budget" None) None)
-    (_with-budget [closure._fuel] _run closure args True)
+    (_with-budget (_entry-budget closure) _run closure args True)
     (_run closure args True)))
 
 (defn _with-budget [budget run #* args]
@@ -341,7 +366,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (setv active (getattr _invocation "budget" None))
     (if (is-not active None)
       (_run self args)
-      (_with-budget [self._fuel] _run self args))))
+      (_with-budget (_entry-budget self) _run self args))))
 
 (setv _checked-wrappers [])
 

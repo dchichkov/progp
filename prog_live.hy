@@ -82,13 +82,16 @@
   state)
 
 
+(defn live-handler [space environment developer [on-break None]]
+  "Build a suspension handler for this thread's live routes."
+  (fn [pending]
+    (setv hooks (when (is-not on-break None) (on-break pending)))
+    (resolve-need pending space environment developer #* (or hooks #()))))
+
 (defn run-live [program args space environment developer [on-break None]]
   "Run a checked program, resolving suspensions on the calling thread.
 
   On-break receives each suspension before admission. It may return a pair
   of per-suspension callbacks (on-candidate, on-ready), or None.
   "
-  (defn handle [pending]
-    (setv hooks (when (is-not on-break None) (on-break pending)))
-    (resolve-need pending space environment developer #* (or hooks #())))
-  (run-requests program args handle))
+  (run-requests program args (live-handler space environment developer on-break)))

@@ -6,9 +6,10 @@
 (import list_forms [is-list-query read-value writes :as list-writes])
 (import work [budget-summary cost-summary observe queries is-work-query])
 (import coder [coder])
-(import prog_eval [Need compile-prog read-prog])
+(import proc)
+(import prog_eval [AuthorizationNeed Need compile-prog read-prog])
 (import prog_library [library milestone-bindings])
-(import prog_live [run-live run-requests])
+(import prog_live [live-handler])
 (import contextlib [closing nullcontext])
 (import contextvars [ContextVar])
 (import hy.models [Expression Integer])
@@ -596,21 +597,37 @@
         [review decide-review] ((library "project-review") (get bindings "reviewed")
                                 obtain-review decision review-recorder))
 
-  (setv capabilities {#** bindings "goal" (fn [] goal) "=" (fn [a b] (= a b))
-                      "contains?" (fn [items value] (in value items)) "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
+  ;; The checked adapter waits on the strategy's own stack. The reply
+  ;; only authorizes the host call; its input remains the pinned file list.
+  (setv guarded-baseline (compile-prog
+          '(defprog baseline-step [files]
+             (authorize "baseline-ci")
+             (run-baseline files))
+          {"authorize" AuthorizationNeed "run-baseline" baseline})
+        capabilities {#** bindings "goal" (fn [] goal) "=" (fn [a b] (= a b))
+                      "contains?" (fn [items value] (in value items)) "baseline!" guarded-baseline "select!" select-plan "submitted-plan?" submitted?
                       "prove-gap!" reproduce "verified-patch!" repair
                       "execute-plan" execute "review!" review
                       "obtain-review!" obtain-review "decide-review!" decide-review})
   (setv skills (.get run ':skills) on-request (.get run ':on-request))
   (when (or (is-not skills None) (is-not on-request None))
     (setv (get capabilities "need") Need))
+  (setv supervisor (.get run ':supervisor) supervisor-error None)
+  (defn supervise [process]
+    (nonlocal supervisor-error)
+    (try
+      (supervisor process)
+      (except [error [SyntaxError TypeError]]
+        (setv supervisor-error error)
+        (raise))))
   (try
     (setv develop (compile-prog (read-prog source) capabilities)
-          result (cond
-            (is-not on-request None) (run-requests develop [files] on-request)
-            (is-not skills None) (run-live develop [files] #* skills)
-            True (develop files)))
+          develop.revision_id (getattr pinned "id" None))
+    (when (and (is on-request None) (is-not skills None))
+      (setv on-request (live-handler #* skills)))
+    (setv result (proc.run-supervised develop [files] on-request (when (is-not supervisor None) supervise)))
     (except [error [SyntaxError TypeError]]
+      (when (is error supervisor-error) (raise))
       (raise (ValueError f"Invalid project strategy: {error}") :from error)))
   (when (or (not (isinstance issued str)) (is-not result issued))
     (raise (ValueError "Project strategy did not return the host-issued patch.")))
@@ -640,7 +657,7 @@
   (.write-text pending (+ (json.dumps report :indent 2) "\n"))
   (.replace pending (/ out "report.json")))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None] [on-request None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None] [on-request None] [supervisor None]]
   "Run on a pinned project tree. Only the host may supply an already verified witness to a child run.
 
   The operator may set the review-policy ContextVar to a compiled checked program
@@ -652,7 +669,9 @@
 
   The trusted on-request handler receives a live Suspension outside the VM.
   It must consume it once and return the next state, e.g. (pending.resume value).
-  If omitted, skills resolves requests when supplied; otherwise a wait fails."
+  If omitted, skills resolves ordinary requests when supplied.
+  For authorization waits, supervisor receives the process on its owner thread
+  and answers via proc.reply!. If omitted, the driver replies 'run'."
   (.mkdir out :parents True :exist_ok False)
   (setv started (time.monotonic) report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
@@ -707,7 +726,7 @@
             patch (project-coder {:principal who :out (.resolve out) :submission (when submission (read-plan submission))
                                   :snapshot tree :checkout checkout :invoke audited :report report
                                   :confirm-tokens confirm-tokens :context-tokens context-tokens
-                                  :progress-observer progress-observer :skills skills :on-request on-request
+                                  :progress-observer progress-observer :skills skills :on-request on-request :supervisor supervisor
                                   :witness witness :witness-source pin.source :retry-source pin.retry :witness-route (fn [] pin)} goal))
       (time-limit)
       (.write-bytes (/ out "change.patch") (.encode patch))
