@@ -7,9 +7,18 @@
   (and (isinstance form Expression) (= (len form) 2)
        (= (get form 0) '?) (isinstance (get form 1) Symbol)))
 
+(defn -options [form]
+  (dfor key form._extra_kwargs key (getattr form key)))
+
+(defn -same-literal? [left right]
+  (if (isinstance left Sequence)
+    (and (is (type left) (type right)) (= (-options left) (-options right))
+         (= (len left) (len right))
+         (all (gfor [a b] (zip left right) (-same-literal? a b))))
+    (= left right)))
+
 (defn -bind! [bindings name value]
-  ;; Hy model equality compares literal structure, even when value contains _.
-  (= (.setdefault bindings name value) value))
+  (-same-literal? (.setdefault bindings name value) value))
 
 (defn -match? [pattern form bindings]
   (cond
@@ -18,6 +27,7 @@
       (-bind! bindings (get pattern 1) form)
     (isinstance pattern Sequence)
       (and (is (type pattern) (type form)) (= (len pattern) (len form))
+           (or (is bindings None) (= (-options pattern) (-options form)))
            (all (gfor [p f] (zip pattern form) (-match? p f bindings))))
     True (= pattern form)))
 
@@ -39,7 +49,11 @@
   (defn fill [form]
     (cond
       (-hole? form) (get bindings (get form 1))
-      (isinstance form Sequence) ((type form) (map fill form))
+      (isinstance form Sequence) (do
+        (setv children (lfor child form (fill child)))
+        (if (all (gfor [old new] (zip form children) (is old new)))
+          form
+          ((type form) children #** (-options form))))
       True form))
   (fill pattern))
 
