@@ -27,6 +27,12 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   (defn __init__ [self name #* args]
     (setv self.name name self.args args)))
 
+(defclass RepairNeed [Need]
+  "An in-memory request to replace a failed, retry-safe operation."
+  (defn __init__ [self name failure #* args]
+    (.__init__ (super) name #* args)
+    (setv self.failure failure)))
+
 (defclass Suspension []
   "A paused application with a single-use continuation owned by its thread."
   (defn __init__ [self request budget state [callee None]]
