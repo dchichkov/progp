@@ -4,7 +4,7 @@
 (import pathlib [Path])
 (import hy.models [Expression List Symbol])
 (import prog_eval [compile-prog read-form read-prog])
-(import prog_search [attempt best pmap])
+(import prog_search [attempt best pmap top-k])
 
 (setv root (.resolve (. (Path __file__) parent)))
 
@@ -29,7 +29,7 @@
              "dec" (fn [x] (- x 1)) "get" operator.getitem "len" len
              "out-of-fuel" exhausted "map" (fn [f xs] (list (map f xs)))
              "filter" (fn [f xs] (list (filter f xs))) "rest" (fn [xs] (cut xs 1 None))
-             "cons" (fn [x xs] [x #* xs]) "distinct" distinct "pmap" pmap "best" best "attempt" attempt
+             "cons" (fn [x xs] [x #* xs]) "distinct" distinct "pmap" pmap "best" best "top-k" top-k "attempt" attempt
              "expr" (fn [#* xs] (hy.as-model (Expression xs))) "symbol" Symbol})
 
 (defn library [name [caps None]]
