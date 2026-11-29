@@ -456,9 +456,10 @@
     (setv (get capabilities "need") Need))
   (try
     (setv develop (compile-prog (read-prog source) capabilities)
-          result (if (and (is on-request None) (is-not skills None))
-                   (run-live develop [files] #* skills)
-                   (run-requests develop [files] on-request)))
+          result (cond
+            (is-not on-request None) (run-requests develop [files] on-request)
+            (is-not skills None) (run-live develop [files] #* skills)
+            True (develop files)))
     (except [error [SyntaxError TypeError]]
       (raise (ValueError f"Invalid project strategy: {error}") :from error)))
   (when (or (not (isinstance issued str)) (is-not result issued))
