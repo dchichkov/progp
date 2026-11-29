@@ -53,6 +53,21 @@
   (.executemany db "INSERT INTO inbox(actor,message) VALUES (?,?)" (gfor actor recipients #(actor ident)))
   ident)
 
+(setv _unthreaded (object))
+
+(defn publish-topic! [db authorize event sender topic body [parent _unthreaded]]
+  "Recheck the caller's topic authorization under the write lock. Only an omitted parent means a root post."
+  (with [db]
+    (.execute db "BEGIN IMMEDIATE")
+    (authorize)
+    (when (is-not parent _unthreaded)
+      (when (not (and (isinstance parent int) (not (isinstance parent bool))
+                      (<= -9223372036854775808 parent 9223372036854775807)
+                      (.fetchone (.execute db "SELECT 1 FROM messages WHERE id=? AND destination=?"
+                                          [parent (source-of topic)]))))
+        (raise (ValueError "Reply parent is not on the authorized review topic."))))
+    (send! db event sender topic body (if (is parent _unthreaded) None parent))))
+
 (defn notice [row [excerpt False]]
   (setv [ident sender destination body parent] row
         encoded (if excerpt (.encode body "utf-8") b"")
