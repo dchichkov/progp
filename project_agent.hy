@@ -374,16 +374,21 @@
   (setv invoke (get run :invoke) checkout (get run :checkout))
   (when (not (isinstance invoke Journal))
     (return (check-project checkout modules)))
+  (import audit [baseline-comparison-id record-baseline-measurement])
+  (import project-ci [baseline-runner-settings])
   (with [db (closing (.connect invoke))]
     (with [db]
       (.execute db "BEGIN IMMEDIATE")
       (.execute db "CREATE TABLE IF NOT EXISTS project_checks(
         id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, stage TEXT NOT NULL,
-        module_count INTEGER, seconds REAL, outcome TEXT)")
-      (when (not (.fetchone (.execute db "SELECT 1 FROM pragma_table_info('project_checks') WHERE name='seconds'")))
+        module_count INTEGER, seconds REAL, outcome TEXT, baseline_comparison_id TEXT)")
+      (setv columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1))))
+      (when (not (in "seconds" columns))
         (.execute db "ALTER TABLE project_checks ADD COLUMN module_count INTEGER")
         (.execute db "ALTER TABLE project_checks ADD COLUMN seconds REAL")
         (.execute db "ALTER TABLE project_checks ADD COLUMN outcome TEXT"))
+      (when (not (in "baseline_comparison_id" columns))
+        (.execute db "ALTER TABLE project_checks ADD COLUMN baseline_comparison_id TEXT"))
       (setv check-id (. (.execute db "INSERT INTO project_checks(started_at,stage,module_count) VALUES (?,?,?)"
                                  [(now) stage (len modules)]) lastrowid))))
   (defn finish [result [raised False]]
@@ -394,18 +399,34 @@
                         True "error"))
     (try
       (with [db (closing (.connect invoke))]
-        (.execute db "UPDATE project_checks SET seconds=?,outcome=? WHERE rowid=?"
-                  [seconds outcome check-id]))
+        (setv comparison-id
+          (when (and (= outcome "pass") signature
+                     (is (type (.get result "tests")) int) (> (get result "tests") 0))
+            (try (baseline-comparison-id db signature)
+                 (except [sqlite3.Error] None))))
+        (.execute db "UPDATE project_checks SET seconds=?,outcome=?,baseline_comparison_id=? WHERE rowid=?"
+                  [seconds outcome comparison-id check-id]))
+      (when comparison-id (record-baseline-measurement signature seconds))
       (except [sqlite3.Error] None)))
-  (setv start (time.monotonic))
+  (setv start (time.monotonic) signature None)
   (try
     (setv result
       (if (= stage "baseline-ci")
-          (shared-baseline (fn [] (_baseline-key run modules)) modules
-            (fn [] (check-project checkout modules))
-            (fn [kind]
-              (when (and (in :report run) (isinstance (get run :report) dict))
-                (setv (get run :report "baseline_disposition") kind))))
+          (let [pin (_baseline-key run modules)]
+            (shared-baseline (fn [] pin) modules
+              (fn []
+                (nonlocal start signature)
+                ;; Joined and reused results never enter this runner callback.
+                (when (and pin modules)
+                  (try
+                    (setv [root commit suite] pin
+                          signature [(str root) commit suite (baseline-runner-settings modules)])
+                    (except [[OSError KeyError ValueError RuntimeError]] None)))
+                (setv start (time.monotonic))
+                (check-project checkout modules))
+              (fn [kind]
+                (when (and (in :report run) (isinstance (get run :report) dict))
+                  (setv (get run :report "baseline_disposition") kind)))))
           (check-project checkout modules)))
     (except [BaseException]
       ;; Preserve the runner's exception even if bookkeeping fails unexpectedly.
