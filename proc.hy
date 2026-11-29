@@ -5,7 +5,7 @@
 (import prog_store [stored-revision?])
 (import itertools [count])
 (import threading [current-thread])
-(import prog_eval [RepairNeed Suspension start])
+(import prog_eval [Need RepairNeed Suspension _start-process])
 (import prog_store [Revision])
 (import run_budget [UsageLedger active process-accounting time-limit])
 
@@ -69,6 +69,38 @@
         process._wait wait)
   (.append process._evidence snapshot))
 
+(defclass _AwaitNeed [Need]
+  (defn __init__ [self child]
+    (.__init__ (super) "await-result")
+    (setv self.child child)))
+
+(defclass _ForwardedWait [Suspension]
+  "Expose one child request while retaining the waiting parent continuation."
+  (defn __init__ [self parent child]
+    (setv [ident pending] child._wait
+          self._parent parent self._child child
+          self._ident ident self._pending-child pending
+          self.request pending.request self._callee pending._callee))
+
+  (defn [property] pending [self]
+    self._pending-child.pending)
+
+  (defn _continuation [self]
+    (self._parent._continuation)
+    (._continuation (_lookup-wait self._child self._ident)))
+
+  (defn _advance [self handler]
+    (setv child (handle! self._child self._ident handler))
+    (if (is child._wait None)
+      (self._parent.resume (await-result child))
+      (_ForwardedWait self._parent child)))
+
+  (defn resume [self value]
+    (self._advance (fn [wait] (wait.resume value))))
+
+  (defn call [self closure #* args]
+    (self._advance (fn [wait] (wait.call closure #* args)))))
+
 (defn _drive [process run [pending None]]
   (try
     (with [(process-accounting process._budget process._usage)]
@@ -78,6 +110,8 @@
       (raise (RuntimeError "Handler returned without consuming the continuation.")))
     (if (isinstance outcome Suspension)
       (do
+        (when (isinstance outcome.request _AwaitNeed)
+          (setv outcome (_ForwardedWait outcome outcome.request.child)))
         (setv need outcome.request
               ident (str (next _ids))
               request {"id" ident "name" need.name "args" need.args})
@@ -93,13 +127,25 @@
 
 (defn launch [program args [services None]]
   "Pin service bindings, then run a checked program until it waits, returns, or fails."
-  (_drive (_Process program services) (fn [] (start program #* args))))
+  (_drive (_Process program services) (fn [] (_start-process program #* args))))
 
 (defn result [process]
   "Return the original value of a done process, without copying or rerunning it."
   (when (or (not process._evidence) (!= (get process._evidence -1 "status") "done"))
     (raise (RuntimeError "Process has not completed successfully.")))
   process._result)
+
+(defn await-result [process]
+  "Return a completed child's value, or forward its waits through the calling process.
+
+  Bind this capability explicitly in a checked program driven by launch.
+  While it waits, handle the child's requests through the caller's request IDs."
+  (when (is-not process._wait None)
+    (_lookup-wait process (get process._wait 0))
+    (return (_AwaitNeed process)))
+  (when (and process._evidence (= (get process._evidence -1 "status") "failed"))
+    (raise (RuntimeError (+ "Awaited process failed: " (get process._evidence -1 "error")))))
+  (result process))
 
 (defn observe [process]
   "Return detached state and evidence, the shared allowance, and process-local usage."

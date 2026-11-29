@@ -73,6 +73,17 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (.append callers caller)
     (_with-budget budget _evaluate budget True #(callee stack callers))))
 
+(defn _start-process [program #* args]
+  ;; A process owns a separate VM even when launched by a checked caller.
+  (setv caller-budget (getattr _invocation "budget" None))
+  (when (is-not caller-budget None)
+    (del _invocation.budget))
+  (try
+    (start program #* args)
+    (finally
+      (when (is-not caller-budget None)
+        (setv _invocation.budget caller-budget)))))
+
 (defn _with-budget [budget run #* args]
   ;; Only entered when there is no active invocation on this thread.
   (setv _invocation.budget budget)
