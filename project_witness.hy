@@ -156,6 +156,10 @@
       (setv red (check-test module)
             count (.get red "tests") tests (when (is (type count) int) count)
             (get entry "tests") tests (get report "red") red (get report "test") name)
+      (when (and declared (get red "failed") (is-not (.get red "behavior_failed") True))
+        (return (reject entry "no-behavioral-red"
+                   (+ "The baseline must fail a case outside FixturePreflight.\n"
+                      (.get red "log" "")) source)))
       (when (get red "failed")
         (setv gap [name (| context {"acceptance" source "failure" (get red "log")})]
               (get entry "status") "red"

@@ -16,8 +16,8 @@
   (when (or (not marker) (not (in child.returncode [0 1])))
     (return {"tests" 0 "passed" False "failed" False "log" child.stdout}))
   (setv summary (json.loads (get (.split payload "\n" 1) 0)))
-  {"tests" (get summary "tests") "passed" (get summary "passed")
-   "failed" (get summary "failed") "log" log})
+  (.pop summary "_empty" None)
+  (| summary {"log" log}))
 
 (setv claim "Find the nearest common ancestor of two stored revisions."
       next-goal "Expose the shared ancestor through the revision inspection language."
