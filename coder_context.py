@@ -305,6 +305,14 @@ def compact(ctx, name, method="reference"):
     return project(ctx, name, view, method)
 
 
+class SourceAnchorMiss(ValueError):
+    """A literal lookup missed in an authorized pinned source member."""
+
+    def __init__(self, member):
+        super().__init__("No line matches the literal source anchor.")
+        self.member = member
+
+
 def read(ctx, name, member="", start=1, count=40):
     field = ctx.field(name)
     value = json.loads(field.original)
@@ -337,7 +345,7 @@ def read(ctx, name, member="", start=1, count=40):
             raise ValueError("Use a non-empty literal source anchor.")
         start = next((number for number, line in enumerate(lines, 1) if start in line), None)
         if start is None:
-            raise ValueError("No line matches the literal source anchor.")
+            raise SourceAnchorMiss(member)
     excerpt = "\n".join(lines[start-1:start-1+count])
     return dict(field=key(name), member=member, start=start, total_lines=len(lines),
                 text=excerpt[:8192], clipped=len(excerpt)>8192)
