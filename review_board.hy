@@ -20,11 +20,7 @@
 (defn board-identity [backend] (+ "articoder-review-board-v1/" backend))
 
 (defn desktop-notice [row]
-  (setv [ident sender destination body parent] row)
-  (if (<= (len (.encode body)) 900)
-    (hy.read (notice row))
-    `(notice ~ident :from ~sender :to ~board :in-reply-to ~parent
-       :body-excerpt ~(.decode (cut (.encode body) 0 800) "utf-8" "ignore"))))
+  (hy.read (notice row :excerpt True)))
 
 (defn board-identity? [db backend]
   (= (.fetchone (.execute db "SELECT identity FROM run WHERE singleton=1"))
