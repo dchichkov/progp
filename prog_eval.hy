@@ -74,15 +74,13 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (_with-budget budget _evaluate budget True #(callee stack callers))))
 
 (defn _start-process [program #* args]
-  ;; A process owns a separate VM even when launched by a checked caller.
-  (setv caller-budget (getattr _invocation "budget" None))
-  (when (is-not caller-budget None)
-    (del _invocation.budget))
-  (try
-    (start program #* args)
-    (finally
-      (when (is-not caller-budget None)
-        (setv _invocation.budget caller-budget)))))
+  ;; Each process gets a separate VM; a nested one shares its caller's fuel.
+  (setv closure (_as-closure program))
+  (when (is closure None)
+    (raise (TypeError "start expects a checked program.")))
+  (if (is (getattr _invocation "budget" None) None)
+    (_with-budget [closure._fuel] _run closure args True)
+    (_run closure args True)))
 
 (defn _with-budget [budget run #* args]
   ;; Only entered when there is no active invocation on this thread.
@@ -360,10 +358,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   "
   (when (is-not (getattr _invocation "budget" None) None)
     (raise (RuntimeError "Cannot start during an active program invocation.")))
-  (setv closure (_as-closure program))
-  (when (is closure None)
-    (raise (TypeError "start expects a checked program.")))
-  (_with-budget [closure._fuel] _run closure args True))
+  (_start-process program #* args))
 
 (defn _call-frame [closure args]
   (when (!= (len args) (len closure._params))
