@@ -112,16 +112,30 @@
   (defn edit [rev evidence]
     (setv reply (if provider
       (ask run "edit"
-        "Return one (edits (edit-form \"project-strategy.arti\" [3 2] (select!) new-form)). Old and new are literal Lisp expressions. Optimize away the planning model call on the exact known goal AND when value.hy is present; use (goal), (= a b), (contains? files name), (select! (quote (milestone ...))) or (select!) fallback. Preserve acceptance, regression and review."
+        (+ "Return one (edits (edit-form \"project-strategy.arti\" [3 2] (select!) new-form)). Old and new are literal Lisp expressions. "
+           "For the replacement, the checked selection vocabulary is (if test then else), (quote datum), (goal), (= a b), "
+           "(contains? files \"value.hy\"), (select!) and (select! (quote (milestone ...))). The variable files is already bound. "
+           "Use the quoted milestone from evidence only when the goal exactly matches the evidence and value.hy is present. "
+           "There is no and operator: nest the tests as (if goal-matches (if file-present use-milestone (select!)) (select!)). "
+           "Replace those placeholders with the actual expressions. Preserve acceptance, regression and review. "
+           "If last-attempt contains a validation error, use it to correct the proposal.")
         {"evidence" evidence "sources" {name rev.source} "last-attempt" (cut history -1 None)})
-      (fixture-successor rev)))
+      (fixture-successor rev))
+      proposal (source-of reply)
+      scratch (/ out "proposal"))
     ;; The same checked editor acts on Git files and stored revisions.
-    (setv scratch (/ out "proposal"))
     (.mkdir scratch :exist-ok True)
     (.write-text (/ scratch name) rev.source)
-    (setv source (get (edits reply scratch {name rev.source} "") name)
-          candidate (.commit space (read-prog source) rev))
-    (.append history {"base" rev.id "candidate" candidate.id "edit" (source-of reply)})
+    (try
+      (setv pending (edits reply scratch {name rev.source} ""))
+      (when (not (in name pending))
+        (raise (ValueError f"Expected an edit to {name}.")))
+      (setv candidate (.commit space (read-prog (get pending name)) rev))
+      (except [error ValueError]
+        (.append history {"base" rev.id "error" (cut (str error) 0 512)
+                          "edit" (cut proposal 0 4096)})
+        (return rev)))
+    (.append history {"base" rev.id "candidate" candidate.id "edit" proposal})
     candidate)
   (try
     (.activate space "project" incumbent None)

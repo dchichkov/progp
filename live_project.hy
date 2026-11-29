@@ -1,12 +1,15 @@
 """Exercise checked skill synthesis, deployment, and reuse through real project CI."""
 (import argparse json os shutil time)
 (import contextlib [closing])
-(import operator [add])
+(import copy [deepcopy])
+(import live_world [authorize-skill contracts environment holdouts pure skill-suite])
 (import pathlib [Path])
 (import git_publish [git])
 (import harness_evolution [study strategy-ops])
 (import inference [CallBudget])
-(import prog_eval [Need compile-prog read-prog])
+(import live_checkpoint [Checkpoints])
+(import prog_checkpoint [freeze])
+(import prog_eval [Need read-prog])
 (import prog_live [run-live])
 (import prog_store [Space])
 (import project_agent [deployed-strategy experiment policy strategy-route])
@@ -14,16 +17,7 @@
 (import releases [open-store])
 
 (setv root (. (.resolve (Path __file__)) parent)
-      environment "live-world"
-      pure {"min" min "max" max "+" add}
       live-limit 32
-      contracts {"clamp" ["Clamp the integer x to the inclusive range 0 through 10."
-                          '(max 0 (min 10 x)) "[-4 4 17]" "[0 4 10]"]
-                 "offset" ["Return the integer x plus 3."
-                           '(+ x 3) "[-7 1 6]" "[-4 4 9]"]}
-      ;; These cases stay in the host, not in either Git repository or prompt.
-      holdouts {"clamp" #(#(-71 0) #(-1 0) #(0 0) #(2 2) #(9 9) #(10 10) #(31 10) #(106 10))
-                "offset" #(#(-99 -96) #(-2 1) #(0 3) #(8 11) #(19 22) #(100 103))}
       test-imports "(import unittest)\n(import pathlib [Path])\n(import prog_eval [read-prog])\n(defn skill-form [] (read-prog (.read-text (.with-name (Path __file__) \"skill.arti\"))))\n")
 
 (defn require-proof [condition message]
@@ -57,19 +51,6 @@
           `(acceptance "test_contract.hy" ~test)
           `(edits (edit-form "skill.arti" [3] x ~body))
           '(review "The change keeps the unary checked signature and tests the result on several integers." 8)))
-
-(defn authorize-skill [space name cases [on-pass None]]
-  (defn verify [rev]
-    ;; Compile the stored form with no world effects available to the skill.
-    (setv passed
-      (and (= rev.params #("x"))
-           (let [skill (compile-prog rev.form pure)]
-             (all (gfor [x expected] cases
-                    (let [actual (skill x)]
-                      (and (is (type actual) int) (= actual expected))))))))
-    (when (and passed on-pass) (on-pass name))
-    passed)
-  (.authorize space environment name f"{name}-integer-holdout-v1" verify))
 
 (defn develop-skill [out name route winner provider]
   (setv [goal body inputs outputs] (get contracts name)
@@ -138,15 +119,29 @@
       (setv first-result (time.monotonic)))
     (.append (get traces -1) [label value])
     value)
-  (setv run-world (compile-prog application {"need" Need "tick!" tick! "mark!" mark!}))
-  (defn task [space x clamped shifted result developer]
-    (setv trace [])
+  (setv world-caps {"need" Need "tick!" tick! "mark!" mark!})
+  (defn task [space world journal x clamped shifted result developer]
+    (setv trace [] checkpoints [])
     (.append traces trace)
-    (setv value (run-live run-world [x] space environment developer))
+    (defn on-break [pending]
+      (setv effects (deepcopy trace)
+            name pending.request.name
+            contract (get contracts name 0)
+            payload (freeze pending world.runner)
+            ident (.save journal world.id payload effects contract))
+      (.append checkpoints ident)
+      (defn record-candidate [revision evidence]
+        (when (= (get evidence "source") "candidate")
+          (setv evidence (| evidence {"suite" (skill-suite name)})))
+        (.record journal ident revision.id evidence))
+      (defn claim-checkpoint []
+        (.claim journal ident))
+      #(record-candidate claim-checkpoint))
+    (setv value (run-live world.runner [x] space environment developer :on-break on-break))
     (require-proof (= value result) "The application returned the wrong result.")
     (require-proof (= trace [["tick!"] ["clamp" clamped] ["offset" shifted] ["reuse" result]])
                    f"Unexpected world effects: {trace}")
-    {"input" x "result" value "effects" trace})
+    {"input" x "result" value "effects" trace "checkpoints" checkpoints})
   (defn retained [space]
     (dfor name jobs name (. (.active space environment name) id)))
   (defn no-synthesis [need]
@@ -190,20 +185,27 @@
             (get proposed name) form
             (get jobs name) (| info {"route-before" None "need-args" (list need.args)}))
       form)
-    (setv warm (task space 12 10 13 10 develop))
+    (setv world (.commit (Space db world-caps) application)
+          application-id world.id
+          journal (Checkpoints db)
+          warm (task space world journal 12 10 13 10 develop))
     (require-proof (= (list jobs) ["clamp" "offset"]) "Expected exactly two ordered synthesis breaks.")
     (for [name jobs]
       (setv active (.active space environment name))
       (require-proof (and active (= active.form (get proposed name))) "The published skill was not retained.")
       (setv (get jobs name "route-after") active.id))
     (setv installed (retained space) calls-after-warm live-calls
-          next-task (task space -6 0 3 3 no-synthesis))
+          next-task (task space world journal -6 0 3 3 no-synthesis))
     (require-proof (= (retained space) installed) "A new task changed an installed route."))
 
   (with [db (closing (open-store (str database)))]
-    (setv space (Space db pure))
+    ;; Reload the pinned application with explicit world bindings, separate
+    ;; from the pure bindings used for the installed skills.
+    (setv space (Space db pure)
+          world (.load (Space db world-caps) application-id)
+          journal (Checkpoints db))
     (require-proof (= (retained space) installed) "The installed routes did not survive reopening.")
-    (setv reopened (task space 5 5 8 8 no-synthesis))
+    (setv reopened (task space world journal 5 5 8 8 no-synthesis))
     (require-proof (= (retained space) installed) "The reopened task changed an installed route."))
   (require-proof (= live-calls calls-after-warm) "Skill reuse made an unexpected model call.")
   (for [[name job] (.items jobs)]
@@ -222,6 +224,7 @@
                  "evolution" {"report" (str (/ out "evolution" "report.json"))
                               "seconds" evolution-seconds "live-model-calls" evolution-calls}
                  "critical-path" critical
+                 "application-revision" application-id
                  "routes" installed "warm-task" warm
                  "new-task" (| next-task {"synthesis-breaks" 0})
                  "reopened-task" (| reopened {"synthesis-breaks" 0})})

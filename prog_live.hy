@@ -10,11 +10,13 @@
     (raise (ValueError (.format message name expected actual)))))
 
 
-(defn resolve-need [pending space environment developer]
+(defn resolve-need [pending space environment developer [on-candidate None] [on-ready None]]
   "Resolve one suspension on the store's owner thread.
 
-  Admission failures leave the continuation available for retry. Once the
-  checked call is admitted, the original continuation is spent.
+  On-candidate receives a pinned revision and its admission evidence, including
+  failures. On-ready runs only after successful admission and evidence recording,
+  immediately before the continuation is consumed. Admission failures leave the
+  continuation available for retry.
   "
   (when (not (isinstance pending Suspension))
     (raise (TypeError "resolve-need expects a suspension.")))
@@ -31,17 +33,38 @@
     (setv [proposed-name params _] (_signature form))
     (when (!= proposed-name name)
       (raise (ValueError (.format "Expected program {}, got {}." name proposed-name)))))
-  (_check-arity name (if (is revision None) params revision.params) actuals)
-  (when (is revision None)
-    (setv candidate (space.commit form)
-          ident (space.activate environment candidate None)
-          revision (space.load ident)))
+  (setv candidate revision
+        source (if (is revision None) "candidate" "active")
+        check "arity")
+  (try
+    (_check-arity name (if (is revision None) params revision.params) actuals)
+    (when (is revision None)
+      (setv candidate (space.commit form)
+            check "activation"
+            ident (space.activate environment candidate None)
+            check "load"
+            revision (space.load ident)))
+    (except [error Exception]
+      (when (and (is-not candidate None) (is-not on-candidate None))
+        (on-candidate candidate {"source" source "status" "rejected"
+                                 "check" check "failure" (str error)}))
+      (raise)))
+  (when (is-not on-candidate None)
+    (on-candidate revision {"source" source "status" "selected"
+                            "check" (if (= source "active") "arity" "activation")
+                            "failure" None}))
+  (when (is-not on-ready None) (on-ready))
   (pending.call revision.runner #* actuals))
 
 
-(defn run-live [program args space environment developer]
-  "Run a checked program, resolving each suspension on the calling thread."
+(defn run-live [program args space environment developer [on-break None]]
+  "Run a checked program, resolving suspensions on the calling thread.
+
+  On-break receives each suspension before admission. It may return a pair
+  of per-suspension callbacks (on-candidate, on-ready), or None.
+  "
   (setv state (start program #* args))
   (while (isinstance state Suspension)
-    (setv state (resolve-need state space environment developer)))
+    (setv hooks (when (is-not on-break None) (on-break state))
+          state (resolve-need state space environment developer #* (or hooks #()))))
   state)

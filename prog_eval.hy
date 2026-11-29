@@ -29,8 +29,9 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
 
 (defclass Suspension []
   "A paused application with a single-use continuation owned by its thread."
-  (defn __init__ [self request budget state]
+  (defn __init__ [self request budget state [callee None]]
     (setv self.request request
+          self._callee callee
           self._owner (current-thread)
           self._pending [#(budget state)]))
 
@@ -290,7 +291,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
         True
         (do
           (for [item node] (_compile-expr item scope code))
-          (_emit code "apply" (- (len node) 1)))))))
+          (_emit code "apply" #((- (len node) 1) node)))))))
 
 (defclass _Closure []
   (defn __init__ [self params code env fuel [name None] [form None]]
@@ -364,7 +365,8 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
         (.append stack (_Closure params body env fuel)))
       (= op "apply")
       (do
-        (setv actuals (_take stack operand) callee (.pop stack))
+        (setv arity (get operand 0)
+              actuals (_take stack arity) callee (.pop stack))
         (if (is (type callee) _Closure)
           (do
             (.append callers #(code pc env fuel))
@@ -377,7 +379,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
                 (raise (RuntimeError "A host capability returned Need; ordinary calls and host callbacks cannot suspend. Use start for a suspendable invocation.")))
               ;; The host call has already run and paid for its instruction.
               ;; Save the caller at the next instruction, awaiting a result.
-              (return (Suspension result budget #(#(code pc env fuel) stack callers))))
+              (return (Suspension result budget #(#(code pc env fuel) stack callers) callee)))
             (.append stack result))))
       (= op "return")
       (if callers

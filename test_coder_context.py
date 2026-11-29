@@ -141,6 +141,20 @@ class CoderContextTest(unittest.TestCase):
         self.assertEqual(extended.pop("requested_excerpt")["text"], "first line")
         self.assertEqual(extended, compacted)
 
+    def test_oversized_positive_excerpt_uses_one_bounded_read(self):
+        prompts = []
+        replies = iter(['(context-read "sources" "project_agent.hy" 1 107)', '(done)'])
+        def provider(policy, prompt):
+            prompts.append(json.loads(prompt.split("\n", 2)[2]))
+            return {"fixture": True, "source": next(replies)}
+        lines = [str(i) for i in range(1, 108)]
+        result = ask(run_with(provider), "edit", "Return (done).",
+                     {"sources": {"project_agent.hy": "\n".join(lines)}})
+        self.assertEqual(result, hy.read("(done)"))
+        excerpt = prompts[1]["requested_excerpt"]
+        self.assertEqual(excerpt["text"].splitlines(), lines[:80])
+        self.assertEqual(excerpt["remaining_reads"], 3)
+
     def test_edit_can_correct_the_recorded_invalid_range(self):
         run = run_with(None)
         replies = iter(['(compact ["sources"])', '(context-read "sources" "" 0 100000)',

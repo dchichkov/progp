@@ -27,8 +27,9 @@
       default-goal "Choose one small, missing, testable capability from the project documents."
       syntax "Return one bare Lisp form. Use double-quoted strings, escaping embedded quotes and newlines."
       read-syntax (+ syntax " For up to four original excerpts per stage response, return (context-read \"field\" \"member or empty\" start count). "
-                     "Use a 1-based start and a count of 1 to 80. For a single source file use its path as member. "
-                     "Use another range if needed. After the last excerpt return the stage response."))
+                     "Use a 1-based start and a positive integer count. Counts above 80 are capped at 80 lines. "
+                     "To continue after a capped read, use the same field and member and add 80 to start (for example, start at 81 after starting at 1). "
+                     "For a single source file use its path as member. After the last excerpt return the stage response."))
 
 (defclass ProjectContextError [ValueError])
 
@@ -167,7 +168,7 @@
   (when (not (and (isinstance field hy.models.String) (isinstance member hy.models.String)
                   (isinstance start Integer) (isinstance count Integer)))
     (raise (ValueError "Use (context-read \"field\" \"member or empty\" start count).")))
-  (ctx.read view (str field) (str member) (int start) (int count)))
+  (ctx.read view (str field) (str member) (int start) (min (int count) 80)))
 
 (defn ask [run stage contract context]
   (setv excerpts [] corrected False

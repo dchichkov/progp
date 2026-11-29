@@ -97,10 +97,15 @@
           (raise))
         (finally (.reset _active-call token))))))
 
+(setv request-stage (ContextVar "articoder_request_stage" :default None))
+
 (defn model-call [invoke policy prompt actor stage]
-  (if (isinstance invoke Journal)
-      (invoke policy prompt :actor actor :stage stage)
-      (invoke policy prompt)))
+  (setv token (.set request-stage stage))
+  (try
+    (if (isinstance invoke Journal)
+        (invoke policy prompt :actor actor :stage stage)
+        (invoke policy prompt))
+    (finally (.reset request-stage token))))
 
 (defn disposition [invoke reply decision [detail None]]
   (when (and (isinstance invoke Journal) (in "activity_id" reply))

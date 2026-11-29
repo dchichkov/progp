@@ -61,7 +61,7 @@ The full researcher confirms the strongest challenger against its parent on fres
 
 Run `hy self_release.hy` to see both calls. For a failing invocation, `hy suspend_repair_resume.hy` replays one checkpoint on both revisions before activating the repair. The original research sketch extends this to three concurrent loops. One acts in the world, one improves the skills, and one improves the coder. [Proposed continuous system](doc/language-design.md#a-continuously-self-programming-system-proposed)
 
-**A running program can acquire a missing skill.** In `(need "clamp" reading)`, the caller pauses while the Git-backed coder implements and tests the clamp. The caller resumes at that expression with its locals and remaining fuel. Run `hy live_project.hy --fixture --out .articoder-runs/live-world` to see two skills installed and the developer replaced during one simulated task. [Live development](doc/live-development.md)
+**A running program can acquire a missing skill.** In `(need "clamp" reading)`, the caller pauses while the Git-backed coder implements and tests the clamp. The caller resumes at that expression with its locals and remaining fuel. Run `hy live_project.hy --fixture --out .articoder-runs/live-world` to see two skills installed and the developer replaced during one simulated task. Each break has a durable ID. Use it to inspect the call, compare a replacement or recover after process loss. [Live development](doc/live-development.md) · [Run the checkpoint example](doc/live-development.md#inspect-preview-and-recover-a-checkpoint)
 
 ## Foundational design principles
 

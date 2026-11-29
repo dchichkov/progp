@@ -1,0 +1,2 @@
+(defprog compare [base candidate]
+  [(trial base) (trial candidate)])
