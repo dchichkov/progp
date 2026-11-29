@@ -141,7 +141,10 @@
         (try
           (setv declared (any (gfor form (hy.read-many source)
             (and (isinstance form hy.models.Expression) (> (len form) 1)
-                 (= (get form 0) 'defclass) (= (get form 1) 'FixturePreflight)))))
+                 (= (get form 0) 'defclass)
+                 (if (isinstance (get form 1) hy.models.List)
+                   (and (> (len form) 2) (= (get form 2) 'FixturePreflight))
+                   (= (get form 1) 'FixturePreflight))))))
           (except [error SyntaxError] (return (reject entry "invalid" (str error) source)))))
       (when declared
         (setv preflight (check-test (+ module ".FixturePreflight"))
