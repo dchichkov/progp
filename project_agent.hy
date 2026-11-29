@@ -199,9 +199,11 @@
 (defn read-excerpt [view form]
   (setv [field member start count] (parts form 'context-read 4))
   (when (not (and (isinstance field hy.models.String) (isinstance member hy.models.String)
-                  (isinstance start Integer) (isinstance count Integer)))
+                  (or (isinstance start Integer) (isinstance start hy.models.String))
+                  (isinstance count Integer)))
     (raise (ValueError "Use (context-read \"field\" \"member or empty\" start count).")))
-  (ctx.read view (str field) (str member) (int start) (min (int count) 80)))
+  (ctx.read view (str field) (str member)
+    (if (isinstance start Integer) (int start) (str start)) (min (int count) 80)))
 
 (defn ask [run stage contract context]
   (setv context (| (dfor field ["tracked_files" "documents" "sources" "guidelines"]
@@ -210,6 +212,9 @@
   (setv excerpt-limit 4 excerpts [] corrected False
         can-inspect True
         protocol (+ read-syntax
+                    (if (.get context "sources")
+                      " For a pinned source member, start may instead be a non-empty double-quoted literal substring. The excerpt begins at the first line containing it and reports that line number as start."
+                      "")
                     " You may inspect work once on this turn, individually or together: "
                     (source-of `(inspect ~@queries))
                     ". List operations include (first (todo)) and (nth 0 (guidelines)). Use (todo 1 3) for entries or (guidelines 1 10) for lines. For referenced work results, use (context-read \"work\" \"(todo)\" 1 1) with the displayed query as member. Work members use 1024-character pages; continue at next_start. Then return the stage response.")

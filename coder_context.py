@@ -317,7 +317,12 @@ def read(ctx, name, member="", start=1, count=40):
             hint = f" Available members: {json.dumps(names, ensure_ascii=False)}" if names else ""
             raise ValueError("Unknown context member." + hint)
         value = value[member]
-    if type(start) is not int or type(count) is not int or start < 1 or not 1 <= count <= 80:
+    anchored = (
+        type(start) is str and field.name == "sources" and bool(member)
+        and isinstance(value, str)
+    )
+    if (type(count) is not int or not 1 <= count <= 80
+            or (not anchored and (type(start) is not int or start < 1))):
         raise ValueError("Use a positive line and 1–80 lines.")
     if field.name == "work" and member and isinstance(value, str):
         total = (len(value) + WORK_PAGE_CHARS - 1) // WORK_PAGE_CHARS
@@ -327,6 +332,12 @@ def read(ctx, name, member="", start=1, count=40):
                     text=value[(start-1)*WORK_PAGE_CHARS:end*WORK_PAGE_CHARS])
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
     lines = text.splitlines()
+    if anchored:
+        if not start:
+            raise ValueError("Use a non-empty literal source anchor.")
+        start = next((number for number, line in enumerate(lines, 1) if start in line), None)
+        if start is None:
+            raise ValueError("No line matches the literal source anchor.")
     excerpt = "\n".join(lines[start-1:start-1+count])
     return dict(field=key(name), member=member, start=start, total_lines=len(lines),
                 text=excerpt[:8192], clipped=len(excerpt)>8192)
