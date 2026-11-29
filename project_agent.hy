@@ -6,7 +6,7 @@
 (import list_forms [is-list-query read-value writes :as list-writes])
 (import work [budget-summary cost-summary observe queries is-work-query])
 (import coder [coder])
-(import prog_eval [compile-prog read-prog])
+(import prog_eval [Need compile-prog read-prog])
 (import contextlib [closing nullcontext])
 (import contextvars [ContextVar])
 (import hy.models [Expression Integer])
@@ -321,14 +321,20 @@
   modules)
 
 (defn verified-patch! [run context name modules]
-  (setv report (get run :report) root (get run :checkout))
-  (for [_ (range 2)]
+  (setv report (get run :report) root (get run :checkout) remaining 2 issued None)
+  (defn attempt-patch []
+    (nonlocal remaining issued)
+    (when (or (= remaining 0) (is-not issued None))
+      (raise (ValueError "No further edit attempts are available.")))
+    (-= remaining 1)
     (try (setv changed (attempt! run context name modules))
          (except [error ProjectContextError] (raise))
          (except [error EditMatchError]
-           (.append (get report "attempts") {"rejected" (str error) "path" error.path}) (continue))
+           (.append (get report "attempts") {"rejected" (str error) "path" error.path})
+           (return None))
          (except [error ValueError]
-           (.append (get report "attempts") {"rejected" (str error)}) (continue)))
+           (.append (get report "attempts") {"rejected" (str error)})
+           (return None)))
     (when changed
       (git root "add" "--" name #* changed)
       (setv (get report "changed_paths") (staged-paths root (get report "base")))
@@ -336,7 +342,16 @@
                                                      "--no-textconv" "--cached" "--binary"])))
       (git root "read-tree" (get report "base"))
       (git root "apply" "--cached" "--check" "-" :data patch)
-      (return patch)))
+      (setv issued patch)
+      (return patch))
+    None)
+  (setv source (.with-name (Path __file__) "edit-retry.arti")
+        retry (compile-prog (read-prog (.read-text source :encoding "utf-8"))
+                            {"attempt!" attempt-patch "none?" (fn [value] (is value None))})
+        patch (retry))
+  (when (is-not patch None)
+    (when (is-not patch issued) (raise (ValueError "Retry policy must return a verified patch.")))
+    (return patch))
   (when (all (gfor attempt (get report "attempts") (in "rejected" attempt)))
     (raise (ValueError "Both edit proposals were rejected before CI.")))
   (raise (ValueError "Two edit attempts exhausted without passing CI.")))
@@ -416,9 +431,17 @@
                       "contains?" (fn [items value] (in value items)) "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
                       "prove-gap!" reproduce "verified-patch!" repair
                       "execute-plan" execute "review!" review})
+  (setv skills (.get run ':skills))
+  (when (is-not skills None)
+    (setv (get capabilities "need") Need))
   (try
     (setv develop (compile-prog (read-prog source) capabilities)
-          result (develop files))
+          result (if (is skills None)
+                   (develop files)
+                   (do
+                     (import prog_live [run-live])
+                     (setv [space environment developer] skills)
+                     (run-live develop [files] space environment developer))))
     (except [error [SyntaxError TypeError]]
       (raise (ValueError f"Invalid project strategy: {error}") :from error)))
   (when (or (not (isinstance issued str)) (is-not result issued))
@@ -444,7 +467,7 @@
   (.write-text pending (+ (json.dumps report :indent 2) "\n"))
   (.replace pending (/ out "report.json")))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768] [submission None] [actor None] * [progress-observer None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768] [submission None] [actor None] * [progress-observer None] [skills None]]
   (.mkdir out :parents True :exist_ok False)
   (setv report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
@@ -478,7 +501,7 @@
         (setv goal (get prior "milestone" "next_goal") (get report "goal") goal
               (get report "previous_patch") (get prior "patch_sha256")))
       (setv audited (Journal invoke (/ out "activity.sqlite3") (or backend "injected"))
-            patch (project-coder {:principal who :out (.resolve out) :submission (when submission (read-plan submission)) :snapshot tree :checkout checkout :invoke audited :report report :confirm-tokens confirm-tokens :context-tokens context-tokens :progress-observer progress-observer} goal))
+            patch (project-coder {:principal who :out (.resolve out) :submission (when submission (read-plan submission)) :snapshot tree :checkout checkout :invoke audited :report report :confirm-tokens confirm-tokens :context-tokens context-tokens :progress-observer progress-observer :skills skills} goal))
       (.write-bytes (/ out "change.patch") (.encode patch))
       (setv (get report "patch_sha256") (digest patch))
       (when branch

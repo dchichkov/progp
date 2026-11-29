@@ -1,0 +1,1 @@
+(defprog edit-retry [] (let [patch (attempt!)] (if (none? patch) (attempt!) patch)))

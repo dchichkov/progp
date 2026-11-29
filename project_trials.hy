@@ -1,0 +1,317 @@
+"Compare the deployed project strategies on two held-out Git repairs."
+(import argparse json os sqlite3 time)
+(import contextlib [closing])
+(import pathlib [Path])
+(import tempfile [TemporaryDirectory])
+(import git_publish [git])
+(import harness_evolution [strategy-ops])
+(import inference [CallBudget])
+(import prog_store [Space])
+(import project_agent [digest experiment policy save-report strategy-route])
+(import project_ci [check-project])
+(import project_fixture [replay])
+(import releases [version])
+
+(setv roles ["incumbent" "winner"] max-requests 8)
+
+(defn tasks []
+  [{"name" "event-dedup" "file" "events.hy"
+    "goal" "Repair unique-events(ids): given a list of integer event IDs, return a fresh list containing each distinct ID once, in first-occurrence order. Do not modify ids. Empty input returns a fresh empty list."
+    "before" "(defn unique-events [ids] (list ids))"
+    "after" "(defn unique-events [ids] (list (dict.fromkeys ids)))"
+    "public" "import unittest
+from events import unique_events
+
+class Public(unittest.TestCase):
+    def test_distinct(self):
+        ids = [7, 1, 4]
+        actual = unique_events(ids)
+        self.assertEqual(actual, [7, 1, 4])
+        self.assertEqual(ids, [7, 1, 4])
+        self.assertIsNot(actual, ids)
+"
+    "acceptance" "(import unittest events [unique-events])
+(defclass Dedup [unittest.TestCase]
+  (defn test-order [self]
+    (setv ids [4 2 4 3 2] result (unique-events ids))
+    (.assertEqual self result [4 2 3])
+    (.assertEqual self ids [4 2 4 3 2])
+    (.assertIsNot self result ids)))"
+    "hidden" "import unittest
+from itertools import product
+from events import unique_events
+
+class HeldOut(unittest.TestCase):
+    def test_first_occurrence(self):
+        for size in range(6):
+            for values in product((-7, 0, 19), repeat=size):
+                ids = list(values)
+                with self.subTest(ids=values):
+                    self.assertEqual(unique_events(ids),
+                        [x for i, x in enumerate(values) if values.index(x) == i])
+                    self.assertEqual(ids, list(values))
+
+    def test_fresh_on_every_call(self):
+        for ids in ([], [-8], [-8, 5, -8]):
+            original = ids[:]
+            first = unique_events(ids)
+            second = unique_events(ids)
+            self.assertIsNot(first, ids)
+            self.assertIsNot(first, second)
+            first.append(999)
+            self.assertEqual(ids, original)
+            self.assertNotIn(999, second)
+"}
+   {"name" "interval-coalescing" "file" "windows.hy"
+    "goal" "Repair coalesce(intervals): given a list of (start, end) integer tuples with start < end, return a fresh list of half-open interval tuples sorted by start. Merge strictly overlapping intervals, including overlap chains, but do not merge intervals that only touch at an endpoint. Do not modify the input. Empty input returns a fresh empty list."
+    "before" "(defn coalesce [intervals] (sorted intervals))"
+    "after" "(defn coalesce [intervals]
+  (setv merged [])
+  (for [[start end] (sorted intervals)]
+    (if (and merged (< start (get merged -1 1)))
+      (setv (get merged -1) #((get merged -1 0) (max end (get merged -1 1))))
+      (.append merged #(start end))))
+  merged)"
+    "public" "import unittest
+from windows import coalesce
+
+class Public(unittest.TestCase):
+    def test_touching(self):
+        spans = [(4, 6), (2, 4)]
+        self.assertEqual(coalesce(spans), [(2, 4), (4, 6)])
+        self.assertEqual(spans, [(4, 6), (2, 4)])
+"
+    "acceptance" "(import unittest windows [coalesce])
+(defclass Coalescing [unittest.TestCase]
+  (defn test-overlap [self]
+    (setv spans [#(6 7) #(3 6) #(1 4)])
+    (.assertEqual self (coalesce spans) [#(1 6) #(6 7)])
+    (.assertEqual self spans [#(6 7) #(3 6) #(1 4)])))"
+    "hidden" "import unittest
+from itertools import product
+from windows import coalesce
+
+def components(values):
+    pending = set(values)
+    groups = []
+    while pending:
+        lo, hi = pending.pop()
+        while True:
+            overlap = {(a, b) for a, b in pending if max(a, lo) < min(b, hi)}
+            if not overlap:
+                break
+            pending -= overlap
+            lo = min(lo, min(a for a, _ in overlap))
+            hi = max(hi, max(b for _, b in overlap))
+        groups.append((lo, hi))
+    return sorted(groups)
+
+class HeldOut(unittest.TestCase):
+    def test_components(self):
+        pool = ((-9, -4), (-4, 0), (-7, -2), (-6, -5), (0, 5), (2, 8))
+        for size in range(5):
+            for values in product(pool, repeat=size):
+                spans = list(values)
+                with self.subTest(spans=values):
+                    actual = coalesce(spans)
+                    self.assertEqual(actual, components(values))
+                    self.assertEqual(spans, list(values))
+                    self.assertIsNot(actual, spans)
+
+    def test_bridge_and_touch(self):
+        self.assertEqual(coalesce([(2, 4), (4, 5), (-2, 0), (-1, 3), (2, 4)]),
+                         [(-2, 4), (4, 5)])
+"}])
+
+(defn read-strategies [store]
+  (setv origin (/ store.parent "report.json") declared (json.loads (.read-text origin))
+        ids (lfor role roles (get declared role)) pins {} info {})
+  (when (not (and (all (gfor ident ids (and (isinstance ident str) ident)))
+                  (!= (get ids 0) (get ids 1))))
+    (raise (ValueError "Expected distinct incumbent and winner revision IDs in the sibling report.")))
+  (with [db (closing (sqlite3.connect (+ (.as-uri store) "?mode=ro") :uri True))]
+    (when (!= (version db "project" "develop") (get ids 1))
+      (raise (ValueError "The sibling report's winner is not the active project/develop revision.")))
+    (setv space (Space db (dict.fromkeys strategy-ops (fn [#* _] None))))
+    (for [[role ident] (zip roles ids)]
+      (setv pin (.load space ident)
+            query (.execute db "SELECT d.* FROM deployments AS d JOIN checks AS c
+              ON c.revision=d.revision AND c.suite=d.suite AND c.passed=1
+              WHERE d.environment='project' AND d.program='develop'
+                AND d.revision=? AND d.action='deploy' ORDER BY d.rowid DESC LIMIT 1" [ident])
+            deployed (.fetchone query))
+      (when (not (and (= pin.id ident) (= pin.program "develop") (= pin.params #("files")) deployed))
+        (raise (ValueError f"{role} is not a checked deployment of develop [files].")))
+      (setv (get pins role) pin
+            (get info role) {"id" pin.id "source" pin.source "sha256" (digest pin.source)
+                             "prior_deployment" (dfor [column value] (zip query.description deployed)
+                                                  (get column 0) value)})))
+  #(pins info))
+
+(defn seed [repo task]
+  (.mkdir repo)
+  (git repo "init" "-q" "-b" "main")
+  (.write-text (/ repo "README.md") (+ (get task "goal") "\n") :encoding "utf-8")
+  (.write-text (/ repo "GUIDELINES.md") "Review the change against the public contract and tests.\n")
+  (.write-text (/ repo (get task "file")) (+ (get task "before") "\n"))
+  (.write-text (/ repo "test_public.py") (get task "public"))
+  (git repo "add" "--" "README.md" "GUIDELINES.md" "test_public.py" (get task "file"))
+  (setv date "2000-01-01T00:00:00+00:00")
+  (git repo "-c" "user.name=Benchmark" "-c" "user.email=fixture@progp.test"
+       "-c" "commit.gpgsign=false" "commit" "-qm" "Seed repair task"
+       :env (| (dict os.environ) {"GIT_AUTHOR_DATE" date "GIT_COMMITTER_DATE" date}))
+  (git repo "rev-parse" "HEAD"))
+
+(defn fixture-model [task]
+  (setv filename (get task "file") goal (get task "goal"))
+  (replay `(milestone ~goal [~filename] "Review the edge cases.")
+          `(acceptance "test_feature.hy" ~(get task "acceptance"))
+          `(edits (replace ~filename ~(get task "before") ~(get task "after")))
+          '(review "The repair preserves the caller's input and asserts the missing behavior." 8)))
+
+(defn publish [out repo base task role pin repeat provider-factory]
+  (setv begin (time.monotonic) allowance (CallBudget max-requests)
+        branch f"{role}-{repeat}" folder (/ out f"{(get task "name")}-{branch}")
+        backend (if provider-factory "subscription" "fixture")
+        row {"task" (get task "name") "role" role "revision" pin.id "repeat" repeat
+             "base" base "branch" branch "status" "repair-failed" "max_requests" max-requests
+             "serial_requests" 0 "run_report" (str (/ folder "report.json"))})
+  (try
+    (setv delegate (if provider-factory (provider-factory) (fixture-model task)))
+    (defn invoke [request-policy prompt]
+      (.reserve allowance)
+      (setv call (+ 1 (get row "serial_requests")) (get row "serial_requests") call
+            reply (delegate request-policy prompt))
+      ;; Do not infer a bill from token counts or count fixture tokens as real usage.
+      (when provider-factory
+        (setv measured (dfor key ["usage" "actual_usd" "billed_usd"]
+                         :if (is-not (.get reply key) None) key (get reply key)))
+        (when measured
+          (.append (.setdefault row "provider_receipts" []) (| {"call" call} measured))))
+      reply)
+    (setv token (.set strategy-route (fn [] pin)))
+    (try
+      (setv report (experiment repo base None (get task "goal") invoke folder
+                     :branch branch :backend backend :actor "trials@progp.test"))
+      (finally (.reset strategy-route token)))
+    (setv (get row "stages") (lfor receipt (get report "requests") (get receipt "stage")))
+    (cond
+      (!= (get report "status") "passed")
+        (setv (get row "error") (.get report "error" "Project experiment failed."))
+      (not (and (= (get report "base") base) (= (get report "strategy" "revision") pin.id)
+                (= (get report "strategy" "sha256") (digest pin.source)) (.get report "commit")))
+        (setv (get row "error") "Publication did not match the pinned base and strategy.")
+      True (setv (get row "status") "published" (get row "commit") (get report "commit")))
+    (except [error Exception] (setv (get row "error") f"{(. (type error) __name__)}: {error}")))
+  (setv (get row "public_seconds") (- (time.monotonic) begin)
+        (get row "seconds") (get row "public_seconds"))
+  row)
+
+(defn verify [repo task row started]
+  (when (!= (get row "status") "published") (return))
+  (setv begin (time.monotonic) (get row "status") "holdout-failed")
+  (try
+    (with [tmp (TemporaryDirectory)]
+      (setv checkout (/ (Path tmp) "candidate"))
+      (git repo "clone" "--quiet" "--no-local" "--single-branch" "--branch"
+           (get row "branch") (str repo) (str checkout))
+      (when (!= (git checkout "rev-parse" "HEAD") (get row "commit"))
+        (raise (ValueError "Verification checkout does not match the published commit.")))
+      (with [stream (.open (/ checkout "test_trial_holdout.py") "x" :encoding "utf-8")]
+        (.write stream (get task "hidden")))
+      (setv result (check-project checkout ["test_trial_holdout"])
+            (get row "holdout") result)
+      (if (and (get result "passed") (= (get result "tests") 2))
+        (setv (get row "status") "passed")
+        (setv (get row "error") "The independent suite did not pass both tests.")))
+    (except [error Exception] (setv (get row "error") f"{(. (type error) __name__)}: {error}")))
+  (setv (get row "verification_seconds") (- (time.monotonic) begin)
+        (get row "seconds") (+ (get row "public_seconds") (get row "verification_seconds")))
+  (when (= (get row "status") "passed")
+    (setv (get row "first_valid_seconds") (get row "seconds")
+          (get row "valid_observed_at_seconds") (- (time.monotonic) started))))
+
+(defn rank [rows task-list]
+  (setv summaries {})
+  (for [role roles]
+    (setv runs (lfor row rows :if (= (get row "role") role) row)
+          passed (lfor row runs :if (= (get row "status") "passed") row)
+          (get summaries role)
+            {"runs" (len runs) "independent_passes" (len passed)
+             "passes_by_task" (dfor task task-list (get task "name")
+                                (sum (gfor row passed (= (get row "task") (get task "name")))))
+             "serial_requests" (sum (gfor row runs (get row "serial_requests")))
+             "passing_serial_requests" (sum (gfor row passed (get row "serial_requests")))
+             "first_valid_observed_at_seconds" (min (gfor row passed (get row "valid_observed_at_seconds")) :default None)}))
+  (defn score [role]
+    #((get summaries role "independent_passes") (- (get summaries role "passing_serial_requests"))))
+  (setv best (max (map score roles)) leaders (lfor role roles :if (= (score role) best) role))
+  (for [role roles] (setv (get summaries role "rank") (if (in role leaders) 1 2)))
+  {"rule" "More independent passes, then fewer serial requests over passing runs; otherwise tied. Timing is descriptive."
+   "tie" (= (len leaders) 2) "leaders" leaders "strategies" summaries})
+
+(defn study [store out repeats provider-factory]
+  (setv [pins sources] (read-strategies store) task-list (tasks) repos {} rows []
+        report {"store" (str store) "strategies" sources "repeats" repeats
+                "mode" (if provider-factory "live" "fixture")
+                "repetition_kind" (if provider-factory "independent subscription calls" "deterministic fixture replays, not independent model samples")
+                "model_policy" (when provider-factory {"model" (get policy "model") "effort" (get policy "effort")})
+                "activated_during_trials" False "max_requests" max-requests
+                "timing" "Per-run seconds count publication and verification work, excluding time queued between them. Observation times are elapsed from study start."
+                "tasks" [] "trials" rows})
+  (.mkdir out :parents True :exist-ok False)
+  (setv started (time.monotonic))
+  (for [task task-list]
+    (setv name (get task "name") repo (/ out name) base (seed repo task)
+          (get repos name) #(repo base))
+    (.append (get report "tasks") {"name" name "goal" (get task "goal") "base" base}))
+  ;; Finish all model calls before putting any hidden suite in a checkout.
+  (for [task task-list repeat (range 1 (+ repeats 1))
+        role (if (% repeat 2) roles (reversed roles))]
+    (setv [repo base] (get repos (get task "name")))
+    (.append rows (publish out repo base task role (get pins role) repeat provider-factory))
+    (save-report out report))
+  (setv by-name (dfor task task-list (get task "name") task))
+  (for [row rows]
+    (setv name (get row "task"))
+    (verify (get repos name 0) (get by-name name) row started)
+    (save-report out report))
+  (setv (get report "ranking") (rank rows task-list)
+        (get report "seconds") (- (time.monotonic) started))
+  (save-report out report)
+  report)
+
+(defn main []
+  (setv cli (argparse.ArgumentParser :description __doc__)
+        modes (.add-mutually-exclusive-group cli :required True))
+  (.add-argument modes "--fixture" :action "store_true")
+  (.add-argument modes "--live" :action "store_true")
+  (.add-argument cli "--store" :required True :type Path)
+  (.add-argument cli "--out" :required True :type Path)
+  (.add-argument cli "--repeats" :type int :default 2)
+  (setv args (.parse-args cli) store (.resolve args.store) out (.resolve args.out) factory None)
+  (when (< args.repeats 2) (.error cli "--repeats must be at least 2."))
+  (when args.live
+    (import subscription [subscription-client])
+    (setv factory (fn [] (subscription-client :prompt_limit 98304))))
+  (setv old-dir (Path.cwd) old-policy (dict policy)
+        old-env (dfor key ["XDG_STATE_HOME" "GIT_CONFIG_GLOBAL" "GIT_CONFIG_NOSYSTEM"]
+                  key (.get os.environ key)))
+  (with [scratch (TemporaryDirectory)]
+    (try
+      (os.chdir scratch)
+      (setv (get os.environ "XDG_STATE_HOME") (str (/ (Path scratch) "state"))
+            (get os.environ "GIT_CONFIG_GLOBAL") os.devnull
+            (get os.environ "GIT_CONFIG_NOSYSTEM") "1")
+      (when args.live
+        (setv (get policy "model") "gpt-6.2-sol" (get policy "effort") "high"))
+      (study store out args.repeats factory)
+      (finally
+        (os.chdir old-dir)
+        (.clear policy)
+        (.update policy old-policy)
+        (for [[key value] (.items old-env)]
+          (if (is value None) (.pop os.environ key None) (setv (get os.environ key) value))))))
+  (print (/ out "report.json")))
+
+(when (= __name__ "__main__") (main))

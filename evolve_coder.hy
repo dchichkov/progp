@@ -3,16 +3,17 @@
 (import contextlib [closing])
 (import agent_forms [commit-agent! grammar load-agent source-of])
 (import releases [open-store revision])
-(import researcher [trial search-tasks variation-policy])
+(import researcher [stored-trials search-tasks variation-policy])
 (import audit [model-call disposition])
 (import inference [CallBudget meter])
 (import runtime [run-demo])
 
 (defn repair-benchmark [store task invoke budget]
   "Judge one stored coder on a fresh repair, including held-out examples."
-  (setv name (get task :name) contract f"Repair {name} in one call, including held-out cases.")
+  (setv name (get task :name) contract f"Repair {name} in one call, including held-out cases."
+        bench {:store store :invoke invoke})
   (defn [(lru-cache :maxsize 32)] judge [ident]
-    (setv result (trial (load-agent store ident) task invoke budget :priced False))
+    (setv [result] (stored-trials ident [task] bench :budget budget :priced False))
     (if (and (get result "solved") (<= (get result "calls") 1)) []
         [f"{contract} Solved: {(get result "solved")}. Calls: {(get result "calls")}."]))
   {:contract contract :examples [contract] :judge judge})

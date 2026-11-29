@@ -8,7 +8,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
 (import hy.models [Expression Integer List String Symbol])
 (import collections.abc [Mapping])
 (import re)
-(import threading [local])
+(import threading [current-thread local])
 (import types [MappingProxyType])
 
 (setv _max-source 65536
@@ -21,6 +21,56 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
                            "import" "require" "defmacro" "defreader" "py" "pys"]))
 
 (defclass FuelExhausted [RuntimeError])
+
+(defclass Need []
+  "A request returned by a host capability in place of a result."
+  (defn __init__ [self name #* args]
+    (setv self.name name self.args args)))
+
+(defclass Suspension []
+  "A paused application with a single-use continuation owned by its thread."
+  (defn __init__ [self request budget state]
+    (setv self.request request
+          self._owner (current-thread)
+          self._pending [#(budget state)]))
+
+  (defn [property] pending [self]
+    "Whether this suspension still has an unused continuation."
+    (bool self._pending))
+
+  (defn _continuation [self [consume False]]
+    (when (is-not (current-thread) self._owner)
+      (raise (RuntimeError "This suspension belongs to another thread.")))
+    (when (is-not (getattr _invocation "budget" None) None)
+      (raise (RuntimeError "Cannot resume during an active program invocation.")))
+    (try
+      (if consume (.pop self._pending) (get self._pending 0))
+      (except [IndexError]
+        (raise (RuntimeError "This suspension has already been resumed.") :from None))))
+
+  (defn resume [self value]
+    "Supply the application's result and continue evaluation."
+    (setv [budget [frame stack callers]] (self._continuation True))
+    (.append stack value)
+    (_with-budget budget _evaluate budget True #(frame stack callers)))
+
+  (defn call [self closure #* args]
+    "Run a checked closure in place of the application's missing result."
+    (self._continuation)
+    (when (is-not (type closure) _Closure)
+      (raise (TypeError "Suspension.call expects a checked closure.")))
+    ;; Prepare the frame (including its arity check) before claiming the VM.
+    (setv callee (_call-frame closure args)
+          [budget [caller stack callers]] (self._continuation True))
+    (.append callers caller)
+    (_with-budget budget _evaluate budget True #(callee stack callers))))
+
+(defn _with-budget [budget run #* args]
+  ;; Only entered when there is no active invocation on this thread.
+  (setv _invocation.budget budget)
+  (try
+    (run #* args)
+    (finally (del _invocation.budget))))
 
 (defn _scan [source]
   ;; Run before the Hy reader. Only plain double-quoted strings, comments,
@@ -252,21 +302,29 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     ;; fuel. Independent invocations, including on other threads, start fresh.
     (setv active (getattr _invocation "budget" None))
     (if (is-not active None)
-      (_run self args active)
-      (do
-        (setv budget [self._fuel] _invocation.budget budget)
-        (try
-          (_run self args budget)
-          (finally (del _invocation.budget)))))))
+      (_run self args)
+      (_with-budget [self._fuel] _run self args))))
 
-(defn _call-env [closure args]
+(defn start [program #* args]
+  "Run a checked program to a result or a Suspension.
+
+  Synchronous host callbacks into ordinary checked callables share fuel but
+  cannot suspend, since the evaluator cannot resume a host stack frame.
+  "
+  (when (is-not (getattr _invocation "budget" None) None)
+    (raise (RuntimeError "Cannot start during an active program invocation.")))
+  (when (is-not (type program) _Closure)
+    (raise (TypeError "start expects a checked program.")))
+  (_with-budget [program._fuel] _run program args True))
+
+(defn _call-frame [closure args]
   (when (!= (len args) (len closure._params))
     (raise (TypeError (.format "Expected {} arguments, got {}."
                               (len closure._params) (len args)))))
-  (setv frame (dict (zip closure._params args)))
+  (setv bindings (dict (zip closure._params args)))
   (when (is-not closure._name None)
-    (.setdefault frame closure._name closure))
-  #((MappingProxyType frame) closure._env))
+    (.setdefault bindings closure._name closure))
+  #(closure._code 0 #((MappingProxyType bindings) closure._env) closure._fuel))
 
 (defn _lookup [env name]
   (while (is-not env None)
@@ -279,10 +337,12 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   (del (cut stack start None))
   items)
 
-(defn _run [closure args budget]
+(defn _run [closure args [suspendable False]]
+  (_evaluate _invocation.budget suspendable #((_call-frame closure args) [] [])))
+
+(defn _evaluate [budget suspendable state]
   ;; Checked-to-checked calls use explicit return frames, not the Python stack.
-  (setv env (_call-env closure args) code closure._code fuel closure._fuel
-        pc 0 stack [] callers [])
+  (setv [[code pc env fuel] stack callers] state)
   (while True
     (when (<= (get budget 0) 0)
       (raise (FuelExhausted "Program evaluation fuel exhausted.")))
@@ -308,11 +368,17 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
         (if (is (type callee) _Closure)
           (do
             (.append callers #(code pc env fuel))
-            (setv env (_call-env callee actuals) code callee._code
-                  pc 0 fuel callee._fuel))
+            (setv [code pc env fuel] (_call-frame callee actuals)))
           (do
             (when (not (callable callee)) (raise (TypeError "Operator is not callable.")))
-            (.append stack (callee #* actuals)))))
+            (setv result (callee #* actuals))
+            (when (isinstance result Need)
+              (when (not suspendable)
+                (raise (RuntimeError "A host capability returned Need; ordinary calls and host callbacks cannot suspend. Use start for a suspendable invocation.")))
+              ;; The host call has already run and paid for its instruction.
+              ;; Save the caller at the next instruction, awaiting a result.
+              (return (Suspension result budget #(#(code pc env fuel) stack callers))))
+            (.append stack result))))
       (= op "return")
       (if callers
         (setv [code pc env fuel] (.pop callers))

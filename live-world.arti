@@ -1,0 +1,8 @@
+(defprog live-world [reading]
+  (do
+    (tick!)
+    (mark! "reuse"
+      (need "clamp"
+        (mark! "offset"
+          (need "offset"
+            (mark! "clamp" (need "clamp" reading))))))))

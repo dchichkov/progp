@@ -82,11 +82,15 @@
    "hidden_failures" (len hidden) "calls" (len calls)
    "usd" (when (not (in None costs)) (sum costs)) "requests" calls})
 
+(defn stored-trials [ident tasks bench #** trial-options]
+  "Load one stored coder and run ordinary trials with the supplied options."
+  (setv run (load-agent (get bench :store) ident))
+  (lfor task tasks (trial run task (get bench :invoke) #** trial-options)))
+
 (defn tournament [agents tasks bench]
   (setv scores [])
   (for [ident agents]
-    (setv run (load-agent (get bench :store) ident)
-          trials (lfor task tasks (trial run task (get bench :invoke)))
+    (setv trials (stored-trials ident tasks bench)
           solved (sum (gfor result trials (get result "solved")))
           calls (sum (gfor result trials (get result "calls")))
           usd (sum (gfor result trials (get result "usd"))))
