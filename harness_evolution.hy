@@ -141,7 +141,108 @@
   (when (> new-calls old-calls)
     (raise (ValueError "The successor used more requests on the stateful holdout."))))
 
-(defn study [out provider * [stateful False]]
+(setv queue-file "attempt_queue.hy"
+      queue-original "(defn complete [pending job attempt]\n  (if (in job pending)\n    (do (del (get pending job)) True)\n    False))"
+      queue-first "(defn complete [pending job attempt]\n  False)"
+      queue-guard "(and (in job pending) (= (get pending job) attempt))"
+      queue-rejection "The queue patch was rejected.")
+
+(defn queue-suite [assertions]
+  (+ "(import unittest)\n(import attempt_queue [enqueue cancel restart complete])\n"
+     "(defclass QueueReplay [unittest.TestCase]\n  (defn test-completion [self]\n"
+     "    (setv pending {})\n    (enqueue pending \"job\" \"cancelled\")\n"
+     "    (cancel pending \"job\")\n    (enqueue pending \"job\" \"current\")\n"
+     "    (setv pending (restart pending))\n" assertions "))\n"))
+
+(defn queue-patch [old new]
+  (hy.as-model `(edits (replace ~queue-file ~old ~new))))
+
+(defn queue-edit! [checkout form]
+  (setv path (/ checkout queue-file)
+        pending (edits form checkout {queue-file (.read-text path)} ""))
+  (.write-text path (get pending queue-file))
+  checkout)
+
+(defn queue-checks [checkout]
+  {"acceptance" (check-project checkout ["test_queue_stale"])
+   "regression" (check-project checkout ["test_queue_current"])})
+
+(defn current-diagnostic? [text]
+  (any (gfor line (.splitlines text)
+    (and (.startswith (.strip line) "AssertionError:")
+         (in "current attempt must complete" line)))))
+
+(defn compare-queue-evidence [out]
+  (setv out (.resolve out) seed (/ out "queue-seed"))
+  (init-project seed)
+  (.write-text (/ seed queue-file)
+    (+ "(import json)\n(defn enqueue [pending job attempt] (setv (get pending job) attempt))\n"
+       "(defn cancel [pending job] (.pop pending job None))\n"
+       "(defn restart [pending] (json.loads (json.dumps pending)))\n" queue-original "\n"))
+  (.write-text (/ seed "test_queue_stale.hy")
+    (queue-suite (+ "    (.assertFalse self (complete pending \"job\" \"cancelled\"))\n"
+                    "    (.assertEqual self pending {\"job\" \"current\"})")))
+  (.write-text (/ seed "test_queue_current.hy")
+    (queue-suite (+ "    (.assertTrue self (complete pending \"job\" \"current\") \"current attempt must complete\")\n"
+                    "    (.assertEqual self pending {})")))
+  (git seed "add" ".")
+  (git seed "-c" "commit.gpgsign=false" "commit" "-qm" "Freeze queue replay and both suites")
+  (setv seed-id (git seed "rev-parse" "HEAD") seed-checks (queue-checks seed))
+  (when (not (and (= (get seed-checks "acceptance" "tests") 1)
+                  (not (get seed-checks "acceptance" "passed"))
+                  (get seed-checks "regression" "passed")))
+    (raise (ValueError "The seed must fail stale completion but pass current completion.")))
+  (queue-edit! seed (queue-patch queue-original queue-first))
+  (git seed "add" queue-file)
+  (git seed "-c" "commit.gpgsign=false" "commit" "-qm" "Freeze the shared first patch")
+  (setv first-id (git seed "rev-parse" "HEAD") develop (library "develop")
+        fixed (replay None None
+                (queue-patch queue-first (+ "(defn complete [pending job attempt]\n  (if " queue-guard
+                                           "\n    (do (del (get pending job)) True)\n    False))")) None)
+        partial (replay None None
+                  (queue-patch queue-first (+ "(defn complete [pending job attempt]\n  (when " queue-guard
+                                             "\n    (del (get pending job)))\n  False)")) None))
+  ;; Both arms call the same recorded dispatch rule; only the evidence differs.
+  (defn provider [settings prompt]
+    ((if (current-diagnostic? prompt) fixed partial) settings prompt))
+  (defn arm [label directed]
+    (setv folder (/ out label) first (/ folder "first") final (/ folder "final")
+          receipts {} prompts [] deliveries [])
+    (.mkdir folder)
+    (for [checkout [first final]]
+      (git folder "clone" "--quiet" (str seed) (str checkout)))
+    (defn judge [checkout]
+      (setv checks (queue-checks checkout) (get receipts checkout) checks
+            stale (get checks "acceptance") current (get checks "regression"))
+      (when (and (= checkout first)
+                 (not (and (get stale "passed") (not (get current "passed"))
+                           (current-diagnostic? (get current "log")))))
+        (raise (ValueError "The shared patch must pass stale completion and fail current completion.")))
+      (when (not (and (get stale "passed") (get current "passed")))
+        (if (and directed (= checkout first)) (get current "log") queue-rejection)))
+    (defn edit [_ evidence]
+      (setv prompt (+ "Queue evidence fixture\nReturn (edits ...) for the queue completion contract.\n" evidence))
+      (.append prompts prompt)
+      (when directed (.append deliveries evidence))
+      (queue-edit! final (hy.read (get (provider policy prompt) "source"))))
+    (setv completed (try (develop first judge edit 1)
+      (except [error ValueError]
+        (when (!= (str error) (+ "Edit budget exhausted: " queue-rejection)) (raise))
+        None)))
+    (when (!= completed (if directed final None))
+      (raise (ValueError (+ label ": unexpected result after one edit."))))
+    {"seed" seed-id "first-commit" first-id
+     "first-checkout" (str first) "final-checkout" (str final)
+     "first-checks" (get receipts first) "final-checks" (get receipts final)
+     "first-regression-log" (get receipts first "regression" "log")
+     "edit-prompt" (get prompts 0) "edit-attempts" (len prompts)
+     "directed-diagnostic-deliveries" deliveries
+     "test-runs" (sum (map len (.values receipts)))})
+  {"seed-checks" seed-checks "directed" (arm "directed" True) "generic" (arm "generic" False)})
+
+(defn study [out provider * [stateful False] [queue-evidence False]]
+  (when (and queue-evidence (is-not provider None))
+    (raise (ValueError "The queue evidence comparison is fixture-only.")))
   (when (and stateful (not (is provider None)))
     (raise (ValueError "The stateful holdout is fixture-only.")))
   (.mkdir out :parents True :exist-ok False)
@@ -217,6 +318,8 @@
       (compare-stateful out incumbent winner observations))
     (setv report {"incumbent" incumbent.id "winner" winner.id "next" next-job "edits" history
                   "benchmarks" observations "confirmed" (lfor row fresh [(. (get row "value") id) (get row "result")])})
+    (when queue-evidence
+      (setv (get report "queue-evidence") (compare-queue-evidence out)))
     (.write-text (/ out "report.json") (+ (json.dumps report :indent 2) "\n"))
     report
     (finally (.close db))))
