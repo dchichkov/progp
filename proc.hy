@@ -232,3 +232,10 @@
     (_publish process {"status" "failed" "error" (str reason)})
     (finally (setv process._handling False)))
   process)
+
+(defn retry-supervisor []
+  "Load the checked supervisor for a pinned worker, its arguments, and an attempt limit."
+  (import prog_library [library])
+  (library "retry-supervisor"
+    {"launch" launch "observe" observe "result" result "dict" dict
+     "record!" (fn [attempts observation] (.append attempts observation))}))
