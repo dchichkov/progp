@@ -34,6 +34,10 @@ A stored program can name a checked callee with `(stored-revision "revision-id")
 
 The same checked branch-search form now edits two Git forks or two stored revisions, keeps the base and returns the first passing fork on a tie. Git workers can run concurrently. SQLite edits run in input order on the owner thread with a separate context per branch. One Git fixture runs the declared acceptance module at each edited root through the opt-in `project_fixture.check-fixture` helper. [Git test and shared form](test_project_prog.hy) · [Stored-program test](test_cross_backend_branch_search.hy) · [Fixture result counts](test_fixture_checker.hy)
 
+`project_review_trial.demo(out, recover=True)` runs the local Git trial once and records the original review checkpoint, successor activation, and restoration under the original revision in `receipt.json`. Both reviewers receive the published commit's score and apply their own pinned thresholds. Recovery remains off by default. [Git trial recovery test](test_project_review_trial_recovery.hy) · [Pinned-review regression](test_review_process_recovery.hy), which checks that the restored reviewer rejects a score of 8 while its successor accepts it.
+
+**Next question:** Can a versioned capability pin reject a changed trial supplier before a restored review invokes it?
+
 <a id="first-architectural-review"></a>
 
 - [ ] **Address issues in this Articoder architectural and implementation review**
