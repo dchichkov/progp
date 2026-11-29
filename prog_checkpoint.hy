@@ -1,9 +1,13 @@
-"""Portable checkpoints for a single root frame at a direct host call.
+"""Portable checkpoints for a direct host call, with at most one checked caller.
+
+A nested checkpoint pins the caller's return site and both program sources.
+The two frames share one remaining fuel counter and one list table.
 
 Locals and request arguments are JSON scalars and acyclic lists. Stack slots
 can also hold the root itself or named host capabilities. List aliases among
 these values survive round trips. Capability maps contain host callables or
-JSON scalars; callable aliases must have the same shape after rebinding.
+JSON scalars, plus the directly named helper in a nested caller's map.
+Callable aliases must have the same shape after rebinding.
 The codec checks structure and compatibility, not authenticity or host
 behavior. Use an integrity-checked store for the payload and simulator state.
 """
@@ -16,6 +20,7 @@ behavior. Use an integrity-checked store for the payload and simulator state.
 (import prog_eval [Need Suspension _Closure _call-frame])
 
 (setv _version 1
+      _nested-version 2
       _depth-limit 64
       _data-limit 1048576
       _fields #{"version" "program" "source_hash" "initial_fuel" "fuel"
@@ -62,15 +67,20 @@ behavior. Use an integrity-checked store for the payload and simulator state.
   (when (is-not (type value) list) (_fail message))
   value)
 
-(defn _profile [program]
+(defn _check-program [program]
   (when (not (and (is (type program) _Closure) (is-not program.form None)))
-    (_fail "expected a compiled root program."))
+    (_fail "expected a compiled program.")))
+
+(defn _profile [program [helper None]]
+  (_check-program program)
   (when (any (gfor [op _] program._code (= op "closure")))
     (_fail "nested closures are not supported."))
   (setv caps (get program._env 0) shape [] host-names {})
   (for [name (sorted caps)]
     (setv value (get caps name))
     (cond
+      (and (is-not helper None) (is value helper))
+      (.append shape [name "checked"])
       (and (callable value) (is-not (type value) _Closure))
       (.append shape [name "host" (.setdefault host-names (id value) name)])
       (_scalar value) (.append shape [name (getattr (type value) "__name__") value])
@@ -195,30 +205,130 @@ behavior. Use an integrity-checked store for the payload and simulator state.
   (when (not (and (is (type name) str) name))
     (_fail "invalid request name.")))
 
-(defn freeze [pending program]
-  "Copy a pending continuation to JSON data without consuming it."
-  (when (is-not (type pending) Suspension) (_fail "expected a suspension."))
-  (setv [budget [[code pc env fuel] stack callers]] (pending._continuation)
-        [caps shape host-names] (_profile program))
-  (when callers (_fail "caller frames are not supported."))
-  (when (or (is-not code program._code) (!= fuel program._fuel))
-    (_fail "suspension does not belong to the supplied root program."))
-  (setv [height names spent cap site] (_position program caps pc)
-        remaining (get budget 0)
-        request pending.request)
-  (_fuel remaining program spent)
-  (when (or (!= (len stack) height) (is-not pending._callee (get caps cap)))
-    (_fail "suspended application does not match the root call site."))
+(defn _plain-request [pending]
+  (setv request pending.request)
   (when (or (is-not (type request) Need) (is-not (type request.args) tuple))
     (_fail "invalid Need request."))
   (_request-name request.name)
-  (setv rows [] pack (_packer rows)
+  request)
+
+(defn _pack-stack [stack program hosts pack]
+  (lfor value stack
+    (cond
+      (is value program) ["self"]
+      (in (id value) hosts) ["host" (get hosts (id value))]
+      True (pack value))))
+
+(defn _layout [program position shape hosts]
+  (setv [height names spent cap site] position)
+  #(height names spent cap
+    [program._name (_source-hash program) program._fuel shape cap site] hosts))
+
+(defn _nested-layouts [program caller-pc pc]
+  (_check-program program)
+  (setv root-caps (get program._env 0)
+        return-site (_position program root-caps caller-pc)
+        helper (get root-caps (get return-site 3)))
+  (when (is-not (type helper) _Closure)
+    (_fail "return site does not name a checked helper."))
+  (setv [_ root-shape root-hosts] (_profile program helper)
+        [caps shape hosts] (_profile helper))
+  #(helper (_layout program return-site root-shape root-hosts)
+    (_layout helper (_position helper caps pc) shape hosts)))
+
+(defn _host-aliases [caller active]
+  (setv helper-hosts (get active 5))
+  (lfor [key name] (.items (get caller 5)) :if (in key helper-hosts)
+    [name (get helper-hosts key)]))
+
+(defn _frame-wire [program frame slots layout pack]
+  (setv [code pc env fuel] frame)
+  (when (or (is-not code program._code) (!= fuel program._fuel))
+    (_fail "suspended frame does not belong to the pinned program."))
+  [pc (get layout 4)
+   (lfor value (_locals program env (get layout 1)) (pack value))
+   (_pack-stack slots program (get layout 5) pack)])
+
+(defn _freeze-nested [pending program budget frame stack callers]
+  (when (!= (len callers) 1) (_fail "only one checked caller is supported."))
+  (setv caller-frame (get callers 0)
+        [helper caller active] (_nested-layouts program (get caller-frame 1) (get frame 1))
+        split (get caller 0)
+        remaining (get budget 0))
+  (when (or (!= (len stack) (+ split (get active 0)))
+            (is-not pending._callee (get (get helper._env 0) (get active 3))))
+    (_fail "suspended application does not match the two call sites."))
+  (_fuel remaining program (+ (get caller 2) (get active 2)))
+  (setv request (_plain-request pending) rows [] pack (_packer rows))
+  (_copy-json {"version" _nested-version "fuel" remaining
+               "caller" (_frame-wire program caller-frame (cut stack 0 split) caller pack)
+               "helper" (_frame-wire helper frame (cut stack split None) active pack)
+               "host_aliases" (_host-aliases caller active)
+               "request" [request.name (lfor value request.args (pack value))]
+               "lists" rows}
+              [_data-limit] 0))
+
+(defn _wire-frame [wire]
+  (when (!= (len (_array wire "invalid frame.")) 4) (_fail "invalid frame."))
+  wire)
+
+(defn _restore-frame [program wire layout rows]
+  (setv [pc _ values slots] wire
+        [height names _ _ _ host-names] layout
+        arity (len program._params))
+  (when (or (!= (len (_array values "invalid frame locals.")) (+ arity (len names)))
+            (!= (len (_array slots "invalid frame stack.")) height))
+    (_fail "invalid frame layout."))
+  (setv values (lfor value values (_unpack value rows))
+        [code _ env fuel] (_call-frame program (cut values 0 arity))
+        caps (get program._env 0)
+        hosts (dfor name (.values host-names) name (get caps name)))
+  (for [[name value] (zip names (cut values arity None))]
+    (setv env #((MappingProxyType {name value}) env)))
+  #(#(code pc env fuel) (lfor item slots (_stack-value item program hosts rows))))
+
+(defn _thaw-nested [data program]
+  (setv caller-wire (_wire-frame (get data "caller"))
+        helper-wire (_wire-frame (get data "helper"))
+        [helper caller active] (_nested-layouts program (get caller-wire 0) (get helper-wire 0))
+        remaining (get data "fuel"))
+  (for [[wire layout] [[caller-wire caller] [helper-wire active]]]
+    (setv pin (get wire 1))
+    (when (or (!= pin (get layout 4)) (is-not (type (get pin 2)) int))
+      (_fail "program or call site mismatch.")))
+  (when (!= (get data "host_aliases") (_host-aliases caller active))
+    (_fail "host aliases across frames do not match."))
+  (_fuel remaining program (+ (get caller 2) (get active 2)))
+  (setv request (_array (get data "request") "invalid request."))
+  (when (!= (len request) 2) (_fail "invalid request."))
+  (setv [name args] request)
+  (_request-name name)
+  (setv rows (_restore-lists (get data "lists"))
+        args (lfor item (_array args "invalid request arguments.") (_unpack item rows))
+        [caller-frame caller-slots] (_restore-frame program caller-wire caller rows)
+        [frame slots] (_restore-frame helper helper-wire active rows))
+  (Suspension (Need name #* args) [remaining]
+    #(frame (+ caller-slots slots) [caller-frame])
+    (get (get helper._env 0) (get active 3))))
+
+(defn freeze [pending program]
+  "Copy a pending continuation to JSON data without consuming it."
+  (when (is-not (type pending) Suspension) (_fail "expected a suspension."))
+  (setv [budget [frame stack callers]] (pending._continuation))
+  (when callers (return (_freeze-nested pending program budget frame stack callers)))
+  (setv [code pc env fuel] frame
+        [caps shape host-names] (_profile program))
+  (when (or (is-not code program._code) (!= fuel program._fuel))
+    (_fail "suspension does not belong to the supplied root program."))
+  (setv [height names spent cap site] (_position program caps pc)
+        remaining (get budget 0))
+  (_fuel remaining program spent)
+  (when (or (!= (len stack) height) (is-not pending._callee (get caps cap)))
+    (_fail "suspended application does not match the root call site."))
+  (setv request (_plain-request pending)
+        rows [] pack (_packer rows)
         locals-wire (lfor value (_locals program env names) (pack value))
-        stack-wire (lfor value stack
-                     (cond
-                       (is value program) ["self"]
-                       (in (id value) host-names) ["host" (get host-names (id value))]
-                       True (pack value)))
+        stack-wire (_pack-stack stack program host-names pack)
         args-wire (lfor value request.args (pack value)))
   (_copy-json {"version" _version "program" program._name
                "source_hash" (_source-hash program) "initial_fuel" program._fuel
@@ -231,6 +341,11 @@ behavior. Use an integrity-checked store for the payload and simulator state.
 (defn thaw [payload program]
   "Validate a checkpoint and create a new thread-owned continuation without running it."
   (setv data (_copy-json payload [_data-limit] 0))
+  (when (and (is (type data) dict)
+             (= (set data) #{"version" "fuel" "caller" "helper" "host_aliases" "request" "lists"})
+             (is (type (get data "version")) int)
+             (= (get data "version") _nested-version))
+    (return (_thaw-nested data program)))
   (when (not (and (is (type data) dict) (= (set data) _fields)))
     (_fail "invalid payload fields."))
   (when (not (and (is (type (get data "version")) int) (= (get data "version") _version)))
