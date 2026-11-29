@@ -385,8 +385,8 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (is kind Symbol) (str node)
     True (raise (TypeError "Cannot render an unchecked form."))))
 
-(defn closure-source [closure]
-  "Export a returned checked fn as defprog source.
+(defn closure-source [closure [name None]]
+  "Export a returned checked fn as defprog source, optionally under a given name.
 
   Compile (defprog make-adder [offset] (fn [x] (+ x offset))) with +
   supplied as a capability. Calling make-adder with 7 gives a live fn
@@ -402,20 +402,28 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   (when (not (and (is (type closure) _Closure) (is closure._name None)))
     (raise (TypeError "closure-source expects a returned checked fn.")))
   (setv free (_free-names closure._code closure._params) bindings [])
-  (for [name (sorted free)]
+  (for [capture (sorted free)]
     (setv env closure._env)
     ;; The last frame holds capabilities, not lexical captures.
     (while (is-not (get env 1) None)
       (setv [frame env] env)
-      (when (in name frame)
-        (setv value (get frame name))
+      (when (in capture frame)
+        (setv value (get frame capture))
         (when (not (in (type value) #(int str)))
-          (raise (TypeError (+ "Cannot export lexical capture: " name))))
-        (.extend bindings [name (if (is (type value) str) (hy.repr value) (str value))])
+          (raise (TypeError (+ "Cannot export lexical capture: " capture))))
+        (.extend bindings [capture (if (is (type value) str) (hy.repr value) (str value))])
         (break))))
-  (setv name "exported-closure" suffix 0)
-  (while (in name free)
-    (setv suffix (+ suffix 1) name (.format "exported-closure-{}" suffix)))
+  (cond
+    (is name None)
+    (do
+      (setv name "exported-closure" suffix 0)
+      (while (in name free)
+        (setv suffix (+ suffix 1) name (.format "exported-closure-{}" suffix))))
+    (not (and (is (type name) str) (_binding-spelling name)))
+    (raise (ValueError "Expected a checked program name."))
+    ;; A recursive binding can also shadow the literal stored-revision form.
+    (or (in name free) (= name "stored-revision"))
+    (raise (ValueError (+ "Export name would shadow a reference: " name))))
   (setv body (.join " " (map _source-form (cut closure.form 2 None))))
   (when bindings
     (setv body (.format "(let [{}] {})" (.join " " bindings) body)))

@@ -20,7 +20,7 @@ host capabilities, whose bindings come from the Space compiling them.
 (import weakref [WeakValueDictionary])
 
 (import hy releases)
-(import prog_eval [compile-prog read-prog _signature _register-checked-wrapper])
+(import prog_eval [compile-prog read-prog closure-source _signature _register-checked-wrapper])
 (import releases [replace-subtree])
 
 
@@ -187,9 +187,13 @@ host capabilities, whose bindings come from the Space compiling them.
 
   (defn operations [self]
     "Return explicit revision capabilities for a checked program."
-    (defn source [rev]
-      (_require-revision rev)
-      rev.form)
+    (defn source [value [name None]]
+      "Read a revision's form or export a checked fn under an explicit name."
+      (if (is name None)
+        (do
+          (_require-revision value)
+          value.form)
+        (read-prog (closure-source value name))))
     (defn version [rev]
       (_require-revision rev)
       rev.id)
