@@ -1,7 +1,9 @@
 """Activation changes the next review, not a review already waiting for its trial."""
 
-(import hy proc releases)
-(import contextlib [closing])
+(import hy json proc releases)
+(import contextlib [ExitStack closing])
+(import os.path [join])
+(import tempfile [TemporaryDirectory])
 (import pprint [pprint])
 (import prog_eval [Need compile-prog read-prog])
 (import prog_library [data library])
@@ -15,7 +17,16 @@
   (lfor row trials
     {"revision" (. (get row "value") id) "score" (get row "result")}))
 
-(defn _run [db trial-supplier]
+(setv _incumbent-source
+  "(defprog reviewer [candidate]
+             (let [report (trial candidate)]
+               (if (< report 10) False True)))"
+      _decision-source
+  "(defprog decide [candidate passed]
+             (if passed \"accept\" \"reject\"))")
+
+
+(defn _run [db trial-supplier [reopen None]]
   (setv events [] route "local" program "reviewer" suite "review-safety/v1"
         boundary ["development-boundary" 5 True]
         search-cases [["search-low" 2 False] ["search-good" 7 True]]
@@ -35,15 +46,11 @@
       (do (note "open" {"candidate" candidate})
           (Need "trial" candidate))))
 
-  (setv space (Space db {"trial" trial "<" (get data "<")})
-        incumbent (.commit space
-          "(defprog reviewer [candidate]
-             (let [report (trial candidate)]
-               (if (< report 10) False True)))")
+  (setv caps {"trial" trial "<" (get data "<")}
+        space (Space db caps)
+        incumbent (.commit space _incumbent-source)
         reviewed (library "reviewed")
-        decide (_checked
-          "(defprog decide [candidate passed]
-             (if passed \"accept\" \"reject\"))")
+        decide (.commit space _decision-source)
         judge (_checked
           "(defprog diagnose [revision]
              (if (= (revision (get boundary 0)) (get boundary 2))
@@ -88,13 +95,17 @@
         (return)))
     (raise (AssertionError "A control unexpectedly activated its revision.")))
 
-  (defn begin [candidate]
-    (setv pin (active)
-          process (proc.launch reviewed [candidate pin decide])
-          waiting (proc.observe process))
+  (defn trial-wait [process candidate]
+    (setv waiting (proc.observe process))
     (assert (= (get waiting "status") "waiting") waiting)
     (assert (= (get waiting "request" "name") "trial"))
     (assert (= (list (get waiting "request" "args")) [candidate]))
+    waiting)
+
+  (defn begin [candidate]
+    (setv pin (active)
+          process (proc.launch reviewed [candidate pin decide])
+          waiting (trial-wait process candidate))
     (note "waiting" {"revision" pin.id "state" waiting})
     #(pin process waiting))
 
@@ -114,6 +125,12 @@
   (activate incumbent None)
   (setv [old-pin old-process old-wait] (begin "first-application"))
   (assert (= old-pin.id incumbent.id))
+  (when (is-not reopen None)
+    (setv checkpoint (json.dumps
+      (proc.checkpoint old-process (get old-wait "request" "id") reviewed)))
+    (note "checkpoint" {"revision" old-pin.id "state" old-wait})
+    (proc.cancel! old-process (get old-wait "request" "id"))
+    (setv old-process None))
 
   ;; Run the host trial only after the first process has suspended.
   (setv report (if (is trial-supplier None) 8 (trial-supplier)))
@@ -146,6 +163,15 @@
   (assert (= (score tied gate-cases) (len gate-cases)))
   (blocked "stale" tied incumbent.id "Active revision changed")
 
+  (when (is-not reopen None)
+    (setv original-address [(get old-wait "id") (get old-wait "request" "id")]
+          db (reopen)
+          space (Space db caps)
+          old-process (proc.restore reviewed (json.loads checkpoint) :resolve-revision space.load)
+          old-wait (trial-wait old-process (get old-wait "request" "args" 0)))
+    (note "restore" {"revision" old-pin.id "state" old-wait
+                     "from-address" original-address}))
+
   ;; The applications receive the same report, so only the pinned policy differs.
   (setv [new-pin new-process new-wait] (begin "second-application"))
   (assert (= new-pin.id successor.id))
@@ -170,17 +196,30 @@
    "events" events "deployments" deployments})
 
 
-(defn demo [[trial-supplier None]]
-  "Run the proof in a fresh in-memory store and return a dictionary.
+(defn demo [[trial-supplier None] [recover False]]
+  "Run the proof in a fresh store and return a dictionary.
 
   Call trial-supplier once, with no arguments, while the first review waits.
   Both reviews receive its integer score (8 when no supplier is given).
 
+  With recover, serialize the first trial's continuation as JSON and retire
+  its process. After activation, reopen the store and restore the wait with
+  its pinned callees and fresh IDs, without starting the application again.
+  The trace links the restored wait to its old address.
+
   Stable keys: 'old-revision' and 'new-revision' are the pinned revision IDs;
   'old-result' and 'new-result' are their application verdicts; 'events'
   is the chronological trace, including process IDs, trial IDs, and evidence."
-  (with [db (closing (releases.open-store ":memory:"))]
-    (_run db trial-supplier)))
+  (if recover
+    (with [directory (TemporaryDirectory)
+           connections (ExitStack)]
+      (setv path (join directory "reviews.sqlite3"))
+      (defn reopen []
+        (.close connections)
+        (.enter-context connections (closing (releases.open-store path))))
+      (_run (reopen) trial-supplier reopen))
+    (with [db (closing (releases.open-store ":memory:"))]
+      (_run db trial-supplier))))
 
 (when (= __name__ "__main__")
   (pprint (demo)))
