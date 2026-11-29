@@ -31,18 +31,22 @@
                  (select!)))
   (hy.as-model `(edits (edit-form ~name [3 2] (select!) ~select))))
 
-(defn repair-project [folder filename start]
+(defn seed-project [folder contract filename source message]
   (.mkdir folder :parents True)
   (git folder "init" "-q" "-b" "main")
   (git folder "config" "user.name" "Fixture")
   (git folder "config" "user.email" "fixture@progp.test")
-  (for [[path text] (.items {"README.md" "The public function reading accepts an integer."
+  (for [[path text] (.items {"README.md" contract
                             "GUIDELINES.md" "Review the change against its public contract."
                             "test_base.hy" "(import unittest) (defclass Base [unittest.TestCase] (defn test [self] (.assertTrue self True)))"
-                            filename (+ "(defn reading [x] " start ")\n")})]
+                            filename source})]
     (.write-text (/ folder path) text))
   (git folder "add" ".")
-  (git folder "-c" "commit.gpgsign=false" "commit" "-qm" "Seed reading task"))
+  (git folder "-c" "commit.gpgsign=false" "commit" "-qm" message))
+
+(defn repair-project [folder filename start]
+  (seed-project folder "The public function reading accepts an integer." filename
+    (+ "(defn reading [x] " start ")\n") "Seed reading task"))
 
 (defn fixture-model [filename start]
   (setv module (. (Path filename) stem)
@@ -52,12 +56,19 @@
           `(edits (replace ~filename ~(+ "(defn reading [x] " start ")") "(defn reading [x] (max 0 (min 10 x)))"))
           '(review "Both bounds and the interior are covered." 8)))
 
-(defn exercise [folder pin filename start goal provider]
+(defn clamp-oracle [filename]
+  (setv module (. (Path filename) stem))
+  [(+ "import unittest\nfrom " module " import reading\nclass Heldout(unittest.TestCase):\n"
+      "    def test_full_interval(self):\n        for x in range(-37, 42):\n"
+      "            self.assertEqual(reading(x), max(0, min(10, x)))\n")
+   "heldout-inputs" 79])
+
+(defn run-repair [folder pin goal provider prepare make-model oracle]
   (setv repo (/ folder "project") output (/ folder "run")
         begin (time.monotonic) allowance (CallBudget 8)
         backend (if provider "subscription" "fixture")
-        delegate (or provider (fixture-model filename start)))
-  (repair-project repo filename start)
+        delegate (or provider (make-model)))
+  (prepare repo)
   (defn invoke [p prompt] (.reserve allowance) (delegate p prompt))
   (setv token (.set strategy-route pin))
   (try
@@ -66,21 +77,66 @@
   (when (!= (.get report "status") "passed")
     (raise (ValueError (+ folder.name ": " (get report "error")))))
   ;; The independent oracle is introduced after publication. The coder never sees it.
-  (setv verify (/ folder "holdout") module (. (Path filename) stem))
+  (setv verify (/ folder "holdout"))
   (git folder "clone" "--quiet" "--branch" "candidate" (str repo) (str verify))
-  (.write-text (/ verify "test_heldout.py")
-    (+ "import unittest\nfrom " module " import reading\nclass Heldout(unittest.TestCase):\n"
-       "    def test_full_interval(self):\n        for x in range(-37, 42):\n            self.assertEqual(reading(x), max(0, min(10, x)))\n"))
+  (setv [test-source count-key verified-count] (oracle))
+  (.write-text (/ verify "test_heldout.py") test-source)
   (setv hidden (check-project verify ["test_heldout"]))
   (when (not (get hidden "passed")) (raise (ValueError (get hidden "log"))))
   (setv calls (get report "requests"))
   {"revision" (get report "strategy" "revision") "commit" (get report "commit")
    "backend" backend "goal" goal "calls" (len calls) "allowance" 8
    "stages" (lfor item calls (get item "stage"))
-   "review" (get report "review") "heldout-inputs" 79
+   "review" (get report "review") count-key verified-count
    "seconds" (- (time.monotonic) begin) "report" (str (/ output "report.json"))})
 
-(defn study [out provider]
+(defn exercise [folder pin filename start goal provider]
+  (run-repair folder pin goal provider
+    (fn [repo] (repair-project repo filename start))
+    (fn [] (fixture-model filename start))
+    (fn [] (clamp-oracle filename))))
+
+(setv credit-goal "Apply each credit command ID at most once, even after other credits."
+      credit-loop "  (setv total 0 history [])\n  (for [[command-id amount] commands]\n    (+= total amount)")
+
+(defn credit-model []
+  (replay `(milestone ~credit-goal ["credits.hy"] "Review the running balance after each command.")
+    '(acceptance "test_credit_retry.hy"
+       "(import unittest credits)\n(defclass Retry [unittest.TestCase]\n  (defn test_retry [self]\n    (.assertEqual self (credits.balances [[\"a\" 3] [\"a\" 3]]) [3 3])))\n")
+    `(edits (replace "credits.hy" ~credit-loop
+       "  (setv total 0 history [] seen (set))\n  (for [[command-id amount] commands]\n    (when (not (in command-id seen))\n      (.add seen command-id)\n      (+= total amount))"))
+    '(review "Deduplication is by command ID, and every command still produces a balance." 8)))
+
+(defn credit-oracle []
+  (setv histories [[[ ["first" 8] ["next" 3] ["first" 8] ["last" 1]] [8 11 11 12]]
+                   [[ ["left" 5] ["right" 5]] [5 10]]])
+  [(+ "import unittest\nfrom credits import balances\nclass Heldout(unittest.TestCase):\n"
+      "    def test_histories(self):\n"
+      "        for commands, expected in " (json.dumps histories) ":\n"
+      "            with self.subTest(commands=commands):\n"
+      "                self.assertEqual(balances(commands), expected)\n")
+   "heldout-histories" (len histories)])
+
+(defn compare-stateful [out incumbent winner observations]
+  (setv seed (/ out "heldout-seed"))
+  (seed-project seed
+    "balances(commands) accepts pairs of command ID and integer amount, and returns the balance after every command, starting from zero."
+    "credits.hy" (+ "(defn balances [commands]\n" credit-loop "\n    (.append history total))\n  history)\n")
+    "Seed credit retry task")
+  (defn trial [label rev]
+    ;; Copy the committed seed so both trials start from exactly the same Git revision.
+    (setv row (run-repair (/ out label) (fn [] rev) credit-goal None
+                (fn [repo] (shutil.copytree seed repo)) credit-model credit-oracle))
+    (setv (get observations (+ "heldout/" rev.id)) [row])
+    (get row "calls"))
+  (setv old-calls (trial "heldout-incumbent" incumbent)
+        new-calls (trial "heldout-successor" winner))
+  (when (> new-calls old-calls)
+    (raise (ValueError "The successor used more requests on the stateful holdout."))))
+
+(defn study [out provider * [stateful False]]
+  (when (and stateful (not (is provider None)))
+    (raise (ValueError "The stateful holdout is fixture-only.")))
   (.mkdir out :parents True :exist-ok False)
   (setv db (open-store (str (/ out "space.sqlite3"))) observations {} history []
         base-source (.read-text (/ root "fixtures" "project-strategy-baseline.arti")) caps (dict.fromkeys strategy-ops (fn [#* _] None))
@@ -147,6 +203,11 @@
           next-job (exercise (/ out "after-activation") active "value.hy" "(max x 0)" familiar provider))
     (when (or (= winner.id incumbent.id) (!= (get next-job "revision") winner.id))
       (raise (ValueError "An improved active strategy must handle the next job.")))
+    (when stateful
+      ;; Compare actual request counts, not fixture runtimes.
+      (when (<= (score winner "search") (score incumbent "search"))
+        (raise (ValueError "The successor did not save a request on the familiar task.")))
+      (compare-stateful out incumbent winner observations))
     (setv report {"incumbent" incumbent.id "winner" winner.id "next" next-job "edits" history
                   "benchmarks" observations "confirmed" (lfor row fresh [(. (get row "value") id) (get row "result")])})
     (.write-text (/ out "report.json") (+ (json.dumps report :indent 2) "\n"))
