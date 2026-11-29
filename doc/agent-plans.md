@@ -77,6 +77,8 @@ Desktop runs the submitted form as a coding job. `(code-status)` gives its revie
 
 `changed-files` compares the two pinned Git trees. The same score function works with the existing four-argument researcher. For revision IDs, supply score and cost functions that look up each ID, bind `rank` to `(tie-break score cost)`, and call `(discover incumbent candidates rank rank)` to use that ordering in both trials.
 
+**Give a checked worker a token and time allowance.** In a submitted `defprog`, `(with-budget 100000 25 (fn [] (worker repo goal)))` reserves 100,000 tokens and runs the worker with the earlier of the parent deadline and 25 seconds from scope entry. Pass `None` for seconds to inherit the deadline. The scope returns the worker's result and refunds unused tokens. Use `(with-tokens n thunk fallback)` when you want a fallback in the parent scope: it runs only if the token reservation is denied, not if the admitted worker fails.
+
 ## Inspect the work
 
 A coder can bind a work value, pass it to another agent, or use it as repair evidence. This definition asks for the first three backlog entries and the guidelines at the revision it is working on.

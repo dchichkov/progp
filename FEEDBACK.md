@@ -2067,6 +2067,8 @@ The repository has now implemented enough of the former that we can meaningfully
 
 I would start with a multidimensional budget, without attempting to convert everything into dollars or some universal unit of computation.
 
+**Checked planner proof.** A submitted `defprog` can run `(with-budget 100000 25 (fn [] (worker repo target)))` using the host's existing allocation scope. Run `hy -m unittest -v test_native_checked_plan_budget`: the recorded provider receives the real planner menu and submits a plan whose coder repairs a Git fixture and passes acceptance and regression checks. The test observes the worker's child token allowance, checks both a shortened deadline and an inherited deadline, and verifies that the legacy `with-tokens` fallback runs only on reservation denial.
+
 ## **1. Elementary resource dimensions**
 
 | Resource       | Unit           | Meaning                               |
