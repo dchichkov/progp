@@ -237,13 +237,15 @@
         view (ctx.for-stage protocol contract stage context (.get (get run :report) "base")))
   (defn query [q] (or (is-work-query q) (is-list-query q)))
   (defn read [q] (observe q run :step stage))
+  (defn request-stage [current allowance]
+    (setv [prepared info] (prepare-context run stage current allowance))
+    [prepared info (if topic-reply (invoke-context run stage prepared info :topic-reply True)
+                     (invoke-context run stage prepared info))])
   (while True
     (setv remaining (- excerpt-limit (len excerpts))
           allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"
                        (if (= remaining 0) " No pinned excerpts remain; return the stage reply." ""))
-          [view info] (prepare-context run stage view allowance)
-          result (if topic-reply (invoke-context run stage view info :topic-reply True)
-                     (invoke-context run stage view info)))
+          [view info result] (request-stage view allowance))
     (when (tagged result 'send!)
       (when (or (not topic-reply) reply-replayed)
         (raise (ProjectContextError "No further public topic reply is available.")))
@@ -283,8 +285,24 @@
     (try
       (when (> (len reads) remaining)
         (raise (ValueError "The batch exceeds this stage's remaining source excerpts.")))
-      (for [request reads]
-        (setv excerpt (read-excerpt view request))
+      (for [[position request] (enumerate reads 1)]
+        (try
+          (setv excerpt (read-excerpt view request))
+          (except [error ctx.SourceAnchorMiss]
+            (setv member error.member
+                  label (source-of (hy.as-model member))
+                  diagnostic f"Request {position} for pinned source {label}: {error}")
+            (when corrected
+              ;; Only the committed view is sent; pending excerpts stay private.
+              (setv final (get (request-stage (ctx.put view "context_read_error" diagnostic)
+                                 "(read-allowance :excerpts 0 :work False) Optional requests are disabled; return only the stage reply.")
+                               2))
+              (when (or (query final) (tagged final 'inspect)
+                        (tagged final 'context-read) (tagged final 'send!))
+                (raise (ProjectContextError "Optional requests are disabled for the final stage reply.")))
+              (return final))
+            (setv page (source-of `(context-read "sources" ~member 1 80)))
+            (raise (ValueError f"{diagnostic} Use {page} for the numeric first page. You may retry it with other needed reads.") :from error)))
         (when (or (in excerpt excerpts) (in excerpt pending))
           (raise ((if batch? ValueError ProjectContextError) "This stage already used that source excerpt.")))
         (.append pending excerpt))
