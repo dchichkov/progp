@@ -5,7 +5,7 @@
 (import prog_store [stored-revision?])
 (import itertools [count])
 (import threading [current-thread])
-(import prog_eval [Need RepairNeed Suspension _start-process])
+(import prog_eval [Need RepairNeed Suspension _Closure _start-process])
 (import prog_store [Revision])
 (import run_budget [UsageLedger active process-accounting time-limit])
 
@@ -14,13 +14,17 @@
 (defclass _Process []
   (defn __init__ [self program services]
     (when (and (is-not services None) (not (isinstance services Mapping)))
-      (raise (ValueError "Expected a mapping of service names to revisions.")))
-    (setv self._services (if (is services None) {} (dict services)))
-    (for [[name rev] (.items self._services)]
-      (when (not (and (is (type name) str) name (stored-revision? rev)))
-        (raise (ValueError "Expected a service name and a stored revision handle."))))
-    (setv self._id (str (next _ids))
-          self._owner (current-thread)
+      (raise (ValueError "Expected a mapping of service names to revisions or checked closures.")))
+    (setv self._id (str (next _ids)) self._services {})
+    (for [[name target] (.items (if (is services None) {} (dict services)))]
+      (when (not (and (is (type name) str) name))
+        (raise (ValueError "Expected a nonempty service name.")))
+      (setv service-id (cond
+        (stored-revision? target) target.id
+        (is (type target) _Closure) (.format "closure:{}:{}" self._id name)
+        True (raise (ValueError "Expected a stored revision handle or checked closure."))))
+      (setv (get self._services name) #(service-id target)))
+    (setv self._owner (current-thread)
           self._revision (getattr program "revision_id" (getattr program "id" None))
           self._budget (.get active)
           self._usage (UsageLedger)
@@ -165,11 +169,14 @@
   (result process))
 
 (defn observe [process]
-  "Return detached state and evidence, the shared allowance, and process-local usage."
+  "Return detached state and evidence, the shared allowance, and process-local usage.
+
+  Service IDs are revision IDs for stored handlers and process-local binding IDs
+  for lexical closures."
   (setv view (deepcopy (dict (get process._evidence -1)
                             :id process.id :evidence process._evidence)))
   (.update view {"revision" process._revision
-                 "services" (dfor [name rev] (.items process._services) name rev.id)
+                 "services" (dfor [name [service-id _]] (.items process._services) name service-id)
                  "budget" (when (is-not process._budget None) (.snapshot process._budget))
                  "usage" (.snapshot process._usage)})
   view)
@@ -207,11 +214,11 @@
   (while (isinstance pending _ForwardedWait)
     (setv issuer pending._child
           pending (_lookup-wait issuer pending._ident pending)))
-  (setv rev (.get issuer._services pending.request.name))
-  (when (or (is rev None) (is-not (type expected-revision-id) str)
-            (!= rev.id expected-revision-id))
-    (raise (ValueError "No matching pinned revision for this request.")))
-  (handle! process request-id (fn [wait] (wait.call rev #* wait.request.args))))
+  (setv [service-id target] (.get issuer._services pending.request.name #(None None)))
+  (when (or (is-not (type expected-revision-id) str)
+            (!= service-id expected-revision-id))
+    (raise (ValueError "No matching pinned service for this request.")))
+  (handle! process request-id (fn [wait] (wait.call target #* wait.request.args))))
 
 (defn cancel! [process request-id]
   "Cancel the current request without running its continuation."
