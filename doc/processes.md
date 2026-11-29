@@ -11,6 +11,8 @@ Run `hy review_world.hy` from the repository root. It starts two applications wi
 
 For a Git-backed trial, run `hy project_review_trial.hy OUT` with a fresh output directory. While the first review waits, the project coder repairs a small integer program using recorded fixture responses. It publishes a candidate branch, then an independent checkout tests that commit. Both reviewers receive the score from the published patch. The fixture replays against the same base and a changed goal produces a replay miss. The receipt in `OUT/receipt.json` links the commit, patch digest, reviewer revisions, decision order and child token charge. Fixture responses have estimated usage. [Git trial](../project_review_trial.hy)
 
+A real project can also suspend its publication decision. The operator binds `project_agent.review_policy` to a checked program and passes `:on-request` to `experiment`. The handler receives the pending request after CI, can run another checked program, and resumes the first with its answer. The harness publishes only when the configured policy returns true for the exact patch and review. Existing strategies keep calling `(review! patch)`. With no explicit handler, `:skills` supplies the existing skill resolver. [Checked review wrapper](../project-review.arti) · [Passing and declining Git trials](../test_waiting_project_policy.hy)
+
 ## Advance one request
 
 A checked program can yield anywhere it calls a bound capability that returns `Need`. Here the host binds `ask` to `Need`. A reply supplies the value of that call and the evaluator continues in the same lexical frame.
