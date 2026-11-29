@@ -36,7 +36,8 @@
       read-syntax (+ syntax " For up to four original excerpts per stage response, return (context-read \"field\" \"member or empty\" start count). "
                      "Use a 1-based start and a positive integer count. Counts above 80 are capped at 80 lines. "
                      "To continue after a capped read, use the same field and member and add 80 to start (for example, start at 81 after starting at 1). "
-                     "For a single source file use its path as member. To batch excerpts, return (inspect (context-read \"sources\" \"file.hy\" 1 20) (context-read \"sources\" \"file.hy\" 41 20)). Each excerpt counts toward the same four-excerpt limit. After the last excerpt return the stage response."))
+                     "Read only fields present in this request. To batch excerpts, use (inspect (context-read ...) (context-read ...)). Each excerpt counts toward the same four-excerpt limit. After the last excerpt return the stage response.")
+      source-read-hint " For pinned source excerpts, use a supplied source path as member, for example (inspect (context-read \"sources\" \"file.hy\" 1 20) (context-read \"sources\" \"file.hy\" 41 20)).")
 
 (defclass ProjectContextError [ValueError])
 
@@ -204,6 +205,7 @@
                     " You may inspect work once on this turn, individually or together: "
                     (source-of `(inspect ~@queries))
                     ". List operations include (first (todo)) and (nth 0 (guidelines)). Use (todo 1 3) for entries or (guidelines 1 10) for lines. For referenced work results, use (context-read \"work\" \"(todo)\" 1 1) with the displayed query as member. Work members use 1024-character pages; continue at next_start. Then return the stage response.")
+        contract (if (.get context "sources") (+ contract source-read-hint) contract)
         view (ctx.for-stage protocol contract stage context (.get (get run :report) "base")))
   (defn query [q] (or (is-work-query q) (is-list-query q)))
   (defn read [q] (observe q run :step stage))
