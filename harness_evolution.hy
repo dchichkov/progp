@@ -213,13 +213,15 @@
       (git folder "clone" "--quiet" (str seed) (str checkout)))
     (defn judge [checkout]
       (setv checks (queue-checks checkout) (get receipts checkout) checks
-            stale (get checks "acceptance") current (get checks "regression"))
-      (when (and (= checkout first)
-                 (not (and (get stale "passed") (not (get current "passed"))
-                           (current-diagnostic? (get current "log")))))
-        (raise (ValueError "The shared patch must pass stale completion and fail current completion.")))
-      (when (not (and (get stale "passed") (get current "passed")))
-        (if (and directed (= checkout first)) (get current "log") queue-rejection)))
+            stale (get checks "acceptance") current (get checks "regression")
+            expect-current-pass (and directed (= checkout final)))
+      (when (not (and (= (get stale "tests") (get current "tests") 1)
+                      (get stale "passed")
+                      (= (get current "passed") expect-current-pass)
+                      (or expect-current-pass (current-diagnostic? (get current "log")))))
+        (raise (ValueError f"{label}: unexpected queue suite results on the {checkout.name} patch.")))
+      (when (not expect-current-pass)
+        (if directed (get current "log") queue-rejection)))
     (defn edit [_ evidence]
       (setv prompt (+ "Queue evidence fixture\nReturn (edits ...) for the queue completion contract.\n" evidence))
       (.append prompts prompt)
