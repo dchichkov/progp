@@ -98,6 +98,10 @@
   (defn [property] pending [self]
     self._pending-child.pending)
 
+  (defn _discard [self]
+    ;; Discard only the parent continuation; publishing releases the child wait.
+    (self._parent._discard))
+
   (defn _continuation [self]
     (self._parent._continuation)
     (._continuation (_lookup-wait self._child self._ident self)))
