@@ -1,6 +1,7 @@
 """Immutable context views for Articoder project calls. The Hy API imports this module as ctx."""
 from dataclasses import dataclass, replace
 import ast
+from bisect import bisect_right
 import hashlib
 from itertools import chain
 import json
@@ -165,6 +166,17 @@ def _python_source_locations(text):
     except (SyntaxError, ValueError, RecursionError):
         return None  # Incomplete source can still use the capped indentation scan.
 
+    view_starts = None
+    if re.search(r"[\v\f\x1c-\x1e\x85\u2028\u2029]", text):
+        # AST columns count UTF-8 bytes on physical lines; readers use splitlines().
+        physical_starts, view_starts = [0], []
+        offset = 0
+        for line in text.splitlines(keepends=True):
+            view_starts.append(offset)
+            offset += len(line.encode("utf-8"))
+            if line.endswith(("\r", "\n")):
+                physical_starts.append(offset)
+
     functions = (ast.FunctionDef, ast.AsyncFunctionDef)
     top = (node for node in module.body if isinstance(node, (ast.ClassDef, *functions)))
     methods = (method for node in module.body if isinstance(node, ast.ClassDef)
@@ -172,7 +184,10 @@ def _python_source_locations(text):
     locations = []
     for node in chain(top, methods):
         if not node.name.startswith("_") and len(node.name.encode()) <= 80:
-            locations.append([node.name, node.lineno])
+            line = node.lineno
+            if view_starts is not None:
+                line = bisect_right(view_starts, physical_starts[line - 1] + node.col_offset)
+            locations.append([node.name, line])
             if len(locations) == SOURCE_LOCATION_LIMIT:
                 break
     return locations
