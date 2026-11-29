@@ -3,6 +3,7 @@
 (import tempfile [TemporaryDirectory])
 (import unittest.mock [patch])
 (import project_fixture [check-fixture replay])
+(import project_witness [prove-witness])
 
 (setv claim "Read the project guidelines without changing the default document."
       original "(defn default-document [] \"GUIDELINES.md\")\n"
@@ -124,3 +125,20 @@
       (.assertTrue self (checked? (cut (get blocked "checks") (len (get blocked "before-edit")) None) "test_public_fixture"))
       (.assertNotEqual self (get blocked "report" "status") "passed")
       (.assertFalse self (get blocked "published")))))
+
+(defclass SetupCoverage [unittest.TestCase]
+  (defn test_empty_setup_cannot_prove_a_fixture [self]
+    (with [folder (TemporaryDirectory)]
+      (setv root (.resolve (Path folder)) calls [] report {}
+            behavior "(import unittest)\n(defclass Red [unittest.TestCase] (defn test_gap [self] (.assertEqual self 1 2)))\n"
+            proposals (iter [["test_no_setup.hy" (+ behavior "(defclass FixturePreflight [unittest.TestCase])\n")]
+                             ["test_plain_red.hy" (+ behavior "(setv label \"FixturePreflight\")\n")]]))
+      (defn check [selector]
+        (.append calls selector)
+        (check-fixture root [selector]))
+      (setv [name evidence] (prove-witness {:checkout root :report report} {}
+           (fn [feedback] (next proposals)) check))
+      (.assertEqual self name "test_plain_red.hy" "An empty setup suite was counted as evidence.")
+      (.assertEqual self calls ["test_no_setup.FixturePreflight" "test_plain_red"])
+      (.assertFalse self (.exists (/ root "test_no_setup.hy")))
+      (.assertTrue self (.is-file (/ root name))))))
