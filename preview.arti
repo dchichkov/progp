@@ -1,2 +1,4 @@
-(defprog compare [base candidate]
-  [(trial base) (trial candidate)])
+(defprog compare [revision remaining outcomes]
+  (append outcomes (trial revision))
+  (let [candidate (next remaining None)]
+    (if candidate (compare candidate remaining outcomes) outcomes)))
