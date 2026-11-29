@@ -62,6 +62,21 @@ A worker argument can be the bundled `coder` or an inline `defagent`. Each goal 
 
 Desktop runs the submitted form as a coding job. `(code-status)` gives its review branch and report. The project CLI accepts the same form through `--plan`. The report identifies the submitted definition, worker revisions, child reports, and returned checkout. The host reruns each declared acceptance module and the baseline tests on the returned revision before publishing. Nested execution shares an allowance of 32 provider calls, eight milestones and 4,096 plan steps. A legacy plan has eight Git forks. A top-level `defprog` plan can use its working fork plus 128 experiment forks. `pmap` runs at most eight workers at once.
 
+**Break ties between passing repairs by counting changed paths.** This checked plan rejects failing candidates, prefers the passing repair that changes fewer paths, and keeps the first on an exact tie.
+
+```lisp
+(run-plan
+  (defprog smallest-repair [repo worker goal]
+    (let [score (fn [p] (if (satisfies? p goal) 1 None))
+          cost (fn [p] (len (changed-files repo p)))]
+      (best (pmap (fn [p] (worker p goal)) (fork repo 2))
+            (tie-break score cost))))
+  coder
+  (goal "Make value.hy return two." "test_value"))
+```
+
+`changed-files` compares the two pinned Git trees. The same score function works with the existing four-argument researcher. For revision IDs, supply score and cost functions that look up each ID, bind `rank` to `(tie-break score cost)`, and call `(discover incumbent candidates rank rank)` to use that ordering in both trials.
+
 ## Inspect the work
 
 A coder can bind a work value, pass it to another agent, or use it as repair evidence. This definition asks for the first three backlog entries and the guidelines at the revision it is working on.

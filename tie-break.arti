@@ -1,0 +1,4 @@
+(defprog tie-break [score cost]
+  (fn [p]
+    (let [primary (score p)]
+      (if (nil? primary) None [primary (- 0 (cost p))]))))

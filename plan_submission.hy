@@ -22,7 +22,7 @@
       interface `(project-plans
         (reply ~example)
         (search-reply ~search-example)
-        (search "A checked defprog can call bound workers and lexical functions. (fork repo) returns one project; (fork repo n) returns n independent projects. (pmap fn projects) preserves input order. (best projects score) returns the first highest-scoring project. Return one project, not the list or its score. (version repo) returns the pinned Git commit ID. (history repo) returns the pinned commit and every ancestor reachable through any parent, each commit ID once. Both are read-only and independent of the current checkout. The host checks acceptance and regressions again before publishing.")
+        (search "A checked defprog can call bound workers and lexical functions. (fork repo) returns one project; (fork repo n) returns n independent projects. (pmap fn projects) preserves input order. (best projects score) returns the first highest-scoring project. (tie-break score cost) returns a rank function: None rejects a candidate, otherwise higher scores win and lower costs break ties. (changed-files base candidate) lists paths that differ between the pinned Git trees, including mode and type changes. Return one project, not the list or its score. (version repo) returns the pinned Git commit ID. (history repo) returns the pinned commit and every ancestor reachable through any parent, each commit ID once. Both are read-only and independent of the current checkout. The host checks acceptance and regressions again before publishing.")
         (use "Emit the reply directly. The host binds repo. Supply the other parameters in order. Each goal names a new top-level acceptance module. (supervisor) gives the immediate calling checked agent's effective address, or None outside a nested checked call.")
         (bindings (worker coder (defagent reviewer [repo goal] (coder repo goal) repo)
                                 (defprog keep [repo goal] repo))
@@ -38,6 +38,8 @@
                (send! (identity) '(note "Check the boundary"))
                (send! (supervisor) '(blocked "Review mail" "Need a decision"))
                (version repo) (history repo)
+               (tie-break (fn [p] (if (satisfies? p goal) 1 None))
+                          (fn [p] (len (changed-files repo p))))
                (fork repo) (agent-at work 'coder) (worker work goal)
                ((agent-at work 'coder) work goal) (let [work (fork repo)] (worker work goal))
                (until (satisfies? repo goal) (revise! repo goal (diagnose repo)) (test! repo))
@@ -46,6 +48,7 @@
 (defn tagged [form tag] (and (isinstance form Expression) form (= (get form 0) tag)))
 
 (defn project-caps [[require-project (fn [repo] repo)]]
+  (import prog_library [library])
   (import prog_search [best pmap])
   (import programs [satisfies?])
   (defn fork [repo #* counts]
@@ -67,7 +70,24 @@
     (setv tree (pinned repo))
     (import git_publish [git])
     (.splitlines (git (get tree :root) "rev-list" (get tree :commit))))
+  (defn tree-entries [tree]
+    (import os [fsdecode])
+    (import subprocess [check-output])
+    (setv entries {}
+          raw (check-output ["git" "-C" (get tree :root) "ls-tree"
+                             "-r" "-z" "--full-tree" (get tree :commit)]))
+    (for [entry (.split raw b"\x00")]
+      (when entry
+        (setv [metadata _ path] (.partition entry b"\t")
+              (get entries (fsdecode path)) metadata)))
+    entries)
+  (defn changed-files [base candidate]
+    (setv base-tree (pinned base) candidate-tree (pinned candidate)
+          before (tree-entries base-tree) after (tree-entries candidate-tree))
+    (lfor path (sorted (| (.keys before) (.keys after)))
+          :if (!= (.get before path) (.get after path)) path))
   {"fork" fork "pmap" pmap "best" best
+   "tie-break" (library "tie-break") "len" len "changed-files" changed-files
    "version" version "history" history
    "satisfies?" (fn [repo goal] (satisfies? (require-project repo) goal))})
 
