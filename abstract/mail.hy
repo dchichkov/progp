@@ -57,6 +57,28 @@
       True form))
   (fill pattern))
 
+(defn lower-template-edit [form change]
+  "Resolve a template edit to [path expected replacement] without modifying form."
+  (when (not (and (isinstance change Expression) (= (len change) 3)
+                  (= (get change 0) 'template-edit)))
+    (raise (ValueError "Expected (template-edit pattern replacement).")))
+  (setv [_ pattern replacement] change hits [])
+  (defn visit [node path]
+    (setv bindings (match-template pattern node))
+    (when (is-not bindings None)
+      (when hits
+        (raise (ValueError f"Ambiguous template edit: matches at {(get hits 0 0)} and {path}.")))
+      (.append hits [path node bindings]))
+    (when (isinstance node Sequence)
+      (for [[index child] (enumerate node)]
+        (visit child [#* path index]))))
+  (visit form [])
+  (when (not hits) (raise (ValueError "No match for template edit.")))
+  (setv [[path node bindings]] hits)
+  (try [path node (fill-template replacement bindings)]
+       (except [error KeyError]
+         (raise (ValueError f"Unbound replacement hole: {error}")))))
+
 (defn mailbox [address]
   {:address address :log [] :listeners []})
 

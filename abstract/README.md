@@ -135,6 +135,21 @@ Keep the subscription filter `(review-request (revision _))`. Once a notice arri
 
 A mismatch returns `None`; a match without names returns `{}`. Repeated names must capture equal forms. Filling requires a value for each name and inserts it without interpreting it. In a `where` filter, `(? rev)` still means that literal expression, not a capture.
 
+The project editor and the stored revision editor accept the same `(template-edit pattern replacement)` value. For example, after the harness installs its conditional plan, this edit keeps the quoted milestone from the inner branch:
+
+```hy
+(setv change '(template-edit
+                (if (= (goal) (? task))
+                  (if (contains? files "value.hy") (select! (? plan)) (select!))
+                  (select!))
+                (select! (? plan))))
+(setv proposal (hy.as-model `(edits (edit-form "project-strategy.arti" ~change))))
+;; Alternatively, on a pinned stored revision:
+(setv child (.edit space pinned change))
+```
+
+`lower-template-edit` searches the parsed form, not the source text. It requires exactly one matching subtree and returns its path, the actual old form, and the filled replacement. A stale pattern or a second match stops the edit. Git splices only the matched source span; the store compiles the child before committing it.
+
 Run the examples and tests from this directory with Hy installed.
 
 ```sh

@@ -29,7 +29,7 @@
   (setv select `(if (= (goal) ~familiar)
                  (if (contains? files "value.hy") (select! (quote ~(public-plan "value.hy"))) (select!))
                  (select!)))
-  (hy.as-model `(edits (edit-form ~name [3 2] (select!) ~select))))
+  (hy.as-model `(edits (edit-form ~name (template-edit (select!) ~select)))))
 
 (defn init-project [folder]
   (.mkdir folder :parents True)
@@ -278,7 +278,7 @@
   (defn edit [rev evidence]
     (setv reply (if provider
       (ask run "edit"
-        (+ "Return one (edits (edit-form \"project-strategy.arti\" [3 2] (select!) new-form)). Old and new are literal Lisp expressions. "
+        (+ "Return one (edits (edit-form \"project-strategy.arti\" (template-edit (select!) new-form))). The pattern matches the unique bare (select!) call; new-form is its literal replacement. "
            "For the replacement, the checked selection vocabulary is (if test then else), (quote datum), (goal), (= a b), "
            "(contains? files \"value.hy\"), (select!) and (select! (quote (milestone ...))). The variable files is already bound. "
            "Use the quoted milestone from evidence only when the goal exactly matches the evidence and value.hy is present. "
