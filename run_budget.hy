@@ -140,7 +140,7 @@
 
 (defn [contextmanager] model-reservation [invoke policy prompt [stage None]]
   (setv budget (.get active) ledger (.get _active-usage)
-        metered (and (is-not budget None) (is-not budget.tokens None)))
+        metered (is-not budget None))
   (when (and (not metered) (is ledger None)) (yield {}) (return))
   (setv instructions (getattr (getattr invoke "invoke" invoke) "context_instructions" "")
         projected (+ (estimate (+ (len (.encode prompt)) (len (.encode instructions))))
