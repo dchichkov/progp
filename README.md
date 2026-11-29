@@ -96,7 +96,7 @@ python -m pip install hy==1.3.1
 hy coder.hy --fixture
 ```
 
-The fixtures run offline. The first bootstrapping experiment is to express a coder in about a dozen lines, let another agent revise it, and measure whether the new developer solves unseen tasks at the same budget. Count the helpers and evaluators as well as the visible Lisp. [Expressivity benchmarks](doc/language-design.md#minimal-prototype-and-expressivity-benchmarks) · [Open questions about the examples](TODO.md)
+The fixtures run offline. The first bootstrapping experiment is to express a coder in about a dozen lines, let another agent revise it, and measure whether the new developer solves unseen tasks at the same budget. Count the helpers and evaluators as well as the visible Lisp. [Expressivity benchmarks](doc/language-design.md#minimal-prototype-and-expressivity-benchmarks) · [Open questions about the examples](FEEDBACK.md)
 
 ## Documentation
 
