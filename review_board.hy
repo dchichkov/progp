@@ -36,8 +36,12 @@
       (if (board-identity? db backend) (subscription-snapshot db actor) []))
     (except [[ValueError OSError subprocess.SubprocessError sqlite3.Error]] [])))
 
-(defn board-reply-context [root backend actor]
-  "Return a public notice and a writer bound to the host's review topic and actor."
+(defn board-reply-context [root backend actor [parent-id None]]
+  "Return the requested public notice (latest by default) and an authorized reply writer."
+  (when (and (is-not parent-id None)
+             (not (and (isinstance parent-id int) (not (isinstance parent-id bool))
+                       (<= -9223372036854775808 parent-id 9223372036854775807))))
+    (return None))
   (setv route (source-of board))
   (try
     (setv path (board-file root backend :create False))
@@ -47,8 +51,10 @@
       (.execute db "BEGIN")
       (when (not (and (board-identity? db backend) (member? db actor route)))
         (return None))
-      (setv row (.fetchone (.execute db
-        f"SELECT {fields} FROM messages m WHERE m.destination=? ORDER BY m.id DESC LIMIT 1" [route]))))
+      (setv query f"SELECT {fields} FROM messages m WHERE m.destination=?"
+            row (.fetchone (if (is parent-id None)
+              (.execute db (+ query " ORDER BY m.id DESC LIMIT 1") [route])
+              (.execute db (+ query " AND m.id=?") [route parent-id])))))
     (except [[ValueError OSError subprocess.SubprocessError sqlite3.Error]] (return None)))
   (when (is row None) (return None))
   (defn publish [event body parent]
