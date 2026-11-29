@@ -29,10 +29,12 @@
     ;; Use the loaded class identity, including for decorated classes and subtests.
     (when (and (get summary "failed") (any (gfor cls setup-classes (isinstance cls type))))
       (setv setup-ids (set (map id setup-classes))
-            (get summary "behavior_failed")
-            (any (gfor [case _] result.failures
-                   (not-in (id (type (if (isinstance case unittest.case._SubTest)
-                                         case.test_case case))) setup-ids)))))
+            fixture-failures (lfor [case _] result.failures
+                               (in (id (type (if (isinstance case unittest.case._SubTest)
+                                                 case.test_case case))) setup-ids))
+            (get summary "behavior_failed") (not (all fixture-failures)))
+      (when (any fixture-failures)
+        (setv (get summary "fixture_failed") True)))
     (when (and (= result.testsRun 0) clean (= (.countTestCases suite) 0))
       (setv (get summary "_empty") True))
     (except [Exception] (traceback.print-exc)))
@@ -175,6 +177,9 @@
      (if (any (gfor result results (in "behavior_failed" result)))
        {"behavior_failed" (and failed (any (gfor [result status] (zip results statuses)
                                            (.get result "behavior_failed" (= status "failed")))))}
+       {})
+     (if (and failed (any (gfor result results (is (.get result "fixture_failed") True))))
+       {"fixture_failed" True}
        {})))
 
 (defn _public-result [result]

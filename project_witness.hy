@@ -160,6 +160,10 @@
         (return (reject entry "no-behavioral-red"
                    (+ "The baseline must fail a case outside FixturePreflight.\n"
                       (.get red "log" "")) source)))
+      (when (and declared (get red "failed") (is (.get red "fixture_failed") True))
+        (return (reject entry "fixture-failed"
+                   (+ "FixturePreflight must pass in the full baseline run.\n"
+                      (.get red "log" "")) source)))
       (when (get red "failed")
         (setv gap [name (| context {"acceptance" source "failure" (get red "log")})]
               (get entry "status") "red"
