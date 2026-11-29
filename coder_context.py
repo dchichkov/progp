@@ -123,6 +123,51 @@ def put_work(ctx, replies):
     return project(put(ctx, "work", original), "work", visible, "extract")
 
 
+_SOURCE_DECLARATION = re.compile(
+    r"(\(def(?:n(?:/a)?|class|agent|turn|macro|prog))\s+([^\s()\[\]{};\"']+)"
+    r"|(class|(?:async\s+)?def)\s+(\w+)"
+)
+SOURCE_LOCATION_LIMIT = 24
+
+
+def source_locations(lines):
+    top, methods, parents = [], [], []
+    for number, line in enumerate(lines, 1):
+        body = line.lstrip()
+        if not body or body.startswith((";", "#", ")", "]", "}")):
+            continue
+        indent = len(line) - len(body)
+        while parents and parents[-1][0] >= indent:
+            parents.pop()
+        declaration = _SOURCE_DECLARATION.match(body)
+        is_class = False
+        if declaration:
+            lisp, symbol, python, identifier = declaration.groups()
+            name = symbol or identifier
+            is_class = (lisp or python) in ("(defclass", "class")
+            if not name.startswith("_") and len(name.encode()) <= 80:
+                if indent == 0:
+                    top.append([name, number])
+                    if len(top) == SOURCE_LOCATION_LIMIT:
+                        break
+                elif (len(parents) == 1 and parents[0] == (0, True)
+                      and not is_class and len(methods) < SOURCE_LOCATION_LIMIT):
+                    methods.append([name, number])
+        parents.append((indent, is_class))
+    return (top + methods)[:SOURCE_LOCATION_LIMIT]
+
+
+def with_source_locations(index, text, lines):
+    locations = source_locations(lines)
+    if locations:
+        # Optional coordinates must not turn a compact view into a larger payload
+        # or change the planner's existing character-count fallback.
+        original, enriched = encode(text), encode(dict(index, locations=locations))
+        if len(enriched) < len(original) and len(enriched.encode()) < len(original.encode()):
+            return dict(index, locations=locations)
+    return index
+
+
 def edit_source_index(text):
     lines = text.splitlines()
     definitions = []
@@ -132,7 +177,9 @@ def edit_source_index(text):
                 definitions.append([n, line])
             if len(definitions) == 24:
                 break
-    return dict(reference(text), total_lines=len(lines), definitions=definitions)
+    return with_source_locations(
+        dict(reference(text), total_lines=len(lines), definitions=definitions), text, lines
+    )
 
 
 def compact(ctx, name, method="reference"):
@@ -310,10 +357,13 @@ def for_stage(protocol, contract, stage, body, base=None):
                 if index["definitions"] and len(encode(index).encode()) < len(encode(text).encode()):
                     shown[path] = index
             elif stage == "test" and len(text.encode()) > 4096:
-                signatures = [s[:240] for s in text.splitlines()
+                lines = text.splitlines()
+                signatures = [s[:240] for s in lines
                               if re.match(r'^\s*(?:\(def(?:n|class|agent|turn) |(?:async )?def |class )', s)][:30]
                 if signatures:
-                    shown[path] = dict(reference(text), definitions=signatures)
+                    shown[path] = with_source_locations(
+                        dict(reference(text), definitions=signatures), text, lines
+                    )
         if shown != sources:
             ctx = project(ctx, "sources", shown, "extract")
     for name in ("test_error", "failure"):
