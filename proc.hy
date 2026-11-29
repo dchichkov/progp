@@ -2,6 +2,7 @@
 
 (import copy [deepcopy])
 (import itertools [count])
+(import threading [current-thread])
 (import prog_eval [Suspension start])
 
 (setv _ids (count 1))
@@ -9,7 +10,9 @@
 (defclass _Process []
   (defn __init__ [self]
     (setv self._id (str (next _ids))
+          self._owner (current-thread)
           self._wait None
+          self._handling False
           self._evidence []))
 
   (defn [property] id [self] self._id))
@@ -19,9 +22,11 @@
   (.append process._evidence (deepcopy state))
   (setv process._wait wait))
 
-(defn _drive [process run #* args]
+(defn _drive [process run [pending None]]
   (try
-    (setv outcome (run #* args))
+    (setv outcome (run))
+    (when (and (is-not pending None) pending.pending)
+      (raise (RuntimeError "Handler returned without consuming the continuation.")))
     (if (isinstance outcome Suspension)
       (do
         (setv need outcome.request
@@ -32,6 +37,8 @@
           #(ident outcome)))
       (_publish process {"status" "done" "result" outcome}))
     (except [error Exception]
+      ;; Only an unused continuation can be retried under the same request id.
+      (when (and (is-not pending None) pending.pending) (raise))
       (_publish process {"status" "failed" "error" (str error)})))
   process)
 
@@ -44,22 +51,34 @@
   (deepcopy (dict (get process._evidence -1)
                   :id process.id :evidence process._evidence)))
 
-(defn _claim [process request-id]
+(defn _lookup-wait [process request-id]
   (setv wait process._wait)
   (when (or (is wait None) (is-not (type request-id) str)
             (!= request-id (get wait 0)))
     (raise (ValueError "Request id does not match the current wait.")))
-  ;; Retire the token before resuming any evaluator or host code.
-  (setv process._wait None)
+  (when (is-not (current-thread) process._owner)
+    (raise (RuntimeError "This process belongs to another thread.")))
+  (when process._handling
+    (raise (RuntimeError "This wait is already being handled.")))
   (get wait 1))
+
+(defn handle! [process request-id handler]
+  "Pass the pending suspension to handler, which must consume it and return the next evaluator state."
+  (setv pending (_lookup-wait process request-id))
+  (pending._continuation)
+  ;; Block re-entry without retiring the wait before the handler accepts it.
+  (setv process._handling True)
+  (try
+    (_drive process (fn [] (handler pending)) pending)
+    (finally (setv process._handling False))))
 
 (defn reply! [process request-id value]
   "Supply the named request's result and drive the same process onward."
-  (setv pending (_claim process request-id))
-  (_drive process pending.resume value))
+  (handle! process request-id (fn [pending] (pending.resume value))))
 
 (defn fail! [process request-id reason]
   "Retire the named wait without running its continuation."
-  (_claim process request-id)
+  (_lookup-wait process request-id)
+  (setv process._wait None)
   (_publish process {"status" "failed" "error" (str reason)})
   process)
