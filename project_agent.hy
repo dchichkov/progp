@@ -577,13 +577,22 @@
   (setv skills (.get run ':skills) on-request (.get run ':on-request))
   (when (or (is-not skills None) (is-not on-request None))
     (setv (get capabilities "need") Need))
+  (setv supervisor (.get run ':supervisor) supervisor-error None)
+  (defn supervise [process]
+    (nonlocal supervisor-error)
+    (try
+      (supervisor process)
+      (except [error [SyntaxError TypeError]]
+        (setv supervisor-error error)
+        (raise))))
   (try
     (setv develop (compile-prog (read-prog source) capabilities)
           develop.revision_id (getattr pinned "id" None))
     (when (and (is on-request None) (is-not skills None))
       (setv on-request (live-handler #* skills)))
-    (setv result (proc.run-supervised develop [files] on-request (.get run ':supervisor)))
+    (setv result (proc.run-supervised develop [files] on-request (when (is-not supervisor None) supervise)))
     (except [error [SyntaxError TypeError]]
+      (when (is error supervisor-error) (raise))
       (raise (ValueError f"Invalid project strategy: {error}") :from error)))
   (when (or (not (isinstance issued str)) (is-not result issued))
     (raise (ValueError "Project strategy did not return the host-issued patch.")))
