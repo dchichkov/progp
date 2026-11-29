@@ -126,8 +126,10 @@ def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writa
             if name in {"todo", "guidelines"}:
                 state[hy.models.Keyword("snapshot")] = snapshot(project_root, report.get("base", "HEAD"))
             return observe(node, state)
-        if name == "read-since" and len(args) == 2 and isinstance(args[1], Integer):
-            return board_page(project_root, backend, turn.actor, args[0], int(args[1]))
+        if (name == "read-since" and len(args) in (2, 3) and isinstance(args[1], Integer)
+                and (len(args) == 2 or isinstance(args[2], hy.models.String))):
+            needle = str(args[2]) if len(args) == 3 else None
+            return board_page(project_root, backend, turn.actor, args[0], int(args[1]), needle)
         if name in {"revisions", "files", "source", "changes", "diff"}:
             def delegated():
                 return draft_checkout(thread_id)
