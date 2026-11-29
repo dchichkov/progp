@@ -47,8 +47,12 @@
     (for [n [tokens seconds]]
       (when (and (is-not n None) (not (and (is (type n) int) (> n 0))))
         (raise (ValueError "Run budgets must be positive integers."))))
-    (setv self.tokens tokens self.seconds (if parent parent.seconds seconds)
-          self.start (if parent parent.start (monotonic))
+    (setv start (if (and parent (is seconds None)) parent.start (monotonic)))
+    ;; Keep the start and duration of the earlier deadline together.
+    (when (and parent (is-not parent.seconds None)
+               (or (is seconds None) (>= seconds (- parent.seconds (- start parent.start)))))
+      (setv seconds parent.seconds start parent.start))
+    (setv self.tokens tokens self.seconds seconds self.start start
           self.held 0 self.charged 0 self.lock (if parent parent.lock (Lock))
           self.parent parent self.closed False)
     (when parent
@@ -111,12 +115,12 @@
   (setv token (.set active (RunBudget tokens seconds)))
   (try (yield (.get active)) (finally (.reset active token))))
 
-(defn [contextmanager] allocate [tokens]
-  "Hold a child token allowance from the active budget for this host scope."
+(defn [contextmanager] allocate [tokens * [seconds None]]
+  "Hold child tokens and optionally shorten the active deadline for this host scope."
   (setv parent (.get active))
   (when (is parent None)
     (raise (ValueError "Token allocation requires an active run budget.")))
-  (setv child (RunBudget tokens None :parent parent))
+  (setv child (RunBudget tokens seconds :parent parent))
   (try
     (setv token (.set active child))
     (try (yield child) (finally (.reset active token)))
