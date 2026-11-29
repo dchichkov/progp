@@ -7,7 +7,7 @@
 (import agent_forms [checked-source])
 (import project_forms [literal parts read-response])
 (import inference [CallBudget])
-(import run_budget [time-limit])
+(import run_budget [active allocate time-limit])
 
 (setv search-forks 128
       plan-action (re.compile r"^\s*\(\s*run-plan(?=[\s)])")
@@ -23,7 +23,7 @@
       interface `(project-plans
         (reply ~example)
         (search-reply ~search-example)
-        (search "A checked defprog can call bound workers and lexical functions. (fork repo) returns one project; (fork repo n) returns n independent projects. (pmap fn projects) preserves input order. (best projects score) returns the first highest-scoring project. (tie-break score cost) returns a rank function: None rejects a candidate, otherwise higher scores win and lower costs break ties. (changed-files base candidate) lists paths that differ between the pinned Git trees, including mode and type changes. Return one project, not the list or its score. (version repo) returns the pinned Git commit ID. (history repo) returns the pinned commit and every ancestor reachable through any parent, each commit ID once. Both are read-only and independent of the current checkout. The host checks acceptance and regressions again before publishing.")
+        (search "A checked defprog can call bound workers and lexical functions. (fork repo) returns one project; (fork repo n) returns n independent projects. (pmap fn projects) preserves input order. (best projects score) returns the first highest-scoring project. (tie-break score cost) returns a rank function: None rejects a candidate, otherwise higher scores win and lower costs break ties. (changed-files base candidate) lists paths that differ between the pinned Git trees, including mode and type changes. Return one project, not the list or its score. (version repo) returns the pinned Git commit ID. (history repo) returns the pinned commit and every ancestor reachable through any parent, each commit ID once. Both are read-only and independent of the current checkout. (remaining-tokens) returns the current scope's unspent, unreserved token count, or None if there is no token limit. (with-tokens n (fn [] ...)) reserves a positive integer number of tokens from the active scope, runs the zero-argument function under that child limit, returns its result, and refunds unused tokens on exit. The host checks acceptance and regressions again before publishing.")
         (use "Emit the reply directly. The host binds repo. Supply the other parameters in order. Each goal names a new top-level acceptance module. (supervisor) gives the immediate calling checked agent's effective address, or None outside a nested checked call.")
         (bindings (worker coder (defagent reviewer [repo goal] (coder repo goal) repo)
                                 (defprog keep [repo goal] repo))
@@ -87,7 +87,14 @@
           before (tree-entries base-tree) after (tree-entries candidate-tree))
     (lfor path (sorted (| (.keys before) (.keys after)))
           :if (!= (.get before path) (.get after path)) path))
+  (defn remaining-tokens []
+    (setv budget (.get active))
+    (when (is-not budget None)
+      (.get (.snapshot budget) "tokens-left")))
+  (defn with-tokens [n thunk]
+    (with [(allocate n)] (thunk)))
   {"fork" fork "pmap" pmap "best" best
+   "remaining-tokens" remaining-tokens "with-tokens" with-tokens
    "tie-break" (library "tie-break") "len" len "changed-files" changed-files
    "version" version "history" history
    "satisfies?" (fn [repo goal] (satisfies? (require-project repo) goal))})
