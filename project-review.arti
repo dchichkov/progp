@@ -1,0 +1,1 @@
+(defprog project-review [reviewed obtain-review policy recorder] (let [decide-review (fn [patch evidence] (let [record (recorder patch evidence)] (record (if (nil? policy) True (policy patch evidence)))))] [(fn [patch] (reviewed patch obtain-review decide-review) patch) decide-review]))

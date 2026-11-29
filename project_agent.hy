@@ -7,7 +7,8 @@
 (import work [budget-summary cost-summary observe queries is-work-query])
 (import coder [coder])
 (import prog_eval [Need compile-prog read-prog])
-(import prog_library [milestone-bindings])
+(import prog_library [library milestone-bindings])
+(import prog_live [run-live run-requests])
 (import contextlib [closing nullcontext])
 (import contextvars [ContextVar])
 (import hy.models [Expression Integer])
@@ -380,8 +381,6 @@
         reviewed False issued-review None approved None)
   (when (and (is-not decision None) (not review-required))
     (raise (ValueError "A review policy requires a pinned GUIDELINES.md.")))
-  (when (is decision None)
-    (setv decision (fn [candidate evidence] True)))
 
   ;; The strategy orders the stages; the host owns the evidence and the patch.
   (defn require-stage [ready operation]
@@ -433,38 +432,33 @@
     (setv reviewed True)
     issued-review)
 
-  (defn decide-review [patch evidence]
-    (nonlocal approved)
+  (defn review-recorder [patch evidence]
     (require-stage (and reviewed (is patch issued) (is evidence issued-review) (is approved None)) "decide-review!")
-    (setv approved False
-          verdict (decision patch evidence))
-    (when (is-not (type verdict) bool)
-      (raise (ValueError "Review policy must return a boolean.")))
-    (setv approved verdict)
-    approved)
+    (fn [verdict]
+      (nonlocal approved)
+      (when (is-not (type verdict) bool)
+        (raise (ValueError "Review policy must return a boolean.")))
+      (setv approved verdict)
+      approved))
 
-  (setv bindings (milestone-bindings))
-  (defn review [patch]
-    ((get bindings "reviewed") patch obtain-review decide-review)
-    ;; Legacy strategies get the patch back regardless of the decision.
-    issued)
+  ;; Only the checked wrapper can obtain the recorder; the strategy cannot submit a verdict.
+  (setv bindings (milestone-bindings)
+        [review decide-review] ((library "project-review") (get bindings "reviewed")
+                                obtain-review decision review-recorder))
 
   (setv capabilities {#** bindings "goal" (fn [] goal) "=" (fn [a b] (= a b))
                       "contains?" (fn [items value] (in value items)) "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
                       "prove-gap!" reproduce "verified-patch!" repair
                       "execute-plan" execute "review!" review
                       "obtain-review!" obtain-review "decide-review!" decide-review})
-  (setv skills (.get run ':skills))
-  (when (is-not skills None)
+  (setv skills (.get run ':skills) on-request (.get run ':on-request))
+  (when (or (is-not skills None) (is-not on-request None))
     (setv (get capabilities "need") Need))
   (try
     (setv develop (compile-prog (read-prog source) capabilities)
-          result (if (is skills None)
-                   (develop files)
-                   (do
-                     (import prog_live [run-live])
-                     (setv [space environment developer] skills)
-                     (run-live develop [files] space environment developer))))
+          result (if (and (is on-request None) (is-not skills None))
+                   (run-live develop [files] #* skills)
+                   (run-requests develop [files] on-request)))
     (except [error [SyntaxError TypeError]]
       (raise (ValueError f"Invalid project strategy: {error}") :from error)))
   (when (or (not (isinstance issued str)) (is-not result issued))
@@ -495,15 +489,19 @@
   (.write-text pending (+ (json.dumps report :indent 2) "\n"))
   (.replace pending (/ out "report.json")))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None] [on-request None]]
   "Run on a pinned project tree. Only the host may supply an already verified witness to a child run.
 
   The operator may set the review-policy ContextVar to a compiled checked program
   taking the verified patch and its pinned GUIDELINES.md review and returning a
   boolean. None keeps the review advisory. Strategies may use (review! patch) to
   run both steps and get the patch back, or (reviewed patch obtain-review!
-  decide-review!) to get the decision separately. Either way the strategy must
-  return the host-issued patch, and the host checks approval before publishing."
+  decide-review!) to get the decision separately. Both apply the policy on the
+  strategy's checked stack. The host still checks patch identity and approval.
+
+  The trusted on-request handler receives a live Suspension outside the VM.
+  It must consume it once and return the next state, e.g. (pending.resume value).
+  If omitted, skills resolves requests when supplied; otherwise a wait fails."
   (.mkdir out :parents True :exist_ok False)
   (setv started (time.monotonic) report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
@@ -554,7 +552,7 @@
             patch (project-coder {:principal who :out (.resolve out) :submission (when submission (read-plan submission))
                                   :snapshot tree :checkout checkout :invoke audited :report report
                                   :confirm-tokens confirm-tokens :context-tokens context-tokens
-                                  :progress-observer progress-observer :skills skills
+                                  :progress-observer progress-observer :skills skills :on-request on-request
                                   :witness witness :witness-source pin.source :retry-source pin.retry :witness-route (fn [] pin)} goal))
       (time-limit)
       (.write-bytes (/ out "change.patch") (.encode patch))

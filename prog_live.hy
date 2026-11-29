@@ -57,14 +57,28 @@
   (pending.call revision #* actuals))
 
 
+(defn run-requests [program args [on-request None]]
+  "Run a checked program and handle each live suspension outside the evaluator."
+  (setv state (start program #* args))
+  (while (isinstance state Suspension)
+    (when (is on-request None)
+      (raise (RuntimeError f"No handler for checked request: {state.request.name}.")))
+    (setv pending state)
+    (when (not pending.pending)
+      (raise (RuntimeError "Handler returned a consumed suspension.")))
+    (setv state (on-request pending))
+    (when pending.pending
+      (raise (RuntimeError "Handler returned without consuming the continuation."))))
+  state)
+
+
 (defn run-live [program args space environment developer [on-break None]]
   "Run a checked program, resolving suspensions on the calling thread.
 
   On-break receives each suspension before admission. It may return a pair
   of per-suspension callbacks (on-candidate, on-ready), or None.
   "
-  (setv state (start program #* args))
-  (while (isinstance state Suspension)
-    (setv hooks (when (is-not on-break None) (on-break state))
-          state (resolve-need state space environment developer #* (or hooks #()))))
-  state)
+  (defn handle [pending]
+    (setv hooks (when (is-not on-break None) (on-break pending)))
+    (resolve-need pending space environment developer #* (or hooks #())))
+  (run-requests program args handle))
