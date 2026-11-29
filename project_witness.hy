@@ -79,6 +79,17 @@
   (setv form (read-prog (if (is source None) (_shipped "edit-retry.arti") source)))
   ((compile-prog form {"attempt!" attempt "none?" (fn [value] (is value None))})))
 
+(defn _declares-preflight [forms]
+  ;; A module-level do groups declarations without introducing a scope.
+  (any (gfor form forms
+    (and (isinstance form hy.models.Expression) (> (len form) 1)
+         (cond
+           (= (get form 0) 'do) (_declares-preflight (cut form 1 None))
+           (= (get form 0) 'defclass)
+             (do (setv index (if (isinstance (get form 1) hy.models.List) 2 1))
+                 (and (> (len form) index) (= (get form index) 'FixturePreflight)))
+           True False)))))
+
 ;; Witness policy may inspect proposal and red-receipt fields with get; identity still authorizes their use.
 (defn prove-witness [run context propose check-test]
   (setv root (get run :checkout) report (get run :report) feedback {}
@@ -139,12 +150,7 @@
       (setv module (. (Path name) stem) declared False)
       (when (and (.endswith name ".hy") (in "FixturePreflight" source))
         (try
-          (setv declared (any (gfor form (hy.read-many source)
-            (and (isinstance form hy.models.Expression) (> (len form) 1)
-                 (= (get form 0) 'defclass)
-                 (if (isinstance (get form 1) hy.models.List)
-                   (and (> (len form) 2) (= (get form 2) 'FixturePreflight))
-                   (= (get form 1) 'FixturePreflight))))))
+          (setv declared (_declares-preflight (hy.read-many source)))
           (except [error SyntaxError] (return (reject entry "invalid" (str error) source)))))
       (when declared
         (setv preflight (check-test (+ module ".FixturePreflight"))
