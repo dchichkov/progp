@@ -1,6 +1,8 @@
 """Immutable context views for Articoder project calls. The Hy API imports this module as ctx."""
 from dataclasses import dataclass, replace
+import ast
 import hashlib
+from itertools import chain
 import json
 import re
 
@@ -157,8 +159,29 @@ def source_locations(lines):
     return (top + methods)[:SOURCE_LOCATION_LIMIT]
 
 
-def with_source_locations(index, text, lines):
-    locations = source_locations(lines)
+def _python_source_locations(text):
+    try:
+        module = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None  # Incomplete source can still use the capped indentation scan.
+
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    top = (node for node in module.body if isinstance(node, (ast.ClassDef, *functions)))
+    methods = (method for node in module.body if isinstance(node, ast.ClassDef)
+               for method in node.body if isinstance(method, functions))
+    locations = []
+    for node in chain(top, methods):
+        if not node.name.startswith("_") and len(node.name.encode()) <= 80:
+            locations.append([node.name, node.lineno])
+            if len(locations) == SOURCE_LOCATION_LIMIT:
+                break
+    return locations
+
+
+def with_source_locations(index, text, lines, path=""):
+    locations = _python_source_locations(text) if not path or path.endswith((".py", ".pyi", ".pyw")) else None
+    if locations is None:
+        locations = source_locations(lines)
     if locations:
         # Optional coordinates must not turn a compact view into a larger payload
         # or change the planner's existing character-count fallback.
@@ -168,7 +191,7 @@ def with_source_locations(index, text, lines):
     return index
 
 
-def edit_source_index(text):
+def edit_source_index(text, path=""):
     lines = text.splitlines()
     definitions = []
     for n, line in enumerate(lines, 1):
@@ -178,7 +201,7 @@ def edit_source_index(text):
             if len(definitions) == 24:
                 break
     return with_source_locations(
-        dict(reference(text), total_lines=len(lines), definitions=definitions), text, lines
+        dict(reference(text), total_lines=len(lines), definitions=definitions), text, lines, path
     )
 
 
@@ -190,7 +213,7 @@ def compact(ctx, name, method="reference"):
         view = diagnostic(value)
     elif method == "edit-index" and field.name == "sources":
         view = {
-            k: edit_source_index(v) if isinstance(v, str) else v
+            k: edit_source_index(v, k) if isinstance(v, str) else v
             for k, v in value.items()
         }
     elif method == "reference":
@@ -347,13 +370,13 @@ def for_stage(protocol, contract, stage, body, base=None):
         retry = body.get("retry_source", {})
         for path, text in sources.items():
             if stage == "edit" and retry.get("path") == path:
-                shown[path] = edit_source_index(text) if retry["clipped"] else {"same_as_retry_source": path}
+                shown[path] = edit_source_index(text, path) if retry["clipped"] else {"same_as_retry_source": path}
             elif body.get("previous_test"):
                 shown[path] = reference(text)
             elif path in documents and text == documents[path]:
                 shown[path] = {"same_as_document": path}
             elif stage == "plan" and len(text.encode()) > 4096:
-                index = edit_source_index(text)
+                index = edit_source_index(text, path)
                 if index["definitions"] and len(encode(index).encode()) < len(encode(text).encode()):
                     shown[path] = index
             elif stage == "test" and len(text.encode()) > 4096:
@@ -362,7 +385,7 @@ def for_stage(protocol, contract, stage, body, base=None):
                               if re.match(r'^\s*(?:\(def(?:n|class|agent|turn) |(?:async )?def |class )', s)][:30]
                 if signatures:
                     shown[path] = with_source_locations(
-                        dict(reference(text), definitions=signatures), text, lines
+                        dict(reference(text), definitions=signatures), text, lines, path
                     )
         if shown != sources:
             ctx = project(ctx, "sources", shown, "extract")
