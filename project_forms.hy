@@ -124,6 +124,9 @@
       (when (= (get program 0) 'defprog)
         (setv example (select-template-entry name
           '(select! (quote (milestone "claim" ["value.hy"] "next goal")))))
+        (try
+          (lower-template-edit program (get example 2))
+          (except [ValueError] (continue)))
         (return (+ "\nFor a selected defprog with a unique (select!), use a path-free entry such as "
                    (.removeprefix (hy.repr example) "'")
                    ". The pattern must match exactly one subtree. Use (? name) to capture a subtree in the pattern and reuse it in the replacement.")))))
