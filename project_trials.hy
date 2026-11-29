@@ -281,8 +281,11 @@ class HeldOut(unittest.TestCase):
       (raise (ValueError "Trial does not match its pinned revision.")))
     (setv key #((get families task) pin)
           counts (.setdefault groups key {"passed" 0 "failed" 0 "unverified" 0 "cost" 0})
-          h (or (.get row "holdout") {}) status (get row "status")
-          outcome (cond (!= (.get h "tests") 2) "unverified"
+          h (.get row "holdout"))
+    (when (and (is-not h None) (not (isinstance h dict)))
+      (raise (ValueError "Invalid trial holdout: expected a record or null.")))
+    (setv status (get row "status")
+          outcome (cond (or (is h None) (!= (.get h "tests") 2)) "unverified"
                         (and (= status "passed") (is (.get h "passed") True)) "passed"
                         (and (= status "holdout-failed") (is (.get h "passed") False)) "failed"
                         True "unverified")
