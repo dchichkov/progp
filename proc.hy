@@ -1,6 +1,8 @@
 """An in-memory driver for checked programs, on the evaluator's owner thread."""
 
+(import collections.abc [Mapping])
 (import copy [deepcopy])
+(import prog_store [stored-revision?])
 (import itertools [count])
 (import threading [current-thread])
 (import prog_eval [Suspension start])
@@ -9,7 +11,13 @@
 (setv _ids (count 1))
 
 (defclass _Process []
-  (defn __init__ [self program]
+  (defn __init__ [self program services]
+    (when (and (is-not services None) (not (isinstance services Mapping)))
+      (raise (ValueError "Expected a mapping of service names to revisions.")))
+    (setv self._services (if (is services None) {} (dict services)))
+    (for [[name rev] (.items self._services)]
+      (when (not (and (is (type name) str) name (stored-revision? rev)))
+        (raise (ValueError "Expected a service name and a stored revision handle."))))
     (setv self._id (str (next _ids))
           self._owner (current-thread)
           self._revision (getattr program "revision_id" (getattr program "id" None))
@@ -48,15 +56,16 @@
       (_publish process {"status" "failed" "error" (str error)})))
   process)
 
-(defn launch [program args]
-  "Run a checked program until it waits, returns, or fails."
-  (_drive (_Process program) (fn [] (start program #* args))))
+(defn launch [program args [services None]]
+  "Pin service bindings, then run a checked program until it waits, returns, or fails."
+  (_drive (_Process program services) (fn [] (start program #* args))))
 
 (defn observe [process]
   "Return detached state and evidence, the shared allowance, and process-local usage."
   (setv view (deepcopy (dict (get process._evidence -1)
                             :id process.id :evidence process._evidence)))
   (.update view {"revision" process._revision
+                 "services" (dfor [name rev] (.items process._services) name rev.id)
                  "budget" (when (is-not process._budget None) (.snapshot process._budget))
                  "usage" (.snapshot process._usage)})
   view)
@@ -81,6 +90,15 @@
   (try
     (_drive process (fn [] (handler pending)) pending)
     (finally (setv process._handling False))))
+
+(defn serve! [process request-id expected-revision-id]
+  "Dispatch the current request only if its admitted service matches the expected ID."
+  (setv pending (_lookup-wait process request-id)
+        rev (.get process._services pending.request.name))
+  (when (or (is rev None) (is-not (type expected-revision-id) str)
+            (!= rev.id expected-revision-id))
+    (raise (ValueError "No matching pinned revision for this request.")))
+  (handle! process request-id (fn [wait] (wait.call rev #* wait.request.args))))
 
 (defn reply! [process request-id value]
   "Supply the named request's result and drive the same process onward."

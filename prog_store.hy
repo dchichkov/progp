@@ -8,6 +8,7 @@ never consults the connection or the active route when invoked.
 (import threading)
 (import collections [namedtuple])
 (import types [MappingProxyType])
+(import weakref [WeakValueDictionary])
 
 (import hy releases)
 (import prog_eval [compile-prog read-prog _signature _register-checked-wrapper])
@@ -33,6 +34,20 @@ never consults the connection or the active route when invoked.
 
 
 (_register-checked-wrapper Revision (fn [rev] rev.runner))
+
+
+;; Revision is a public namedtuple: its type alone doesn't attest that its
+;; runner belongs to its ID. Remember issued pairs without retaining closures.
+(setv _issued-runners (WeakValueDictionary))
+
+(defn _issue [ident source program params parent runner]
+  (setv rev (Revision ident source program params parent runner)
+        (get _issued-runners #(ident (id runner))) runner)
+  rev)
+
+(defn stored-revision? [rev]
+  (and (is (type rev) Revision) (is (type rev.id) str) (callable rev.runner)
+       (is (.get _issued-runners #(rev.id (id rev.runner))) rev.runner)))
 
 
 (defn _require-revision [rev]
@@ -72,7 +87,7 @@ never consults the connection or the active route when invoked.
           [program params _] (_signature form))
     (when (!= #(program params) #((get row :name) (tuple (map str (get row :params)))))
       (raise (ValueError "Stored signature does not match the defprog form.")))
-    (Revision (get row :id) (get row :source) program params (get row :parent)
+    (_issue (get row :id) (get row :source) program params (get row :parent)
               (self._compile form)))
 
   (defn commit [self form [parent None]]
@@ -90,7 +105,7 @@ never consults the connection or the active route when invoked.
     ;; Compile the exact stored representation before writing a revision row.
     (setv run (self._compile parsed)
           ident (releases.intern-revision! self._db program (list params) source parent-id))
-    (Revision ident source program params parent-id run))
+    (_issue ident source program params parent-id run))
 
   (defn load [self ident]
     (self._require-owner)
@@ -139,7 +154,7 @@ never consults the connection or the active route when invoked.
           run (self._compile parsed)
           ident (releases.intern-merge-revision! self._db program (list params)
                                                  source left-id right-id))
-    (Revision ident source program params left-id run))
+    (_issue ident source program params left-id run))
 
   (defn history [self rev]
     "Return the pinned revision ID and its ancestors in lineage order."
