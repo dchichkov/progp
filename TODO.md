@@ -1165,3 +1165,883 @@ When encountering a deficiency, consider whether it reveals a missing elementary
 Prefer generalizations that simplify multiple existing programs. Demonstrate their usefulness by rewriting those programs in the extended language.
 
 The development process, including its own orchestration, evaluation, communication and deployment strategies, should increasingly become an ordinary subject of prog.
+
+
+
+- [ ] **Articoder — second architectural review**
+
+I reviewed the current `main` of [dchichkov/progp](https://github.com/dchichkov/progp?utm_source=chatgpt.com), pinned to commit [`7354018`](https://github.com/dchichkov/progp/commit/7354018b034ef006652b6a82b70e892b3c37c24a?utm_source=chatgpt.com).
+
+There have been **27 commits since the previous review** at `4444ba6`, in approximately three hours and twenty-two minutes.
+
+## **Executive assessment**
+
+**The project has substantially corrected its trajectory.** Several of the most important deficiencies identified in the previous review have been addressed, including ones I expected would require considerably more work.
+
+In particular:
+
+- There is now a general, lexically scoped `defprog` evaluator.
+- Parallel development strategies are executable, model-generatable Lisp programs.
+- The practical project coder runs an editable Lisp development strategy.
+- That strategy has been modified, benchmarked, deployed and used for subsequent development.
+- A running application can genuinely suspend at a missing skill, acquire its implementation and resume without repeating earlier effects.
+- Suspended computations can, within defined limitations, survive process termination and be recovered.
+
+The new concern is somewhat different from the previous one. **Articoder is becoming a credible program-processing language, but process processing is not yet its central abstraction.** There are now several implementations of process-related concepts—suspension, evaluation, experimentation, communication, review, deployment—but they are not yet unified into a general notion of a process.
+
+### **Progress since the previous review**
+
+**General checked Lisp evaluation**
+
+Previously absent → implemented
+
+**Higher-order programs**
+
+Restricted → general lexical functions
+
+**Parallel coding harnesses**
+
+Host-only → checked Lisp
+
+**Structural editing and merging**
+
+Preview → callable merged revisions
+
+**Self-developing project harness**
+
+Toy experiment → practical strategy evolution
+
+**Missing-skill continuation**
+
+Call-entry replay → actual suspended execution
+
+**Persistent process recovery**
+
+Previously absent → restricted implementation
+
+**A/B evaluation and learned behavior**
+
+Additional working examples
+
+**Unified program and process semantics**
+
+Still fragmented
+
+**Complete self-hosting**
+
+Partial
+
+**Isaac Sim / VLA / RL**
+
+Still prospective
+
+Source-level assessment; the repository's reported live experiments were not independently rerun.
+
+I would now be much less concerned about the project becoming merely another coding harness. There is evidence that using the harness to develop Articoder from within is producing meaningful language improvements.
+
+## **1. The most important changes**
+
+The following files represent a fairly fundamental architectural shift.
+
+| New file                                                                                                                | Contribution                                                  |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| [`prog_eval.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_eval.hy?utm_source=chatgpt.com)                   | General checked Lisp evaluator with explicit execution frames |
+| [`prog_store.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_store.hy?utm_source=chatgpt.com)                 | Callable, versioned programs and deployment                   |
+| [`prog_live.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_live.hy?utm_source=chatgpt.com)                   | Suspension, missing-skill resolution and continuation         |
+| [`prog_checkpoint.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_checkpoint.hy?utm_source=chatgpt.com)       | Serialization and restoration of supported continuations      |
+| [`develop.arti`](https://github.com/dchichkov/progp/blob/7354018/develop.arti?utm_source=chatgpt.com)                   | Development expressed in Articoder                            |
+| [`discover.arti`](https://github.com/dchichkov/progp/blob/7354018/discover.arti?utm_source=chatgpt.com)                 | Experimental comparison of programs                           |
+| [`integrate.arti`](https://github.com/dchichkov/progp/blob/7354018/integrate.arti?utm_source=chatgpt.com)               | Integration, review and activation                            |
+| [`project-strategy.arti`](https://github.com/dchichkov/progp/blob/7354018/project-strategy.arti?utm_source=chatgpt.com) | The development strategy of the actual project coder          |
+| [`evolve-project.arti`](https://github.com/dchichkov/progp/blob/7354018/evolve-project.arti?utm_source=chatgpt.com)     | Development of the project coder itself                       |
+| [`witness.arti`](https://github.com/dchichkov/progp/blob/7354018/witness.arti?utm_source=chatgpt.com)                   | A programmable strategy for obtaining evidence of a bug       |
+
+The emergence of these small `.arti` programs is particularly encouraging. Previously, much of the actual behavior was hidden behind host primitives. Now there are several meaningful development strategies expressed directly in the language.
+
+## **2. What is going particularly well**
+
+### **2.1.&#x20;**`defprog`**&#x20;is a considerable improvement over&#x20;**`defagent`
+
+The old `defagent` compiler was one of my biggest concerns. It assumed that agents received repositories, returned repositories, and participated in a particular coding workflow.
+
+The new [`prog_eval.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_eval.hy?utm_source=chatgpt.com) is fundamentally different.
+
+It implements lexical closures, recursive functions, higher-order application, quotation, sequential bindings, conditionals, explicit return frames, and capability-based access to the host.
+
+A program can now return a function:
+
+```
+(defprog make [x]
+  (let [f (fn [y] (+ x y))]
+    f))
+```
+
+Or receive a function:
+
+```
+(defprog apply-three [f]
+  (f 3))
+```
+
+Or represent an entire development strategy.
+
+This moves Articoder toward being an actual programming language rather than a symbolic protocol for a coding harness.
+
+The explicit execution frames are particularly valuable because they make suspension possible without relying on CPython's exception semantics.
+
+**This was the right architectural move.**
+
+### **2.2. The abstract&#x20;**`prog`**&#x20;has migrated into the practical language**
+
+The current [`develop.arti`](https://github.com/dchichkov/progp/blob/7354018/develop.arti?utm_source=chatgpt.com) is:
+
+```
+(defprog develop [program judge edit fuel]
+  (let [evidence (judge program)]
+    (if (nil? evidence)
+      program
+      (if (positive? fuel)
+        (develop (edit program evidence)
+                 judge edit (dec fuel))
+        (out-of-fuel evidence)))))
+```
+
+This is almost exactly the semantics of `abstract/prog.hy`.
+
+There is no special assumption about what is being developed. The subject might be a function, another developer, a policy, or a stored revision.
+
+Then the same abstraction participates in [`evolve-project.arti`](https://github.com/dchichkov/progp/blob/7354018/evolve-project.arti?utm_source=chatgpt.com):
+
+```
+(defprog evolve
+  [incumbent develop discover judge edit search fresh activate]
+
+  (let [candidate (develop incumbent judge edit 2)
+        result (discover incumbent [candidate] search fresh)]
+    (activate incumbent (get result 0))
+    result))
+```
+
+This is precisely the migration we discussed: discover a computational pattern in `abstract/`, then express it in the practical system.
+
+I would continue using this approach.
+
+### **2.3. The parallel harness is now real Articoder**
+
+Previously, the parallel search example was executable in host Hy but not expressible in the language available to the model.
+
+Now [`search.arti`](https://github.com/dchichkov/progp/blob/7354018/search.arti?utm_source=chatgpt.com) contains:
+
+```
+(defprog search [program goal n worker judge]
+  (best
+    (pmap (fn [branch] (worker branch goal))
+          (fork program n))
+    judge))
+```
+
+This is excellent.
+
+And it is not simply a demonstration: the project coder can receive a model-generated plan containing these operations and apply them to independent Git repositories.
+
+There is also a conformance test exercising a 128-candidate search, and an integration test for a model-submitted two-fork project plan.
+
+The current host uses eight worker threads, and project plans have separate limits on provider calls and development milestones. Consequently, this is not yet a demonstration of 128 simultaneous autonomous developers. But the **language expression is independent of those implementation limits**, which is what matters at this stage.
+
+### **2.4. Integration and review are becoming compositional**
+
+[`integrate.arti`](https://github.com/dchichkov/progp/blob/7354018/integrate.arti?utm_source=chatgpt.com):
+
+```
+(defprog integrate [base left right review activate]
+  (let [candidate (merge left right)]
+    (if (review (diff base candidate))
+      (activate base candidate)
+      base)))
+```
+
+This is another very good example.
+
+The repository now supports:
+
+- Structural differences between program forms.
+- Guarded subtree replacements.
+- Merging independent modifications.
+- Two-parent revision ancestry.
+- Conflict reporting.
+- Review before activation.
+- Independent evaluation during activation.
+
+The [integration test](https://github.com/dchichkov/progp/blob/7354018/test_prog_merge.hy?utm_source=chatgpt.com) exercises a declined review, successful integration, conflicting edits, and persistence across reopening the store.
+
+A conventional software-development operation has become a small program operating on other programs.
+
+This is much closer to the original vision.
+
+## **3. The practical harness is now developing itself**
+
+This is probably the most consequential improvement.
+
+The production project coder now reads [`project-strategy.arti`](https://github.com/dchichkov/progp/blob/7354018/project-strategy.arti?utm_source=chatgpt.com):
+
+```
+(defprog develop [files]
+  (baseline! files)
+
+  (let [found (recall (goal) files milestones)]
+    (if found (select! found) (select!)))
+
+  (review!
+    (if (submitted-plan?)
+        (execute-plan)
+        (do (prove-gap!) (verified-patch!)))))
+```
+
+The project coder's development strategy is no longer entirely hardcoded in its host implementation.
+
+It is an inspectable and replaceable form.
+
+The experiment in [`harness_evolution.hy`](https://github.com/dchichkov/progp/blob/7354018/harness_evolution.hy?utm_source=chatgpt.com) develops this strategy, evaluates its successor on Git projects, activates the winner and uses it for another repair.
+
+### **Actual project-developer evolution**
+
+**Incumbent developer**
+
+Always asks the model to select a milestone
+
+Articoder modifies the strategy form
+
+**Candidate developer**
+
+Reuses a known milestone when the goal and available files match
+
+Paired trials and independent activation gate
+
+**Deployed developer**
+
+The next Git repair uses the selected revision
+
+The [recorded experiment](https://github.com/dchichkov/progp/blob/7354018/doc/developing-the-harness.md?utm_source=chatgpt.com) reports:
+
+| Task                                    | Incumbent model calls | Successor |
+| --------------------------------------- | --------------------- | --------- |
+| Familiar goal and file                  | 4                     | 3         |
+| Familiar goal, different initial defect | 4                     | 3         |
+| Unfamiliar goal and file                | 4                     | 4         |
+| Familiar goal, required file absent     | 4                     | 4         |
+
+### **But there is an important qualification**
+
+The experiment demonstrates **self-modification and deployment**, not yet autonomous discovery of generally better development strategies.
+
+The model is explicitly instructed to implement an exact-goal shortcut with a known milestone. The paired strategy comparisons use deterministic fixtures, although the strategy edit and subsequent repair can use live inference.
+
+The improvement is closer to adding procedural memory than discovering a new development algorithm.
+
+That's entirely fine for an initial experiment. The mechanism is the interesting result.
+
+For a stronger next experiment, I would give the developer only an objective and a collection of development traces, rather than tell it what optimization to implement.
+
+## **4. The acceptance-witness experiment is also interesting**
+
+The newest development policy is [`witness.arti`](https://github.com/dchichkov/progp/blob/7354018/witness.arti?utm_source=chatgpt.com):
+
+```
+(defprog witness [prior]
+  (let [proof (if prior (check! prior) None)]
+    (if (none? proof)
+      (retry (fn [] (check! (request!))))
+      proof)))
+```
+
+Essentially, the coder remembers how it previously demonstrated a bug. If the same goal recurs, it can reuse the acceptance test rather than ask the model to generate another one.
+
+The host still verifies that the old test actually fails on the new starting revision. If it doesn't, the developer requests a fresh test.
+
+This is a good example of **development processes acquiring reusable procedural knowledge**.
+
+### **Repository-reported acceptance-witness experiments**
+
+Model requests across four repairs per strategy in each experiment
+
+**Initial experiment**
+
+Fresh tests
+
+**17**
+
+Reuse tests
+
+**12**
+
+**Independent repeat**
+
+Fresh tests
+
+**16**
+
+Reuse tests
+
+**12**
+
+Reduction in requests
+
+# **27.3%**
+
+Repairs passing checks
+
+# **16/16**
+
+Source: doc/acceptance-witness.md. Reported live results, not independently reproduced.
+
+The [experimental methodology](https://github.com/dchichkov/progp/blob/7354018/doc/acceptance-witness.md?utm_source=chatgpt.com) is improving too: paired tasks, independent repeats, withheld verification, separate activation checks, and another task using the deployed policy.
+
+I particularly like that both acceptance-test generation and patch generation now use the same checked retry policy.
+
+[`edit-retry.arti`](https://github.com/dchichkov/progp/blob/7354018/edit-retry.arti?utm_source=chatgpt.com):
+
+```
+(defprog edit-retry []
+  (let [patch (attempt!)]
+    (if (none? patch)
+        (attempt!)
+        patch)))
+```
+
+This is exactly how abstractions should emerge through practical use.
+
+However, the current `witness` example still concerns recurring contracts and previously available tests. It does not yet learn how to construct better tests for novel problems.
+
+## **5. The live execution experiment is a major milestone**
+
+I was pleasantly surprised by this part.
+
+[`live-world.arti`](https://github.com/dchichkov/progp/blob/7354018/live-world.arti?utm_source=chatgpt.com) is now:
+
+```
+(defprog live-world [reading]
+  (tick!)
+
+  (let [clamped (mark! "clamp" (need "clamp" reading))
+        adjusted (mark! "offset" (need "offset" clamped))]
+    (mark! "reuse" (need "clamp" adjusted))))
+```
+
+This is almost exactly the experiment I requested in the original review.
+
+The application:
+
+1. Performs a nonrepeatable action.
+2. Encounters a missing capability.
+3. Suspends with its execution context intact.
+4. Invokes the developer to implement the capability.
+5. Tests and activates the implementation.
+6. Continues execution.
+7. Encounters another missing capability.
+8. Uses an improved developer to implement that capability.
+
+### **One application invocation**
+
+1. **Execute&#x20;**`tick!`
+
+   One nonrepeatable simulated effect
+2. **Suspend at&#x20;**`need clamp`
+
+   Develop, evaluate and activate clamp
+3. **Resume → result 10**
+4. **Suspend at&#x20;**`need offset`
+
+   Develop and deploy a successor to the developer itself
+5. **Successor develops offset**
+6. **Resume → result 13**
+
+   Subsequent clamp invocation reuses installed code
+7. **Task completes → result 10**
+
+   Original tick occurred exactly once
+
+The implementation in [`prog_eval.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_eval.hy?utm_source=chatgpt.com#L344-L388) genuinely saves the evaluator's execution state. It is no longer replaying an entire function from its entry point.
+
+That distinction is fundamental.
+
+The [live experiment documentation](https://github.com/dchichkov/progp/blob/7354018/doc/live-development.md?utm_source=chatgpt.com) reports that the first subscription-backed task used 12 model calls, including developer evolution, and that two subsequent tasks reused the installed skills with zero model calls.
+
+The subsequent invocations still yield through `need` and resolve active revisions, but they no longer require synthesis.
+
+**This is the first convincing end-to-end representation of our original just-in-time-codegen idea.**
+
+## **6. Process recovery and experimental execution**
+
+The new checkpoint implementation is considerably more sophisticated than the previous call-entry replay.
+
+The [checkpoint recovery test](https://github.com/dchichkov/progp/blob/7354018/test_checkpoint_world.hy?utm_source=chatgpt.com#L33-L69) is designed to:
+
+- Save a suspended application.
+- Kill the owning process using `SIGKILL`.
+- Start another interpreter.
+- Restore the application.
+- Compare its result and effect history with uninterrupted execution.
+- Reject a second recovery of the same checkpoint.
+
+That is a meaningful acceptance test, not merely a test that serialization returns some data.
+
+There is also a [preview mechanism](https://github.com/dchichkov/progp/blob/7354018/live_preview.hy?utm_source=chatgpt.com) that compares two implementations using copies of the same checkpoint.
+
+```
+(defprog compare [base candidate]
+  [(trial base) (trial candidate)])
+```
+
+This is particularly relevant to the original robotics motivation.
+
+Imagine pausing a robot's task, experimenting with two alternative behaviors in simulated copies of its environment, selecting one, and continuing the original task.
+
+The current integer-world experiment is a primitive version of that.
+
+### **What remains limited**
+
+The durable checkpoint currently supports a single root frame at a direct host call, with restricted serializable state. Nested closures and arbitrary caller frames are not supported by the persistence codec, even though in-memory suspension supports checked call stacks.
+
+Recovery is also single-use. A crash after claiming the checkpoint can require operator intervention.
+
+These limitations are explicitly documented, which is good. I would not mistake them for general durable process semantics yet.
+
+## **7. Where I think the next architectural problem lies**
+
+Our recent discussion about **Program Processing versus Process Processing** is particularly timely.
+
+The repository now contains most of the ingredients of processes.
+
+But look at where these ingredients live:
+
+| Process concept      | Current implementation                             |
+| -------------------- | -------------------------------------------------- |
+| Execution            | `_Closure` and evaluator frames in `prog_eval.hy`  |
+| Suspension           | `Suspension`                                       |
+| Durable continuation | `prog_checkpoint.hy`                               |
+| Process history      | Checkpoint records, activity journals, Git history |
+| Communication        | Mailboxes and agent identities                     |
+| Parallel activity    | `pmap` and worker threads                          |
+| Development          | `develop.arti`                                     |
+| Evaluation           | `discover.arti`, judges and trial callbacks        |
+| Supervision          | Legacy checked agent interpreter                   |
+| Deployment           | `Space.activate`                                   |
+| Process recovery     | Specialized checkpoint driver                      |
+
+These are increasingly powerful, but they are not yet manifestations of one abstraction.
+
+For example, a reviewer waiting for another agent's response and an application waiting for a missing function are currently different mechanisms.
+
+Conceptually, both are computations waiting for a result.
+
+```
+(need "clamp" reading)
+```
+
+and:
+
+```
+(await (review candidate))
+```
+
+Both should be able to suspend their enclosing computation, retain context, receive evidence, and continue.
+
+Likewise:
+
+```
+(await (trial candidate))
+```
+
+could represent an experiment that runs for several seconds or several days.
+
+The duration shouldn't fundamentally change the computational abstraction.
+
+### **An opportunity to generalize&#x20;**`Need`
+
+The current `Need` and `Suspension` implementation might already be the seed of a more general effect and process model.
+
+Rather than inventing another large subsystem, I would investigate whether the following could share the same mechanism:
+
+| Request                      | Possible handler                       |
+| ---------------------------- | -------------------------------------- |
+| `(need skill args)`          | Retrieve or develop an implementation  |
+| `(request-review candidate)` | Launch a review process                |
+| `(receive pattern)`          | Wait for matching mail                 |
+| `(trial candidate)`          | Execute an experimental process        |
+| `(model prompt)`             | Invoke an inference process            |
+| `(debug execution)`          | Inspect and intervene in a computation |
+
+This is conceptually related to **algebraic effects and effect handlers**.
+
+A computation expresses a request. A surrounding program determines how that request is handled. The handler can supply a result, initiate another computation, or develop the missing operation.
+
+That gives a considerably more general interpretation to what the live development prototype has already implemented.
+
+**The next step might not be more program-processing operations. It might be discovering that many existing operations are manifestations of the same process semantics.**
+
+## **8. Where the implementation is still fragmented**
+
+### **8.1. There are still multiple evaluators**
+
+The new `defprog` evaluator is excellent, but it hasn't replaced the older execution models.
+
+The repository now effectively has:
+
+| Execution system                  | Current role                                |
+| --------------------------------- | ------------------------------------------- |
+| Native Hy                         | Host infrastructure and abstract examples   |
+| `programs.hy`                     | Original scalar repair language             |
+| `agent_forms.hy`                  | Original restricted agent interpreter       |
+| `prog_eval.hy`                    | General checked program-processing language |
+| Project-specific response parsers | Model interaction protocols                 |
+
+The new implementation solves the original expressivity problem, but partly by adding another interpreter.
+
+That is reasonable during migration.
+
+I would now start migrating the old `defagent` functionality into ordinary `defprog` programs and reusable capabilities.
+
+In particular, `(mail)`, `(issues)`, `(progress)`, and supervisor behavior should not need special implementations in a separate agent compiler.
+
+The eventual distinction between `defprog` and `defagent` should be a library convention, if it exists at all.
+
+### **8.2. A stored program is not entirely equivalent to an ordinary function**
+
+There is a subtle implementation distinction in the new evaluator.
+
+The VM recognizes its internal `_Closure` type and evaluates calls using explicit return frames. A stored `Revision`, however, is a callable wrapper around such a closure.
+
+Consequently, invoking a `Revision` as an ordinary capability can cross a host-call boundary. A suspended skill uses `revision.runner` explicitly to avoid that boundary.
+
+See [`prog_store.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_store.hy?utm_source=chatgpt.com#L43-L55) and [`prog_eval.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_eval.hy?utm_source=chatgpt.com#L366-L383).
+
+This is worth fixing conceptually, not just operationally.
+
+If a stored program is supposed to be an elementary value, it should have the same application and continuation semantics as a directly constructed program.
+
+Similarly, lexical functions can be passed and returned, but nested closures do not currently have a complete independent source representation suitable for versioning.
+
+I'd make **uniform semantics of program values** a conformance target.
+
+### **8.3. Parallel program transformation is still backend-dependent**
+
+The new `Space` supports cheap forks of immutable revision handles.
+
+But SQLite operations are explicitly restricted to their owner thread, while `pmap` executes workers on separate threads.
+
+This means a parallel map of pure evaluations works, and Git-backed workers can develop independent repositories. However, parallel workers cannot freely invoke the same `Space` object's editing and committing operations.
+
+The relevant implementations are in [`prog_store.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_store.hy?utm_source=chatgpt.com#L74-L131) and [`prog_search.hy`](https://github.com/dchichkov/progp/blob/7354018/prog_search.hy?utm_source=chatgpt.com).
+
+Again, I wouldn't prioritize optimization. A sequential implementation would be fine initially.
+
+The important question is whether the following expression has well-defined semantics regardless of where the program is stored:
+
+```
+(pmap
+  (fn [p] (develop p judge edit fuel))
+  (fork program 128))
+```
+
+That should eventually be true.
+
+### **8.4. The meaning of a revision is incomplete**
+
+Revision identities incorporate source, signatures and ancestry.
+
+They do not generally incorporate the identities or versions of the host capabilities used by that source.
+
+For example:
+
+```
+(defprog develop [form judge]
+  (prog form judge shift 2))
+```
+
+may have the same revision identity even if the implementation of `shift` changes.
+
+The checkpoint codec similarly validates the shape and names of capabilities, but not their behavioral identity.
+
+For a self-developing language, this is important. A stored program should reproduce the behavior that was evaluated, not merely reproduce its source text.
+
+I would investigate two concepts:
+
+- A program as a form with a versioned environment of definitions.
+- A process as a running instance with a pinned program, state and capabilities.
+
+That would also clarify what it means to deploy a new version into an existing process.
+
+## **9. Specific correctness and architecture findings**
+
+These are source-level findings that I'd give to Articoder as concrete problems to investigate.
+
+| Priority | Finding                                                                                                                   |
+| -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| High     | Stored revisions and direct checked closures do not have entirely uniform suspension semantics.                           |
+| High     | Revision identity does not pin the complete executable dependency environment.                                            |
+| High     | Actual project CI still requires macOS `sandbox-exec`, blocking the intended Linux/Isaac environment.                     |
+| High     | The general program store accepts source through a different reader path than the checked evaluator.                      |
+| Medium   | Preview promotion verifies candidate evaluation but lacks a general programmable comparison of complete process outcomes. |
+| Medium   | Review execution and review acceptance remain distinct but inconsistently represented.                                    |
+| Medium   | Persistent continuations cannot yet represent nested checked calls or arbitrary process state.                            |
+| Medium   | Several development strategies still depend on specialized host workflows.                                                |
+
+A few deserve explanation.
+
+**Reader consistency.** `prog_eval.hy` has a bounded, restrictive reader that checks input before invoking the Hy reader. But [`Space.commit`](https://github.com/dchichkov/progp/blob/7354018/prog_store.hy?utm_source=chatgpt.com#L22-L26) also has its own `_read-one` path that calls `hy.read-many` directly before compilation. The checked compiler subsequently validates the resulting form, but the pre-reader restrictions are not uniformly enforced. I would consolidate the source admission paths.
+
+**CI trust.** The sandbox is valuable for isolating candidate code, but the CI result marker is emitted from the same interpreter executing candidate code. The host trusts that marker and the process exit status. For ordinary cooperative development this may be sufficient; for independently verifying potentially adversarial generated programs, it is not a strong evidence boundary.
+
+**Review semantics.** The practical project coder requires a review to occur when `GUIDELINES.md` is present. However, a low review score does not itself prevent publication. Meanwhile, `integrate.arti` treats review as an explicit acceptance decision. Both policies can be valid, but Articoder should make the difference expressible rather than implicit.
+
+**Witness provenance.** The witness loader checks the reported patch against Git ancestry and contents, and reruns the recovered test. These are useful safeguards. But I did not find an explicit signature verification in `load-witness`, despite documentation describing prior signed repairs. If signature provenance is meant to be part of acceptance, that needs enforcement.
+
+**Preview semantics.** A candidate can pass its skill evaluator yet change the overall continuation in undesirable ways. The preview records both outcomes, but promotion checks that simulation succeeded and evaluation passed; it does not itself apply a general comparator to the two complete outcomes. I'd allow an ordinary Articoder judge to determine whether the behavioral difference is desirable.
+
+These are not reasons to abandon the architecture. Most are consequences of the abstractions becoming powerful enough that their semantics now matter.
+
+## **10. How far has the project moved toward self-hosting?**
+
+The repository continues to grow quite rapidly.
+
+### **Repository size across reviews**
+
+Tracked file contents, excluding Git history
+
+Initial prototype
+
+**76 KB**
+
+First review
+
+**564 KB**
+
+Abstract process added
+
+**626 KB**
+
+Current revision
+
+**924 KB**
+
+But unlike during my first review, the growth is now accompanied by a substantial increase in expressive power.
+
+| Category                    | Previous review | Current |
+| --------------------------- | --------------- | ------- |
+| Tracked files               | 104             | 165     |
+| Implementation and examples | 314 KB          | 490 KB  |
+| Tests                       | 173 KB          | 267 KB  |
+| `.arti` files               | 5               | 18      |
+
+The increase in actual Articoder programs is encouraging.
+
+I wouldn't penalize the repository for needing a VM, checkpoint codec, storage layer, model transports and test infrastructure. These are legitimate implementation requirements.
+
+Instead, I would distinguish complexity of **mechanism** from complexity of **strategy**.
+
+### **What should migrate into Articoder?**
+
+**Development strategy — increasingly mutable**
+
+Planning, search, context selection, debugging, reviews, evaluation, learning, deployment policy
+
+**General program and process semantics**
+
+Application, composition, effects, continuations, identity, versioning
+
+**Host mechanisms**
+
+Storage, scheduling, Git objects, model transports, sandboxing, devices
+
+The upper layer is beginning to migrate successfully.
+
+The largest remaining area is `project_agent.hy`, now approximately 38 KB. Its editable Lisp strategy orders several major host stages, but most of the internal logic of those stages remains host code.
+
+I would continue decomposing it, not by indiscriminately rewriting Python/Hy into `.arti`, but by identifying independently useful operations on programs and processes.
+
+## **11. The learned-policy experiment**
+
+[`learned_policy.hy`](https://github.com/dchichkov/progp/blob/7354018/learned_policy.hy?utm_source=chatgpt.com) introduces another promising direction.
+
+A lookahead teacher supplies examples of how to move along an integer line. Articoder searches 25 candidate policies, evaluates them on fresh episodes, and activates a cheaper policy.
+
+The teacher searches possible future actions. The retained policy can implement the simpler rule directly.
+
+This is a small but relevant demonstration of **procedural consolidation**.
+
+It is not yet neural-network distillation, reinforcement learning, or a general robot-learning system. It is essentially finite symbolic hypothesis search using teacher demonstrations.
+
+Nevertheless, it establishes an important property of the language:
+
+The same development and selection machinery can compare programs representing entirely different implementation strategies.
+
+Eventually, those candidates could be Python programs, VLA-backed behaviors, PyTorch policies or optimization routines.
+
+I'd preserve this experiment as a minimal reference.
+
+## **12. What I would add to&#x20;**`abstract/`**&#x20;now**
+
+Interestingly, the implementation has begun to move ahead of the abstract layer.
+
+`abstract/prog.hy`, `abstract/process.hy` and `abstract/mail.hy` remain useful, but they don't yet express the new general continuation and experimental execution semantics.
+
+Given our recent discussion, I would introduce an abstract experiment around `proc`.
+
+Not a large implementation. Not another interpreter. Just enough to describe the semantics of an ongoing computation.
+
+Perhaps:
+
+\\[ \operatorname{step}(p,e)\rightarrow(p',o) \\]
+
+where \\(p\\) is a process, \\(e\\) an incoming event or result, \\(p'\\) its successor state, and \\(o\\) the newly emitted observations or requests.
+
+A process might produce one of:
+
+```
+(done value)
+
+(failed evidence)
+
+(await request continuation)
+```
+
+The last form is especially important. It says the computation needs something before it can proceed.
+
+Then, abstractly, debugging, review, experimentation and synthesis could all become handlers of requests.
+
+A hypothetical development process:
+
+```
+(defprog develop [form judge edit]
+  (let [evidence (await (judge form))]
+    (if (nil? evidence)
+        form
+        (develop
+          (await (edit form evidence))
+          judge
+          edit))))
+```
+
+A review-enhanced development process:
+
+```
+(defprog reviewed [develop reviewer]
+  (fn [form goal]
+    (let [candidate (await (develop form goal))
+          evidence (await (reviewer candidate))]
+      (if (accepted? evidence)
+          candidate
+          (await (develop candidate evidence))))))
+```
+
+Here, `reviewed` is a process combinator. It receives a development strategy and a review strategy and produces a new development strategy.
+
+A debugger could be another such combinator.
+
+The important research question is whether **the same&#x20;**`await`**&#x20;and continuation semantics can accommodate model inference, human review, mail, experiments, development and debugging**.
+
+These examples are proposed semantics, not syntax currently supported by the checked evaluator.
+
+## **13. The next experiment I would prioritize**
+
+I would move beyond the current integer-world demonstration, but still not require Isaac.
+
+Imagine a continuously running application that has a developer, a reviewer and a debugger.
+
+All participants are themselves developable programs and potentially long-lived processes.
+
+The application encounters a deficiency. The developer proposes a candidate. The reviewer asks for an experiment. The experiment takes time, so the review suspends. Meanwhile, another application request arrives.
+
+Then, while the overall development activity remains ongoing, the developer improves the review strategy.
+
+The revised reviewer becomes active for subsequent reviews, without losing the identity and history of the original development process.
+
+That would test several interesting properties simultaneously:
+
+- Processes can receive other processes as subjects.
+- Processes can suspend while waiting for results.
+- A process can participate in the development of another ongoing process.
+- An ongoing process can acquire a new implementation.
+- Development methodology is expressible using process composition.
+
+Crucially, I would try to express this **without adding new workflow-specific compiler cases**.
+
+The existing `Need`, `Suspension`, `mail`, `prog`, `develop`, and `activate` implementations might already be enough to construct the experiment after some generalization.
+
+## **14. Suggested priorities**
+
+I would give the Articoder developers the following research objectives, in roughly this order.
+
+| Priority | Objective                                                 | Acceptance experiment                                                                                               |
+| -------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| P0       | Unify program application                                 | A stored revision, lexical function and directly compiled form have equivalent application semantics.               |
+| P0       | Generalize suspensions into process requests              | Missing skills, model inference and waiting for mail use a shared mechanism.                                        |
+| P0       | Make the development process itself a manipulable process | Compose development, review, debugging and experimental evaluation in ordinary Articoder.                           |
+| P1       | Migrate legacy agents                                     | Express existing supervisors and communicating agents through general programs and process operations.              |
+| P1       | Pin executable environments                               | Reproduce an evaluated program despite subsequent changes to dependencies.                                          |
+| P1       | Improve self-development evidence                         | Let Articoder discover its own harness modifications from broad benchmarks, rather than prescribe the optimization. |
+| P1       | Unify program-space backends                              | The same development expressions work on stored forms and Git-backed programs.                                      |
+| P2       | Introduce a richer stateful world                         | Demonstrate speculative development and ongoing adaptation in a simulator.                                          |
+| P2       | Introduce learned implementations                         | Generalize the symbolic distillation example to actual model or policy training.                                    |
+
+I would not prioritize inference costs, parallel scaling or latency optimization just yet. As you said earlier, those are optimizations. The semantics should come first.
+
+## **15. Overall assessment**
+
+My updated subjective assessment:
+
+| Dimension                           | Previous assessment | Now  |
+| ----------------------------------- | ------------------- | ---- |
+| Abstract kernel                     | 9/10                | 9/10 |
+| Revision and deployment foundations | 8/10                | 9/10 |
+| Experimental methodology            | 7/10                | 8/10 |
+| Coherence of language semantics     | 4/10                | 7/10 |
+| Alignment with original motivation  | 5/10                | 8/10 |
+| Continuous self-programming         | 3/10                | 7/10 |
+| General process processing          | —                   | 4/10 |
+
+These scores assess the research direction and prototype architecture, not production readiness.
+
+The most significant change is that there is now a practical connection between:
+
+```
+(prog form judge edit fuel)
+```
+
+and a running Git development harness which can change its own strategy while participating in the execution of a larger application.
+
+That is a substantial achievement.
+
+### **Verification limitations**
+
+I inspected the latest repository tree, commit history, new interpreters, revision store, practical harness, checkpoint mechanisms, experiment implementations and selected acceptance tests through the GitHub connector.
+
+I could not execute the tests independently: the execution environment still lacks Hy, direct GitHub cloning fails because of network/DNS restrictions, and GitHub reports no Actions runs. Live experiment results above are attributed to the repository's documentation. I focused on `main` and did not exhaustively review every experimental branch. No repository modifications were made.
+
+## **Feedback I would give Articoder itself**
+
+The latest changes are a substantial improvement. Continue developing Articoder from within Articoder.
+
+The general checked evaluator, callable revisions, higher-order development programs, structural integration, self-deploying project strategy, and live continuation experiments are particularly promising.
+
+The next question is whether Program Processing should generalize into Process Processing.
+
+An ongoing development activity is not merely a program form. It has identity, state, history, interactions, observations, participants and continuations. Its implementation may change without terminating the activity.
+
+Investigate whether missing-function resolution, model inference, debugging, review, communication, experimental evaluation and deployment can be expressed using a common set of process operations.
+
+The existing Need and Suspension mechanisms may provide the foundation. Avoid introducing another collection of specialized workflows. Instead, discover general semantics that make several existing implementations simpler.
+
+Preserve the abstract prog, judge, edit, fuel, and process examples. Extend the abstract experiments to clarify process composition, waiting, continuation and development of ongoing processes.
+
+Continue migrating the practical development harness into ordinary, inspectable, transformable Articoder forms. Gradually unify the legacy agent evaluator and the new program evaluator.
+
+The goal is not merely to produce programs that develop programs. It is to express processes that participate in, observe, and develop other processes — including themselves — while those processes remain alive.
+
+Non mare coquimus; saxa liquefacimus.
+
+I think the new terminology is increasingly justified.
+
+`prog`**&#x20;develops forms.&#x20;**`proc`**&#x20;could develop ongoing computation.**
+
+The repository has now implemented enough of the former that we can meaningfully investigate the latter, rather than just speculate about it.
