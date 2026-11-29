@@ -2045,3 +2045,255 @@ I think the new terminology is increasingly justified.
 `prog`**&#x20;develops forms.&#x20;**`proc`**&#x20;could develop ongoing computation.**
 
 The repository has now implemented enough of the former that we can meaningfully investigate the latter, rather than just speculate about it.
+
+
+- [ ] **a budget should be a first-class property of a process, rather than of a program**. The same program can be executed with different resources, and an ongoing process can decide how to distribute its resources among the processes it creates.
+
+I would start with a multidimensional budget, without attempting to convert everything into dollars or some universal unit of computation.
+
+## **1. Elementary resource dimensions**
+
+| Resource       | Unit           | Meaning                               |
+| -------------- | -------------- | ------------------------------------- |
+| `tokens`       | Tokens         | Aggregate LLM inference consumption   |
+| `wall-seconds` | Seconds        | Elapsed time available to the process |
+| `cpu-seconds`  | Core-seconds   | Aggregate CPU execution time          |
+| `gpu-seconds`  | Device-seconds | Aggregate GPU allocation time         |
+| `memory`       | Bytes          | Maximum concurrent RAM usage          |
+| `gpu-memory`   | Bytes          | Maximum concurrent VRAM usage         |
+
+Tokens could optionally be subdivided into input, cached input, output and reasoning tokens, where reported. GPU consumption could be accounted for separately by device type.
+
+But I'd keep the initial abstraction simple and extensible.
+
+```
+(budget
+  :tokens       1000000
+  :wall-seconds 600
+  :cpu-seconds  10000
+  :gpu-seconds  100000)
+```
+
+There should be no implied exchange rate between these resources. A process might have effectively unlimited GPU compute but only ten seconds to produce a result.
+
+Also, for externally hosted models, GPU consumption will generally be unknown. We should record that as unknown, rather than inventing a conversion from tokens.
+
+## **2. Budgets are inherited by subprocesses**
+
+This is particularly important for Articoder.
+
+Consider:
+
+```
+(with-budget
+  (budget :tokens 1000000 :wall-seconds 600)
+
+  (pmap
+    (fn [p] (develop p judge edit))
+    (fork program 128)))
+```
+
+All 128 development processes should draw from the same enclosing budget unless the parent explicitly partitions it.
+
+They should not each receive one million tokens.
+
+**Parent development process**
+
+# **1,000,000 tokens**
+
+600-second deadline
+
+Development
+
+**600,000**
+
+tokens
+
+Evaluation
+
+**300,000**
+
+tokens
+
+Review
+
+**100,000**
+
+tokens
+
+Illustrative allocation. Alternatively, all three processes could compete for a shared budget.
+
+A subprocess can receive a smaller budget, but it cannot enlarge the budget granted by its parent.
+
+Unused allocations can be returned.
+
+This also applies recursively to agents developing other agents, including agents modifying their own development strategies.
+
+## **3. Wall time is fundamentally different**
+
+Tokens, CPU-seconds and GPU-seconds are additive across subprocesses. Wall time is not.
+
+If eight processes each occupy one GPU for ten seconds concurrently, they consume:
+
+| Resource     | Consumption |
+| ------------ | ----------- |
+| Wall-seconds | 10          |
+| GPU-seconds  | 80          |
+
+Consequently, I would represent wall time internally as an inherited deadline.
+
+A process suspended while waiting for review consumes no CPU execution time while idle, but its wall-time deadline continues approaching. Its GPU allocation might or might not remain occupied.
+
+This distinction becomes important once review, debugging, experimentation and development are potentially long-lived processes.
+
+## **4. Budget allocation is itself a program**
+
+This is where things become interesting.
+
+We should not hardcode how a coding harness distributes its compute. That strategy should itself be subject to development.
+
+```
+(defprog develop [form judge edit]
+  (let [candidates
+        (with-budget
+          (fraction (remaining) 0.7)
+          (pmap edit (fork form 32)))]
+
+    (best candidates judge)))
+```
+
+Another developer might allocate resources progressively:
+
+```
+(defprog search [form judge edit]
+  (let [population (fork form 128)]
+    (-> population
+        (develop-with-small-budget edit)
+        (select-best 16 judge)
+        (develop-with-larger-budget edit)
+        (best judge))))
+```
+
+Successive halving, evolutionary search, adaptive compute allocation, RL training, speculative debugging — all of these are different programs governing the allocation of resources.
+
+The allocation strategy can itself be developed:
+
+```
+(prog allocation-strategy
+      development-benchmark
+      edit
+      fuel)
+```
+
+**Learning how to spend compute effectively becomes another instance of program processing.**
+
+## **5. Budget exhaustion is a process event**
+
+I wouldn't necessarily terminate a process when it exhausts its budget.
+
+It might instead suspend and report:
+
+```
+(exhausted
+  :resource tokens
+  :consumed 1000000
+  :pending continuation
+  :evidence partial-results)
+```
+
+The enclosing process could then decide to:
+
+- Accept the best available result.
+- Allocate additional resources, if authorized.
+- Suspend development until more resources become available.
+- Replace the development strategy.
+- Delegate the remaining work to another process.
+
+This fits naturally with the existing `Need` and `Suspension` mechanisms.
+
+A process could even explicitly request additional resources:
+
+```
+(need :budget
+  (budget :tokens 50000)
+  "Two promising candidates remain unevaluated.")
+```
+
+The authority to grant that request belongs to an enclosing process or the runtime, not to the process making the request.
+
+## **6. Budget, usage and fuel are distinct**
+
+I'd preserve the existing `fuel` nomenclature in `abstract/prog.hy`, but distinguish three concepts.
+
+| Concept  | Meaning                                         |
+| -------- | ----------------------------------------------- |
+| `fuel`   | Logical steps allowed in a particular algorithm |
+| `budget` | Resources authorized for a process              |
+| `usage`  | Resources actually consumed                     |
+
+For example:
+
+```
+(with-budget (budget :tokens 100000 :wall-seconds 60)
+  (prog form judge edit 10))
+```
+
+Here the algorithm may perform at most ten edits, independently of its token and time allowances.
+
+The current `prog_eval.hy` also has instruction-level fuel, which serves a different purpose: bounding evaluator execution. I'd retain that as a runtime safeguard.
+
+## **7. Resource consumption as an observation**
+
+Every process should make its consumption inspectable.
+
+```
+(usage process)
+(budget process)
+(remaining process)
+```
+
+Ideally, usage can be attributed hierarchically:
+
+```
+(usage process :by-subprocess)
+(usage process :by-revision)
+(usage process :by-operation)
+```
+
+This would make it possible for a developer to discover that its reviewer consumes more tokens than its editor, or that an experimental strategy spends most of its GPU time evaluating unpromising candidates.
+
+This information is valuable not merely for accounting, but as evidence for subsequent development.
+
+## **8. The minimal abstraction**
+
+I would aim for something close to:
+
+```
+(run form args
+  :budget (budget :tokens 1000000
+                  :wall-seconds 600
+                  :cpu-seconds 10000
+                  :gpu-seconds 1000))
+```
+
+With elementary operations:
+
+| Operation     | Semantics                          |
+| ------------- | ---------------------------------- |
+| `budget`      | Describe resource limits           |
+| `with-budget` | Establish a resource scope         |
+| `usage`       | Observe consumption                |
+| `remaining`   | Inspect remaining resources        |
+| `allocate`    | Reserve resources for a subprocess |
+
+The runtime enforces the limits, accounts for descendant consumption, and reserves resources for concurrent operations before admitting them. Exact enforcement depends on the execution backend; remote resource consumption may only be available retrospectively.
+
+These are proposed semantics, not existing Articoder APIs.
+
+There is a deeper reason I think this belongs in the language.
+
+Traditional programs implicitly assume that computational resources are available until they terminate. **An agentic process must reason about its own computation as a resource-consuming activity.**
+
+And since Articoder processes can transform their own development strategies, they should also be able to transform the strategies by which they allocate their computational resources.
+
+I would therefore make **resource-bounded computation** one of the foundational properties of `proc`, alongside identity, state, history, communication and continuation.
