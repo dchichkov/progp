@@ -40,6 +40,25 @@ The writer applies the remaining gap to its own source, changing `(min gap 1)` t
 
 `advance!` runs the active development form on itself and deploys the successor when an independent guard accepts it. The example increases its own fuel from one edit to two, then uses the new active form to solve a goal that takes two edits.
 
+## One process runs while another waits
+
+From this directory, with Hy installed, run:
+
+```sh
+python -B -m hy process.hy
+```
+
+After the development demo, the script prints:
+
+```text
+first waiting ('score', 4)
+second done 18
+first done 8
+third failed score declined
+```
+
+In `(waiting request continuation)`, the continuation is a function saved for later, not shown in the trace. The host calls the second process's continuation before touching the first's. A reply produces `(done value)`; in this example, `None` declines the request and produces `(failed evidence)`. No scheduler or practical VM is needed.
+
 ## A goal arrives by mail
 
 A selection pairs a mailbox with a Lisp pattern. When a message arrives, the subscription replays that selection from its cursor into the recipient’s context. The judge can take its goal from that context.
