@@ -170,7 +170,7 @@ class HeldOut(unittest.TestCase):
           `(edits (replace ~filename ~(get task "before") ~(get task "after")))
           '(review "The repair preserves the caller's input and asserts the missing behavior." 8)))
 
-(defn publish [out repo base task role pin repeat provider-factory [witness-from None]]
+(defn publish [out repo base task role pin repeat provider-factory [witness-from None] * [row-budget None]]
   (setv begin (time.monotonic) allowance (CallBudget max-requests)
         witness (= pin.program "witness")
         branch (if (and witness (is repeat None)) role f"{role}-{repeat}")
@@ -183,7 +183,7 @@ class HeldOut(unittest.TestCase):
   (when witness
     (.update row {"backend" backend "actor" actor "sha256" (digest pin.source)
                   "prior_report" (when witness-from (str witness-from))}))
-  (try
+  (defn run-publication []
     (setv delegate (if provider-factory (provider-factory) (fixture-model task)))
     (defn invoke [request-policy prompt]
       (.reserve allowance)
@@ -221,7 +221,18 @@ class HeldOut(unittest.TestCase):
         (setv (get row "error")
           (if witness "Publication did not match the pinned witness policy, base, and branch commit."
                       "Publication did not match the pinned base and strategy."))
-      True (setv (get row "status") "published" (get row "commit") commit))
+      True (setv (get row "status") "published" (get row "commit") commit)))
+  (try
+    (if (is row-budget None)
+      (run-publication)
+      (do
+        (import run_budget :as budget)
+        (setv [tokens seconds] row-budget)
+        (with [_scope (if (is (.get budget.active) None)
+                        (budget.run-budget tokens seconds)
+                        (budget.allocate tokens :seconds seconds))]
+          (budget.time-limit)
+          (run-publication))))
     (except [error Exception] (setv (get row "error") f"{(. (type error) __name__)}: {error}")))
   (setv (get row "public_seconds") (- (time.monotonic) begin)
         (get row "seconds") (get row "public_seconds"))
@@ -458,7 +469,8 @@ class HeldOut(unittest.TestCase):
   {"rule" "Count any run without an independent pass as a failure. Prefer fewer failures, then fewer serial requests on jointly passing task/repeat pairs. Keep the incumbent on a calibration tie; if nominated, it is compared with itself on the held-out family."
    "folds" folds})
 
-(defn study [store out repeats provider-factory]
+(defn study [store out repeats provider-factory * [row-budget None]]
+  "Optionally limit each publication to #(tokens seconds), excluding independent verification."
   (setv [pins sources] (read-strategies store) task-list (tasks) repos {} rows []
         report {"store" (str store) "strategies" sources "repeats" repeats
                 "mode" (if provider-factory "live" "fixture")
@@ -478,7 +490,8 @@ class HeldOut(unittest.TestCase):
   (for [task task-list repeat (range 1 (+ repeats 1))
         role (if (% repeat 2) roles (reversed roles))]
     (setv [repo base] (get repos (get task "name")))
-    (.append rows (publish out repo base task role (get pins role) repeat provider-factory))
+    (.append rows (publish out repo base task role (get pins role) repeat provider-factory
+                    #** (if (is row-budget None) {} {"row_budget" row-budget})))
     (save-report out report))
   (setv by-name (dfor task task-list (get task "name") task))
   (for [row rows]
@@ -499,7 +512,13 @@ class HeldOut(unittest.TestCase):
   (.add-argument cli "--store" :required True :type Path)
   (.add-argument cli "--out" :required True :type Path)
   (.add-argument cli "--repeats" :type int :default 2)
+  (.add-argument cli "--row-tokens" :type int :help "Token grant per publication (both modes).")
+  (.add-argument cli "--row-seconds" :type int :help "Optional wall-time limit for a --row-tokens grant, in seconds.")
   (setv args (.parse-args cli) store (.resolve args.store) out (.resolve args.out) factory None)
+  (when (and (is-not args.row-seconds None) (is args.row-tokens None))
+    (.error cli "--row-seconds requires --row-tokens."))
+  (when (any (gfor limit [args.row-tokens args.row-seconds] :if (is-not limit None) (<= limit 0)))
+    (.error cli "Row limits must be positive integers."))
   (when (< args.repeats 2) (.error cli "--repeats must be at least 2."))
   (when args.live
     (import subscription [subscription-client])
@@ -515,7 +534,8 @@ class HeldOut(unittest.TestCase):
             (get os.environ "GIT_CONFIG_NOSYSTEM") "1")
       (when args.live
         (setv (get policy "model") "gpt-6.2-sol" (get policy "effort") "high"))
-      (study store out args.repeats factory)
+      (study store out args.repeats factory :row-budget
+             (when (is-not args.row-tokens None) #(args.row-tokens args.row-seconds)))
       (finally
         (os.chdir old-dir)
         (.clear policy)
