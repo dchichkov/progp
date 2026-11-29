@@ -168,9 +168,10 @@
     item))
 
 (defn timing-profile [path * [include-cache-usage False]]
-  "Read model call and CI timings, optionally aggregating complete cache breakdowns."
+  "Read model call and CI timings, optionally aggregating cache tokens and coverage by stage."
   (with [db (closing (open-history path))]
     (setv calls []
+          cache-by-stage {}
           cache-usage {"cached_input_tokens" 0 "uncached_input_tokens" 0
                        "calls_with_cache_usage" 0})
     (for [row (.execute db "SELECT id,started_at,actor,stage,status,seconds AS elapsed_seconds,response
@@ -182,17 +183,22 @@
             (get call "reply_bytes") (if (isinstance source str) (len (.encode source "utf-8")) None)
             (get call "output_tokens") (.get usage "output_tokens"))
       (when include-cache-usage
-        (setv input-tokens (.get usage "input_tokens")
+        (setv coverage (.setdefault cache-by-stage (get call "stage")
+                                    {"total_calls" 0 "calls_without_cache_usage" 0})
+              input-tokens (.get usage "input_tokens")
               cached (.get usage "cached_input_tokens"))
+        (+= (get coverage "total_calls") 1)
         (when (is cached None)
           (setv details (.get usage "input_tokens_details"))
           (when (isinstance details dict)
             (setv cached (.get details "cached_tokens"))))
-        (when (and (is (type input-tokens) int) (is (type cached) int)
-                   (<= 0 cached input-tokens))
-          (+= (get cache-usage "cached_input_tokens") cached)
-          (+= (get cache-usage "uncached_input_tokens") (- input-tokens cached))
-          (+= (get cache-usage "calls_with_cache_usage") 1)))
+        (if (and (is (type input-tokens) int) (is (type cached) int)
+                 (<= 0 cached input-tokens))
+            (do
+              (+= (get cache-usage "cached_input_tokens") cached)
+              (+= (get cache-usage "uncached_input_tokens") (- input-tokens cached))
+              (+= (get cache-usage "calls_with_cache_usage") 1))
+            (+= (get coverage "calls_without_cache_usage") 1)))
       (.append calls call))
     (setv columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1)))
           checks (if columns
@@ -205,7 +211,8 @@
     (setv report {"calls" calls "checks" checks})
     (when include-cache-usage
       (setv (get cache-usage "total_calls") (len calls)
-            (get report "cache_usage") cache-usage))
+            (get report "cache_usage") cache-usage
+            (get report "cache_usage_by_stage") cache-by-stage))
     report))
 
 (defn main []
