@@ -169,7 +169,7 @@
 
 (import contextlib [contextmanager])
 
-(setv _measurement-path (ContextVar "baseline_measurement_path" :default None))
+(setv _measurement-session (ContextVar "baseline_measurement_session" :default None))
 
 (defn [contextmanager] baseline-measurement-session [path]
   "Accumulate baseline timings in a host-owned database separate from job journals."
@@ -180,9 +180,13 @@
       (raise (ValueError "Use a separate database for baseline measurements.")))
     (.execute db "CREATE TABLE IF NOT EXISTS baseline_measurements(
       comparison_id TEXT PRIMARY KEY, check_count INTEGER NOT NULL, cumulative_seconds REAL NOT NULL)"))
-  (setv token (.set _measurement-path path))
-  (try (yield)
-       (finally (.reset _measurement-path token))))
+  (setv session {"path" path}
+        token (.set _measurement-session session))
+  (try
+    (yield)
+    (when (in "error" session)
+      (raise (RuntimeError "Failed to record a baseline measurement.") :from (get session "error")))
+    (finally (.reset _measurement-session token))))
 
 (defn baseline-comparison-id [db signature]
   "Key comparison IDs to this journal without storing the host inputs."
@@ -195,14 +199,17 @@
   (.hexdigest (hmac.new secret (.encode (json.dumps signature)) "sha256")))
 
 (defn record-baseline-measurement [signature seconds]
-  (setv path (.get _measurement-path))
-  (when path
-    (with [db (closing (sqlite3.connect path :timeout 15))]
-      (with [db]
-        (.execute db "INSERT INTO baseline_measurements(comparison_id,check_count,cumulative_seconds)
-                      VALUES (?,1,?) ON CONFLICT(comparison_id) DO UPDATE SET
-                      check_count=check_count+1, cumulative_seconds=cumulative_seconds+excluded.cumulative_seconds"
-                  [(baseline-comparison-id db signature) seconds])))))
+  (setv session (.get _measurement-session))
+  (when (is-not session None)
+    (try
+      (with [db (closing (sqlite3.connect (get session "path") :timeout 15))]
+        (with [db]
+          (.execute db "INSERT INTO baseline_measurements(comparison_id,check_count,cumulative_seconds)
+                        VALUES (?,1,?) ON CONFLICT(comparison_id) DO UPDATE SET
+                        check_count=check_count+1, cumulative_seconds=cumulative_seconds+excluded.cumulative_seconds"
+                    [(baseline-comparison-id db signature) seconds])))
+      (except [err Exception]
+        (setv (get session "error") err)))))
 
 (defn timing-profile [path * [include-cache-usage False] [include-baseline-comparisons False]]
   "Read model and CI timings, with optional cache coverage and baseline comparisons."
