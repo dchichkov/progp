@@ -36,6 +36,15 @@
   "Load a checked strategy shipped with this harness. Callers select additional capabilities."
   (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "usage-review" "retry-supervisor" "fallback-supervisor"]))
     (raise (ValueError "Unknown program library entry.")))
+  (when (and (= name "usage-review") (in "usage-receipts" (or caps {})))
+    ;; Adapt the original actor-scoped capabilities without changing their signatures.
+    (setv receipts (get caps "usage-receipts")
+          prior (get caps "prior-usage-finding")
+          post (get caps "post-usage-finding!")
+          caps (| {"usage-evidence" (fn [] (receipts "edit" "returned" "rejected"))
+                   "prior-review-finding" (fn [_ count] (prior count))
+                   "post-review-finding!" (fn [_ count] (post count))}
+                  caps)))
   (compile-prog (read-prog (.read-text (/ root (+ name ".arti")))) (| data (or caps {}))))
 
 (defn [cache] default-develop []
@@ -69,6 +78,47 @@
       (authorize)
       (send! board (finding-event count) reviewer topic `(usage-finding ~count))))
   {"usage-receipts" receipts "prior-usage-finding" prior-finding "post-usage-finding!" post-finding})
+
+(defn usage-review-run-bindings [journal board reviewer topic grant]
+  "Review run-level reproduce errors under a host grant of (journal path, reviewer, topic source)."
+  (import json)
+  (import contextlib [closing])
+  (import hashlib [sha256])
+  (import agent_forms [source-of])
+  (import mail_store [member? send! topic-event])
+  (setv path (.resolve (Path journal.path)) route (source-of topic))
+  (defn authorize []
+    (when (not (and (isinstance topic Expression)
+                    (isinstance grant tuple)
+                    (= (len grant) 3)
+                    (= (cut grant 1 None) #(reviewer route))
+                    (isinstance (get grant 0) #(str Path))
+                    (= path (.resolve (Path (get grant 0))) (.resolve (Path journal.path)))
+                    (member? board reviewer route)))
+      (raise (ValueError "Run usage review requires a matching host grant and topic membership."))))
+  (authorize)
+  ;; Count and post from the same immutable snapshot, minted only by this binding.
+  (defclass RunEvidence [tuple])
+  (defn evidence []
+    (authorize)
+    (with [db (closing (.connect journal))]
+      (if (.fetchone (.execute db "SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_checks'"))
+        (RunEvidence (map tuple (.execute db "SELECT id, started_at FROM project_checks WHERE stage='reproduce' AND outcome='error' ORDER BY id")))
+        (RunEvidence))))
+  (defn finding-key [rows count]
+    (when (not (and (is (type rows) RunEvidence) (is (type count) int) (= count (len rows))))
+      (raise (ValueError "A run finding requires its scoped evidence and matching count.")))
+    (setv ref (.hexdigest (sha256 (.encode (json.dumps ["reproduce-error" (str path) rows])))))
+    #((+ "usage-review:reproduce-error:" (json.dumps [route reviewer ref])) ref))
+  (defn prior-finding [rows count]
+    (authorize)
+    (topic-event board reviewer topic (get (finding-key rows count) 0)))
+  (defn post-finding [rows count]
+    (with [board]
+      (authorize)
+      (setv [event ref] (finding-key rows count))
+      (send! board event reviewer topic `(usage-finding reproduce-error ~count ~ref))))
+  {"usage-evidence" evidence "prior-review-finding" prior-finding "post-review-finding!" post-finding})
 
 (defn milestone-bindings []
   "Supply checked recall, its inert data, and reviewed to the project strategy."

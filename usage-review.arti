@@ -1,1 +1,1 @@
-(defprog usage-review [] (let [count (len (usage-receipts "edit" "returned" "rejected"))] (if (< 1 count) (if (nil? (prior-usage-finding count)) (post-usage-finding! count) 0) 0)))
+(defprog usage-review [] (let [evidence (usage-evidence)] (let [count (len evidence)] (if (< 1 count) (if (nil? (prior-review-finding evidence count)) (post-review-finding! evidence count) 0) 0))))
