@@ -25,6 +25,7 @@
           self._budget (.get active)
           self._usage (UsageLedger)
           self._wait None
+          self._forwarded-by None
           self._handling False
           self._result None
           self._evidence []))
@@ -65,7 +66,19 @@
 (defn _publish [process state [wait None]]
   ;; Capture evidence now, without replacing the value a consumer will receive.
   (setv snapshot (_evidence-copy state)
-        process._result (.get state "result")
+        previous (when (is-not process._wait None) (get process._wait 1))
+        pending (when (is-not wait None) (get wait 1)))
+  ;; Claim or transfer the child wait before retiring the old forwarding token.
+  (when (isinstance pending _ForwardedWait)
+    (_lookup-wait pending._child pending._ident
+      (when (and (isinstance previous _ForwardedWait)
+                 (is previous._child pending._child))
+        previous))
+    (setv pending._child._forwarded-by pending))
+  (when (and (isinstance previous _ForwardedWait)
+             (is previous._child._forwarded-by previous))
+    (setv previous._child._forwarded-by None))
+  (setv process._result (.get state "result")
         process._wait wait)
   (.append process._evidence snapshot))
 
@@ -87,10 +100,10 @@
 
   (defn _continuation [self]
     (self._parent._continuation)
-    (._continuation (_lookup-wait self._child self._ident)))
+    (._continuation (_lookup-wait self._child self._ident self)))
 
   (defn _advance [self handler]
-    (setv child (handle! self._child self._ident handler))
+    (setv child (_handle-wait self._child self._ident handler self))
     (if (is child._wait None)
       (self._parent.resume (await-result child))
       (_ForwardedWait self._parent child)))
@@ -157,7 +170,7 @@
                  "usage" (.snapshot process._usage)})
   view)
 
-(defn _lookup-wait [process request-id]
+(defn _lookup-wait [process request-id [forwarded-by None]]
   (setv wait process._wait)
   (when (or (is wait None) (is-not (type request-id) str)
             (!= request-id (get wait 0)))
@@ -166,11 +179,16 @@
     (raise (RuntimeError "This process belongs to another thread.")))
   (when process._handling
     (raise (RuntimeError "This wait is already being handled.")))
+  (when (is-not process._forwarded-by forwarded-by)
+    (raise (RuntimeError "This wait is owned by a forwarding process.")))
   (get wait 1))
 
 (defn handle! [process request-id handler]
   "Pass the pending suspension to handler, which must consume it and return the next evaluator state."
-  (setv pending (_lookup-wait process request-id))
+  (_handle-wait process request-id handler))
+
+(defn _handle-wait [process request-id handler [forwarded-by None]]
+  (setv pending (_lookup-wait process request-id forwarded-by))
   (pending._continuation)
   ;; Block re-entry without retiring the wait before the handler accepts it.
   (setv process._handling True)
@@ -194,6 +212,8 @@
 (defn fail! [process request-id reason]
   "Retire the named wait without running its continuation."
   (_lookup-wait process request-id)
-  (setv process._wait None)
-  (_publish process {"status" "failed" "error" (str reason)})
+  (setv process._handling True)
+  (try
+    (_publish process {"status" "failed" "error" (str reason)})
+    (finally (setv process._handling False)))
   process)
