@@ -26,6 +26,7 @@
 (import audit [Journal disposition model-call now recent-project-activity])
 
 (setv strategy-route (ContextVar "articoder_project_strategy_route" :default None)
+      review-policy (ContextVar "articoder_project_review_policy" :default None)
       default-context-tokens 131072
       policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."
@@ -374,7 +375,13 @@
         pinned (when route (route))
         source (if pinned pinned.source (.read-text (/ project-root "project-strategy.arti")))
         (get report "strategy") {"version" 1 "sha256" (digest source) "revision" (getattr pinned "id" None)}
-        modules None plan None gap None issued None reviewed False)
+        decision (.get review-policy)
+        modules None plan None gap None issued None
+        reviewed False issued-review None approved None)
+  (when (and (is-not decision None) (not review-required))
+    (raise (ValueError "A review policy requires a pinned GUIDELINES.md.")))
+  (when (is decision None)
+    (setv decision (fn [candidate evidence] True)))
 
   ;; The strategy orders the stages; the host owns the evidence and the patch.
   (defn require-stage [ready operation]
@@ -417,19 +424,36 @@
     (setv issued (execute-plan run plan modules))
     issued)
 
-  (defn review [patch]
-    (nonlocal reviewed)
-    (require-stage (and (isinstance issued str) (is patch issued) (not reviewed)) "review!")
+  (defn obtain-review [patch]
+    (nonlocal reviewed issued-review)
+    (require-stage (and (isinstance issued str) (is patch issued) (not reviewed)) "obtain-review!")
     (when review-required
-      (setv (get report "review")
-            (critique run (get docs "GUIDELINES.md") (get report "milestone") issued)))
+      (setv issued-review (critique run (get docs "GUIDELINES.md") (get report "milestone") issued)
+            (get report "review") issued-review))
     (setv reviewed True)
+    issued-review)
+
+  (defn decide-review [patch evidence]
+    (nonlocal approved)
+    (require-stage (and reviewed (is patch issued) (is evidence issued-review) (is approved None)) "decide-review!")
+    (setv approved False
+          verdict (decision patch evidence))
+    (when (is-not (type verdict) bool)
+      (raise (ValueError "Review policy must return a boolean.")))
+    (setv approved verdict)
+    approved)
+
+  (setv bindings (milestone-bindings))
+  (defn review [patch]
+    ((get bindings "reviewed") patch obtain-review decide-review)
+    ;; Legacy strategies get the patch back regardless of the decision.
     issued)
 
-  (setv capabilities {#** (milestone-bindings) "goal" (fn [] goal) "=" (fn [a b] (= a b))
+  (setv capabilities {#** bindings "goal" (fn [] goal) "=" (fn [a b] (= a b))
                       "contains?" (fn [items value] (in value items)) "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
                       "prove-gap!" reproduce "verified-patch!" repair
-                      "execute-plan" execute "review!" review})
+                      "execute-plan" execute "review!" review
+                      "obtain-review!" obtain-review "decide-review!" decide-review})
   (setv skills (.get run ':skills))
   (when (is-not skills None)
     (setv (get capabilities "need") Need))
@@ -445,8 +469,13 @@
       (raise (ValueError f"Invalid project strategy: {error}") :from error)))
   (when (or (not (isinstance issued str)) (is-not result issued))
     (raise (ValueError "Project strategy did not return the host-issued patch.")))
-  (when (and review-required (not reviewed))
-    (raise (ValueError "Project strategy skipped the required GUIDELINES.md review.")))
+  (when review-required
+    (when (not reviewed)
+      (raise (ValueError "Project strategy skipped the required GUIDELINES.md review.")))
+    (when (is approved None)
+      (raise (ValueError "Project strategy skipped the required review decision.")))
+    (when (is-not approved True)
+      (raise (ValueError "Review policy declined publication."))))
   issued)
 
 (defn digest [value] (.hexdigest (hashlib.sha256 (.encode value))))
@@ -467,7 +496,14 @@
   (.replace pending (/ out "report.json")))
 
 (defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None]]
-  "Run on a pinned project tree. Only the host may supply an already verified witness to a child run."
+  "Run on a pinned project tree. Only the host may supply an already verified witness to a child run.
+
+  The operator may set the review-policy ContextVar to a compiled checked program
+  taking the verified patch and its pinned GUIDELINES.md review and returning a
+  boolean. None keeps the review advisory. Strategies may use (review! patch) to
+  run both steps and get the patch back, or (reviewed patch obtain-review!
+  decide-review!) to get the decision separately. Either way the strategy must
+  return the host-issued patch, and the host checks approval before publishing."
   (.mkdir out :parents True :exist_ok False)
   (setv started (time.monotonic) report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
