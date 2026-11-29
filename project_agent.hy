@@ -120,6 +120,9 @@
   form)
 
 (defn prepare-context [run stage view]
+  (setv actor (.get run ':principal))
+  (when (isinstance actor Principal)
+    (setv view (ctx.put view "mail" (lfor msg (private-mail actor) (source-of msg)))))
   (setv threshold (.get run ':confirm-tokens 16000)
         ceiling (.get run ':context-tokens default-context-tokens)
         confirmation None)
@@ -431,8 +434,7 @@
         files (sorted (get run :snapshot :entries))
         docs (dfor path (get report "documents") path (read-file run path))
         actor (get run :principal)
-        intent {"goal" goal "documents" docs "identity" actor.address
-                "mail" (lfor msg (private-mail actor) (source-of msg))}
+        intent {"goal" goal "documents" docs "identity" actor.address}
         review-required (in "GUIDELINES.md" docs)
         route (.get strategy-route)
         pinned (when route (route))
