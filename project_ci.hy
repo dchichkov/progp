@@ -1,4 +1,8 @@
 (import hy json os signal subprocess sys sysconfig)
+(import concurrent.futures [FIRST_EXCEPTION ThreadPoolExecutor wait])
+(import contextlib [contextmanager])
+(import contextvars [ContextVar copy-context])
+(import time [monotonic])
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory TemporaryFile])
 (import run_budget [time-limit])
@@ -11,17 +15,41 @@
     (setv suite (.loadTestsFromNames loader (cut sys.argv 1 None)))
     (when loader.errors (raise (ValueError (.join "\n" loader.errors))))
     (setv result (.run (unittest.TextTestRunner) suite)
+          clean (and (.wasSuccessful result) (not result.skipped) (not result.expectedFailures))
           (get summary "tests") result.testsRun
-          (get summary "passed") (and (> result.testsRun 0) (.wasSuccessful result)
-                                      (not result.skipped) (not result.expectedFailures))
+          (get summary "passed") (and (> result.testsRun 0) clean)
           (get summary "failed") (and (bool result.failures) (not result.errors)
                                       (not result.skipped) (not result.expectedFailures)
                                       (not result.unexpectedSuccesses)))
+    (when (and (= result.testsRun 0) clean (= (.countTestCases suite) 0))
+      (setv (get summary "_empty") True))
     (except [Exception] (traceback.print-exc)))
   (print (+ "\nARTICODER-RESULT " (json.dumps summary)) :flush True)
   (sys.exit (if (get summary "passed") 0 1)))) "'"))
 
-(defn check-project [checkout modules]
+(setv _ci-scope (ContextVar "articoder_project_ci_scope" :default None))
+
+(defn [contextmanager] ci-workers [n]
+  "Share up to n CI subprocess slots across this run and its project forks."
+  (when (or (isinstance n bool) (not (isinstance n int)) (< n 1))
+    (raise (ValueError "CI workers must be a positive integer.")))
+  (with [pool (ThreadPoolExecutor :max_workers n)]
+    (setv token (.set _ci-scope [pool n]))
+    (try (yield)
+         (finally (.reset _ci-scope token)))))
+
+(defn _stage-timeout [modules]
+  (if (= (len modules) 1) 60 (min 600 (max 180 (* 8 (len modules))))))
+
+(defn _timed-out [modules]
+  (RuntimeError f"Project CI timed out running {(len modules)} test modules."))
+
+(defn _remaining [deadline modules]
+  (setv seconds (- deadline (monotonic)))
+  (when (<= seconds 0) (raise (_timed-out modules)))
+  seconds)
+
+(defn _check-sandbox [checkout modules [deadline None]]
   "Run candidate code in a fresh interpreter with a read-only checkout and private scratch space."
   (when (!= sys.platform "darwin")
     (raise (RuntimeError "Project CI currently requires macOS sandbox-exec.")))
@@ -44,10 +72,13 @@
                "GIT_CONFIG_NOSYSTEM" "1" "LC_ALL" "C" "PYTHONNOUSERSITE" "1"}
           command ["/usr/bin/sandbox-exec" "-p" profile (str python) "-m" "hy" "-c" runner #* modules])
     ;; Allow for interpreter startup within the remaining wall-clock allowance.
-    (setv timeout (time-limit (if (= (len modules) 1) 60 (min 600 (max 180 (* 8 (len modules)))))))
+    (setv timeout (if (is deadline None)
+                      (time-limit (_stage-timeout modules))
+                      (_remaining deadline modules)))
     (with [child (subprocess.Popen command :cwd source :env env :stdin subprocess.DEVNULL
                                   :stdout log :stderr subprocess.STDOUT :start-new-session True)]
-      (try (.wait child :timeout timeout)
+      (try (when (is-not deadline None) (setv timeout (_remaining deadline modules)))
+           (.wait child :timeout timeout)
            (except [subprocess.TimeoutExpired] (raise (RuntimeError f"Project CI timed out after {timeout}s running {(len modules)} test modules.")))
            (finally
              (try (os.killpg child.pid signal.SIGKILL) (except [ProcessLookupError] None)))))
@@ -57,3 +88,54 @@
     (when (or (not marker) (not (in child.returncode [0 1])))
       (raise (RuntimeError (+ "The CI runner did not finish. " output))))
     (| (json.loads summary) {"code" child.returncode "log" diagnostic})))
+
+(defn _shard-status [result]
+  (setv code (get result "code") passed (get result "passed") failed (get result "failed"))
+  (cond
+    (and (= (get result "tests") 0) (= code 1) (is passed False) (is failed False)
+         (is (.get result "_empty") True)) "empty"
+    (<= (get result "tests") 0) "invalid"
+    (and (= code 0) (is passed True) (is failed False)) "passed"
+    (and (= code 1) (is passed False) (is failed True)) "failed"
+    True "invalid"))
+
+(defn _combine-shards [results]
+  (setv statuses (lfor result results (_shard-status result))
+        clean (all (gfor status statuses (in status ["passed" "empty"])))
+        passed (and clean (in "passed" statuses))
+        failed (and (in "failed" statuses) (not (in "invalid" statuses)))
+        ;; Prefer actionable logs when a shard fails or is invalid.
+        logs (lfor [result status] (zip results statuses)
+                   :if (or clean (in status ["failed" "invalid"])) (get result "log"))
+        share (max 1 (// 10000 (max 1 (len logs)))))
+  {"tests" (sum (gfor result results (get result "tests")))
+   "passed" passed "failed" failed "code" (if passed 0 1)
+   "log" (cut (.join "\n" (gfor log logs (cut log (- share) None))) 0 10000)})
+
+(defn _public-result [result]
+  (.pop result "_empty" None)
+  result)
+
+(defn check-project [checkout modules]
+  "Check the requested modules, sharing subprocess slots when CI workers are configured."
+  (setv scope (.get _ci-scope))
+  (when (is scope None) (return (_public-result (_check-sandbox checkout modules))))
+  (setv [pool n] scope
+        modules (list modules)
+        deadline (+ (monotonic) (time-limit (_stage-timeout modules)))
+        count (if (= n 1) 1 (max 1 (min (* 2 n) (len modules))))
+        futures [])
+  (try
+    (for [i (range count)]
+      (setv context (copy-context))
+      (.append futures (.submit pool context.run _check-sandbox
+                                checkout (cut modules i None count) deadline)))
+    (setv [done pending] (wait futures :timeout (_remaining deadline modules)
+                               :return_when FIRST_EXCEPTION)
+          results (lfor future futures :if (in future done) (.result future)))
+    (when pending (raise (_timed-out modules)))
+    (except [BaseException]
+      ;; Cancel queued work first; running sandboxes keep the same deadline.
+      (wait (lfor future futures :if (not (.cancel future)) future))
+      (raise)))
+  (if (= count 1) (_public-result (get results 0)) (_combine-shards results)))

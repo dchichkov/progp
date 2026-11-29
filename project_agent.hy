@@ -17,7 +17,8 @@
 (import identity [Principal principal private-mail])
 (import git_publish [git publish-branch])
 (import inference [meter standard])
-(import project_ci [check-project])
+(import contextlib [nullcontext])
+(import project_ci [check-project ci-workers])
 (import run_budget [run-budget time-limit])
 (import project_witness)
 (import project_witness [pin-witness run-retry])
@@ -631,6 +632,8 @@
   (.add-argument cli "--context-tokens" :type int :default default-context-tokens :help "maximum estimated input plus reserved output per project request")
   (.add-argument cli "--run-tokens" :type int :help "total input plus output tokens shared by all workers")
   (.add-argument cli "--run-seconds" :type int :help "wall-clock seconds shared by development and mail review")
+  (.add-argument cli "--ci-workers" :type int
+                 :help "maximum concurrent sandboxed CI processes across the run; greater than 1 splits multi-module checks (default: serial)")
   (.add-argument cli "--keep-checkout" :action "store_true" :help "retain the in-progress source under OUT/checkout for review")
   (.add-argument cli "--branch" :help "also publish the tested patch to a local review branch")
   (.add-argument mode "--fixture" :nargs "?" :const "coder" :choices ["coder" "ancestor"]
@@ -648,7 +651,10 @@
     (.error cli "--witness-from and --witness-store cannot be used with --review-run."))
   (when (any (gfor n [args.run-tokens args.run-seconds] (and (is-not n None) (< n 1))))
     (.error cli "Run budgets must be positive integers."))
-  (with [_ (run-budget args.run-tokens args.run-seconds)]
+  (when (and (is-not args.ci-workers None) (< args.ci-workers 1))
+    (.error cli "--ci-workers must be a positive integer."))
+  (with [_ (run-budget args.run-tokens args.run-seconds)
+         _ (if (is args.ci-workers None) (nullcontext) (ci-workers args.ci-workers))]
     (run-project args cli)))
 
 (defn run-project [args cli]

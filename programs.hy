@@ -4,6 +4,7 @@
 (import identity [principal])
 (import work [remaining-repairs repair-attempts])
 (import repo_files [snapshot project-root])
+(import prog_eval [_max-source read-form])
 
 (setv clamp-goal
   {:name "clamp" :contract "Clamp value to the inclusive interval [lower, upper], where lower <= upper."
@@ -14,12 +15,12 @@
 
 (defn read-revision [source [params None] [lifecycle False]]
   (try
-    (when (or (> (len source) 512) (> (.count source "(") 32)
+    (when (> (len source) _max-source)
+      (raise (ValueError f"Source exceeds the {_max-source}-character limit.")))
+    (when (or (> (.count source "(") 32)
               (not (re.fullmatch (if lifecycle r"[a-z()\[\]'!\s]+" r"[a-z()\s]+") source)))
       (raise (ValueError "Expected a small, bare Hy expression.")))
-    (setv forms (list (hy.read-many source)))
-    (when (!= (len forms) 1) (raise (ValueError "Expected one form.")))
-    (setv form (get forms 0))
+    (setv form (read-form (str source)))
     (when (is-not params None) (compile-form form params lifecycle))
     {:source source :form form}
     (except [error [ValueError hy.errors.HySyntaxError]]
