@@ -34,8 +34,8 @@
   (compile-prog (read-prog (.read-text (/ root (+ name ".arti")))) (| data (or caps {}))))
 
 (defn milestone-bindings []
-  "Supply checked recall and its inert data to the project strategy."
+  "Supply checked recall, its inert data, and reviewed to the project strategy."
   (setv entries (read-form (.read-text (/ root "milestones.arti") :encoding "utf-8")))
   (when (not (isinstance entries List))
     (raise (ValueError "milestones.arti must contain one vector.")))
-  {"recall" (library "recall") "milestones" entries})
+  {"recall" (library "recall") "milestones" entries "reviewed" (library "reviewed")})
