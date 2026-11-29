@@ -208,6 +208,9 @@
     (if (isinstance start Integer) (int start) (str start)) (min (int count) 80)))
 
 (defn ask [run stage contract context]
+  (when (in stage ["edit" "amend"])
+    (import project_forms [named-template-guidance])
+    (+= contract (named-template-guidance (.get context "sources" {}))))
   (setv context (| (dfor field ["tracked_files" "documents" "sources" "guidelines"]
                         :if (in field context) field (get context field))
                    context))
