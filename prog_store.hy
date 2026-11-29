@@ -14,6 +14,7 @@ host capabilities, whose bindings come from the Space compiling them.
 """
 
 (import threading)
+(import contextvars [copy_context])
 (import collections [namedtuple])
 (import types [MappingProxyType])
 (import weakref [WeakValueDictionary])
@@ -192,7 +193,11 @@ host capabilities, whose bindings come from the Space compiling them.
     (defn version [rev]
       (_require-revision rev)
       rev.id)
-    {"source" source "version" version "fork" self.fork
+    (defn pmap [work values]
+      "Map in input order on the SQLite owner thread, isolating each branch's context."
+      (self._require-owner)
+      (lfor value values (.run (copy_context) work value)))
+    {"source" source "version" version "fork" self.fork "pmap" pmap
      "commit" (fn [parent form] (self.commit form parent))
      "edit" self.edit "diff" self.diff "merge" self.merge
      "history" self.history})
