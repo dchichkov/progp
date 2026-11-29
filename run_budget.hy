@@ -110,6 +110,12 @@
         (.update view {"run-seconds" self.seconds "seconds-left" (round (max 0 (.time-left self)) 3)}))
       view)))
 
+(defn used-tokens []
+  "Return settled charges in the active scope, excluding reservations."
+  (setv budget (.get active))
+  (when (is-not budget None)
+    (with [budget.lock] budget.charged)))
+
 (defn [contextmanager] run-budget [tokens seconds]
   "The host opens this scope once. pmap copies the binding, sharing the ledger."
   (setv token (.set active (RunBudget tokens seconds)))
@@ -134,7 +140,7 @@
 
 (defn [contextmanager] model-reservation [invoke policy prompt [stage None]]
   (setv budget (.get active) ledger (.get _active-usage)
-        metered (and (is-not budget None) (is-not budget.tokens None)))
+        metered (is-not budget None))
   (when (and (not metered) (is ledger None)) (yield {}) (return))
   (setv instructions (getattr (getattr invoke "invoke" invoke) "context_instructions" "")
         projected (+ (estimate (+ (len (.encode prompt)) (len (.encode instructions))))
