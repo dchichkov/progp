@@ -95,11 +95,11 @@
     result)
   ((compile-write form operand) {:write-work write} {}))
 
-(defn _edit-path [root name test-name]
+(defn edit-path [root name test-name * [allow-tests False]]
   (setv path (/ root name))
   (when (not (and (re.fullmatch r"(?:[A-Za-z0-9_][A-Za-z0-9_-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:hy|arti|py|md)" name)
                   (.is-dir path.parent) (not (.is-symlink path)) (= (.resolve path) path)
-                  (!= name test-name) (not (.startswith path.name "test_"))))
+                  (!= name test-name) (or allow-tests (not (.startswith path.name "test_")))))
     (raise (ValueError f"Invalid project edit path: {name}")))
   path)
 
@@ -111,7 +111,7 @@
 (defn _edit-form [change root selected pending test-name]
   (setv [filename indices old new] (parts change 'edit-form 4)
         name (literal filename)
-        path (_edit-path root name test-name))
+        path (edit-path root name test-name))
   (when (!= path.suffix ".arti")
     (raise (ValueError "edit-form requires a .arti file.")))
   (when (not (in name selected))
@@ -137,7 +137,7 @@
   (setv (get pending name) result)
   name)
 
-(defn edits [form root selected test-name]
+(defn edits [form root selected test-name * [allow-tests False]]
   (when (not (and (isinstance form Expression) (<= 2 (len form) 13) (= (get form 0) 'edits)))
     (raise (ValueError "Expected (edits change ...) with one to twelve changes.")))
   (setv pending {} structural (set))
@@ -152,7 +152,7 @@
       (raise (ValueError "Expected a replace, create, or edit-form entry.")))
     (setv create? (= (get change 0) 'create)
           [filename #* args] (parts change (get change 0) (if create? 2 3))
-          name (literal filename) path (_edit-path root name test-name))
+          name (literal filename) path (edit-path root name test-name :allow-tests allow-tests))
     (when (and (= path.suffix ".arti") (isinstance (get args -1) Expression))
       (setv definition (get args -1)
             source (if (_tagged definition 'defprog) (_prog-source definition) (checked-source definition))

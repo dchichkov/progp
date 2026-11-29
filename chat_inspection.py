@@ -14,6 +14,7 @@ from coder import coder
 from programs import clamp_goal, compile_form, operators
 from repo_files import project_root, snapshot
 from repo_views import repo_expression
+from chat_draft import directory as draft_directory, locked_checkout
 from chat_coding import coder_address, draft_checkout, latest_job
 from list_forms import arities, list_call
 from work import observe, is_work_query
@@ -116,7 +117,13 @@ def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writa
         if name == "read-since" and len(args) == 2 and isinstance(args[1], Integer):
             return board_page(project_root, backend, turn.actor, args[0], int(args[1]))
         if name in {"revisions", "files", "source", "changes", "diff"}:
-            return repo_expression(project_root, node, lambda: draft_checkout(thread_id))
+            def delegated():
+                return draft_checkout(thread_id)
+            if args and args[-1] == Symbol("draft") and (draft_directory(thread_id) / "checkout").is_dir():
+                with locked_checkout(thread_id) as (checkout, _):
+                    return repo_expression(project_root, node, lambda: checkout)
+            # Older chats used draft to inspect their delegated job.
+            return repo_expression(project_root, node, delegated, delegated)
         if name == "run-clamp" and len(args) == 4:
             params = clamp_goal[hy.models.Keyword("params")]
             run = compile_form(args[0], params)

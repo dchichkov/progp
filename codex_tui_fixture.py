@@ -21,6 +21,7 @@ from desktop_workspace import DesktopWorkspace
 from operator_bridge import operator_turn
 from chat_agent import respond
 from chat_coding import ACTION as CODING_ACTION, coding_thread_status, refresh_coding_turn, turn_job
+from chat_draft import ACTION as DRAFT_ACTION
 from chat_inspection import ACTION as INSPECTION_ACTION
 from activity import Journal
 from subscription import subscription_client
@@ -193,7 +194,7 @@ def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False)
             if re.match(r"^\(\s*(?:sandbox|review-request|save-review!)(?=[\s)])", text):
                 notice = yield from operator_turn(text, mail_dir, ROOT, turn_id)
                 agent["text"] = f"```lisp\n{notice}\n```"
-            elif INSPECTION_ACTION.match(text) or CODING_ACTION.match(text):
+            elif INSPECTION_ACTION.match(text) or CODING_ACTION.match(text) or DRAFT_ACTION.match(text):
                 agent["text"] = respond(None, mail_dir / "chats", thread_id, turn_id, text, thread["turns"],
                                         "subscription" if subscription else "fixture", writable)
             elif subscription and text.casefold().rstrip(".") not in {GOAL.casefold(), "clamp"}:

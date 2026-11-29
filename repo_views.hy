@@ -79,7 +79,7 @@
     (raise (ValueError "Use a positive start line and 1 to 40 lines.")))
   (.join "\n" (cut lines (- start 1) (+ start count -1))))
 
-(defn repo-expression [root node draft-root]
+(defn repo-expression [root node draft-root [coder-root None]]
   (setv [op #* args] node root (.resolve (Path root)))
   (when (= op 'revisions)
     (when args (raise (ValueError "Use (revisions).")))
@@ -92,9 +92,10 @@
   (setv arity (if (in op '[source diff]) 3 0))
   (when (not (in (len args) [arity (+ arity 1)])) (raise (ValueError f"Wrong number of arguments for {op}.")))
   (setv view (if (> (len args) arity) (.pop args) 'working)
-        live (in view '[working draft]))
+        live (in view '[working draft coder-draft]))
   (when (= view 'draft) (setv root (draft-root)))
-  (when (not (or live (isinstance view String))) (raise (ValueError "Select working, draft, or a quoted revision.")))
+  (when (= view 'coder-draft) (setv root ((or coder-root draft-root))))
+  (when (not (or live (isinstance view String))) (raise (ValueError "Select working, draft, coder-draft, or a quoted revision.")))
   (setv tip (revision-id root (if live "HEAD" (str view)))
         tree (snapshot root tip)
         files (if live (work-files root) (sfor p (get tree :entries) :if (source-path? p) p))

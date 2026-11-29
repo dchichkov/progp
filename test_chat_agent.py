@@ -76,7 +76,7 @@ class ChatTurnTest(unittest.TestCase):
             return {"source": '(code "Fix chat history")'}
 
         with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.start_coding", return_value="started") as start:
-            args = Path(tmp), "own-thread", "one", "Please fix chat history", []
+            args = Path(tmp), "own-thread", "one", "Delegate the chat history fix to the project coder", []
             self.assertEqual(respond(invoke, *args), "started")
             self.assertEqual(respond(None, *args), "started")
             start.assert_called_once_with("own-thread", "1", "Fix chat history", "subscription", event="one")
@@ -88,7 +88,7 @@ class ChatTurnTest(unittest.TestCase):
         import chat_coding
         tid = "nickname-chat"
         actor = "coder-3cddb0140c14b5f1d07ddb305c4eb4a8@progp.test"
-        proposal = "Give coders short display names"
+        proposal = "Delegate a change to give coders short display names"
         with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.ROOT", Path(tmp)):
             mail = Path(tmp) / "mail"
             with patch("chat_coding.start_coding", return_value="Project coder is running."):
@@ -268,13 +268,13 @@ class ChatTurnTest(unittest.TestCase):
                     return original(thread, parent, goal, backend, ref)
                 return launch(thread, parent, goal, backend)
             with patch("chat_coding.start_coding", side_effect=start):
-                result = respond(propose, mail, "test", turn_id, "Please fix the board", [])
+                result = respond(propose, mail, "test", turn_id, "Please delegate the board fix", [])
                 self.assertIn("Fix the board", result)
                 self.assertIn("Unknown Git revision", prompts[1])
                 self.assertIn(turn_id, prompts[1].split("Unknown Git revision", 1)[1])
                 self.assertEqual(len(prompts), 2)
                 launch.assert_called_once_with("test", "1", "Fix the board", "subscription")
-                self.assertEqual(respond(None, mail, "test", turn_id, "Please fix the board", []), result)
+                self.assertEqual(respond(None, mail, "test", turn_id, "Please delegate the board fix", []), result)
                 with self.assertRaisesRegex(UnknownGitRevision, "Unknown Git revision"):
                     respond(None, mail, "test", "explicit", invalid, [])
                 launch.assert_called_once()

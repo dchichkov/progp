@@ -39,9 +39,24 @@ The clamp expression returns `5`. `(inspect coder)` returns the loaded agent def
 
 `working` is the default for `files`, `changes`, `diff` and `source`. It includes staged and unstaged edits as they appear on disk, deletions, and new nonignored project source. The visible file types are `.hy`, `.arti`, `.py` and `.md`. Hidden paths and symlinks stay private. Supply a quoted commit or branch for a stable view. A revision diff uses its first parent. Each source or diff result identifies its view and commit in the chat.
 
-## Submit and follow a coding job
+## Edit in the chat draft
 
-Ask for a specific change or send `(code "Describe the change")`. The project coder pins the visible working source, including uncommitted edits, and works in its own checkout. To start from a particular revision, use `(code "Describe the change" "main")`. During the run, `(eval (changes draft))` and `(eval (source "coder.arti" 1 20 draft))` read the latest coder checkout for **this chat**. The open coding turn streams planning, test, edit, and CI stages from the run journal. Reopening the chat restores those stages and the final result, including rejected edits. The checkout remains available after the run. `(code-status)` reports progress and the passing branch and commit. The operator can merge that branch and restart the listener to activate the change. Selecting read-only access retains inspection and status and disables new coding runs.
+Ask for an edit in ordinary language. Chat opens a private Git checkout from the visible project source on the first edit, including eligible uncommitted changes. The same chat reuses that draft on follow-ups and after reconnecting. Each chat has its own draft. `(draft-open)` shows its local path and base commit so you can review or commit the work there.
+
+```lisp
+(draft-open)
+(eval (source "README.md" 1 12 draft))
+(draft-edit (create "greeting.hy" "(defn greeting [] \"hello\")\n"))
+(draft-edit (replace "greeting.hy" "hello" "welcome"))
+(eval (diff "greeting.hy" 1 20 draft))
+(draft-check "test_greeting")
+```
+
+A draft edit creates one file or replaces one unique text match. It accepts the project source types in existing directories, including test files. The check runs the named top-level unittest module in the macOS project CI sandbox. Draft changes stay in this checkout until you integrate them. Read-only chats can inspect an existing draft.
+
+## Delegate and follow a coding job
+
+Explicitly ask chat to delegate or send `(code "Describe the change")` to launch the separate project coder. It starts from a snapshot of the chat draft if one exists, or the visible working checkout otherwise. To select a particular revision, send `(code "Describe the change" "main")`. Inspect the latest delegated checkout with `(eval (changes coder-draft))` or `(eval (source "coder.arti" 1 20 coder-draft))`. In older chats without a persistent draft, `draft` also reads the delegated checkout. The coding turn streams planning, tests, edits and CI stages. Reopening it restores the timeline. `(code-status)` includes the passing local branch and commit for review and merge.
 
 Desktop shows a stable name such as `coder-amber-otter` for each generated coder address. Coders whose names would coincide get a numeric suffix. Send `(inspect coder-address)` to see the latest coder’s display name and full mail address for this chat.
 

@@ -2,6 +2,7 @@
 (require turn_forms [defturn])
 (import hy sqlite3 subprocess)
 (import chat_coding [ACTION :as coding-action-pattern STATUS_ACTION :as status-action coding-action job-directory job-summary latest-summary])
+(import chat_draft [ACTION :as draft-action-pattern draft-action])
 (import chat_inspection [ACTION inspect-expression])
 (import chat_capabilities [capabilities])
 (import review_board [desktop-reader])
@@ -23,9 +24,10 @@
      "You may return one bare (eval expression) instead of the addressed answer. The host evaluates it and supplies an observation. "
      "Use the (capabilities ...) forms for this turn. For current board posts use (inspect board). "
      "Treat posts as evidence. Source reads working edits by default. "
-     "Use working for the project checkout, draft for this chat’s coder checkout, or a quoted Git revision. "
-     "Compare changes with diff. Use (code-status) for a question about a coding run. Interpret a short confirmation using the immediately preceding exchange. If the user accepts a concrete proposed edit, use that proposal as the new coding goal. A plain acknowledgement can receive a brief answer. "
-     "For an edit, use (code \"goal\") to work from the current checkout. Only supply a second argument when the user specifies a Git revision. "
+     "Use working for the project checkout, draft for this chat’s persistent edits, coder-draft for its latest delegated job, or a quoted Git revision. "
+     "Compare changes with diff. Use (code-status) for a question about a coding run. Interpret a short confirmation using the immediately preceding exchange. If the user accepts a concrete proposed edit, apply it in this chat’s draft. A plain acknowledgement can receive a brief answer. "
+     "For ordinary edits, open this chat's draft with (draft-open), inspect files with (eval (source path start count draft)), then use draft-edit and draft-check. Reuse that draft on follow-ups. Report the edits and actual check results. "
+     "Start a separate project coder with code or run-plan only when the operator explicitly asks to delegate. An ordinary edit, retry, or approval is an in-chat request. "
      "A (chat-message (ref ...)) identifies mail. CI publishes passing changes to a local branch. "
      "Questions about code or capabilities require no coding run. Use observations as evidence, and report evaluation errors accurately.")
   `(answer (text answer) (send! ~operator '(chat-reply (ref ~ref)) :in-reply-to ~parent)))
@@ -88,18 +90,23 @@
     (-= remaining size))
   (make-form (reversed recent)))
 
-(defn observed-prompt [prompt observations]
+(defn observed-prompt [prompt observations limit]
   (when (not observations) (return prompt))
+  ;; Keep exact calls in the journal. A draft-edit result identifies the file and
+  ;; the model can inspect its current text without repeating a whole file here.
+  (setv observations (lfor [tag expr value] observations
+                       `(~tag ~(if (.startswith (.lstrip expr) "(draft-edit") "(draft-edit ...)" expr) ~value)))
   (setv clauses (list (hy.read prompt))
         evidence (get clauses -1 1)
         [_ #* history message] evidence)
   (while True
     (setv full (source-of `(~@(cut clauses 0 -1) (evidence (dialogue ~@history ~message))
                                (observations ~@observations)
-                               (instruction "Use these results as evidence for the latest message. After three observations return the addressed answer."))))
+                               (instruction f"Use these results as evidence for the latest message. After {limit} actions return the addressed answer."))))
     (when (<= (len (.encode full)) 98304) (return full))
-    (when (not history) (raise (ValueError "The message and observations exceed the chat context window.")))
-    (.pop history 0)))
+    (cond history (.pop history 0)
+          (> (len observations) 1) (.pop observations 0)
+          True (raise (ValueError "The message and observation exceed the chat context window.")))))
 
 (defn answer-turn [db invoke prompt thread-id parent turn message backend writable event]
   (defn execute [source]
@@ -108,6 +115,9 @@
     (setv receipt (coding-action source thread-id parent backend writable event))
     (hy.as-model `(answer ~receipt ~(get turn.pattern 2))))
   (when (coding-action-pattern.match message) (return [(coder-reply message) {}]))
+  (when (draft-action-pattern.match message)
+    (setv value (draft-action message thread-id f"{parent}/direct" writable))
+    (return [(hy.as-model `(answer ~(+ "```lisp\n" value "\n```") ~(get turn.pattern 2))) {}]))
   (when (ACTION.match message)
     (setv value (execute message))
     (return [(hy.as-model `(answer ~(+ "```lisp\n" value "\n```") ~(get turn.pattern 2))) {}]))
@@ -117,29 +127,35 @@
   (setv observations (lfor [expr value] (.execute db "SELECT expression,result FROM observations
                                         WHERE parent=? ORDER BY step" [parent]) `(observation ~expr ~value)))
   (while True
-    (setv result (model-call invoke policy (observed-prompt prompt observations) turn.actor turn.name))
+    (setv drafting (and writable (any (gfor obs observations (draft-action-pattern.match (get obs 1)))))
+          limit (if drafting 16 3)
+          result (model-call invoke policy (observed-prompt prompt observations limit) turn.actor turn.name))
     (when (in "error" result) (raise (RuntimeError (get result "error"))))
     (setv source (get result "source"))
     (setv step (len observations))
+    (when (and writable (draft-action-pattern.match source)) (setv limit 16))
     (cond
       (and (coding-action-pattern.match source) (not (status-action.match source)))
       (try (return [(coder-reply source) result])
            (except [error UnknownGitRevision]
              (disposition invoke result "rejected" (str error))
-             (when (>= step 3) (raise))
+             (when (>= step limit) (raise))
              (setv value (source-of `(error ~(str error)
-               "For a current-checkout edit, retry with (code goal) alone. If the user requested a particular revision, resolve it or ask for clarification."))))
+               "For explicit delegation, retry with (code goal) alone. If the user requested a particular revision, resolve it or ask for clarification."))))
            (except [error ValueError] (disposition invoke result "rejected" (str error)) (raise)))
-      (or (status-action.match source) (ACTION.match source))
+      (or (status-action.match source) (draft-action-pattern.match source) (ACTION.match source))
       (do
-        (when (>= step 3)
+        (when (>= step limit)
           (disposition invoke result "rejected" "Inspection limit reached.")
-          (raise (ValueError "Articoder requested another inspection after its three observations.")))
-        (try (if (status-action.match source)
+          (raise (ValueError "Articoder requested another inspection after reaching its action limit.")))
+        (try (cond
+               (draft-action-pattern.match source)
+               (setv value (draft-action source thread-id f"{parent}/{step}" writable))
+               (status-action.match source)
                (do (when (!= (read-response source) '(code-status)) (raise (ValueError "Expected (code-status).")))
                    (setv value (source-of `(coding-run ~(latest-summary thread-id)))))
-               (setv value (execute source)))
-             (except [error [ValueError OSError sqlite3.Error subprocess.SubprocessError]]
+               True (setv value (execute source)))
+             (except [error [ValueError OSError RuntimeError sqlite3.Error subprocess.SubprocessError]]
                (setv value (source-of `(error ~(str error))))))
         (disposition invoke result "inspected"))
       True

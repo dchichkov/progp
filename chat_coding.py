@@ -11,6 +11,7 @@ import sys
 
 import hy
 from agent_forms import source_of
+from git_publish import git
 from plan_submission import plan_action, read_plan
 from project_forms import literal, parts, read_response
 from repo_files import project_root
@@ -245,7 +246,7 @@ def describe(job):
     report = run_report(job)
     text = progress(job, report)
     if report["status"] == "running":
-        text += "\n\nRunning. Inspect its edits with (eval (changes draft))."
+        text += "\n\nRunning. Inspect its edits with (eval (changes coder-draft))."
     return text
 
 
@@ -254,6 +255,19 @@ def coding_status(thread_id):
         return "Project coding requires the macOS project CI runner."
     job = latest_job(thread_id)
     return describe(job) if job else "This chat has no project coding runs."
+
+
+def delegation_base(thread_id, branch, ref):
+    if ref is not None:
+        return revision_id(ROOT, ref)
+    from chat_draft import directory, locked_checkout
+    if not (directory(thread_id) / "checkout").is_dir():
+        return pin_work(ROOT, branch)
+    with locked_checkout(thread_id) as (checkout, _):
+        base = pin_work(checkout, branch)
+        git(ROOT, "fetch", "--no-tags", "--no-write-fetch-head", str(checkout),
+            f"{base}:refs/heads/{branch}-base")
+        return base
 
 
 def start_coding(thread_id, turn_id, goal, backend, ref=None, *, event=None, plan=None):
@@ -272,7 +286,7 @@ def start_coding(thread_id, turn_id, goal, backend, ref=None, *, event=None, pla
             return "The project coder is already running for this turn. Use (code-status) for its result."
         if not request_file.exists():
             branch = "articoder/chat-" + job.name[:16]
-            base = revision_id(ROOT, ref) if ref is not None else pin_work(ROOT, branch)
+            base = delegation_base(thread_id, branch, ref)
             actor = "coder-" + hashlib.sha256(thread_id.encode()).hexdigest()[:32] + "@progp.test"
             args = [sys.executable, "-m", "hy", str(DRIVER), "--identity", actor,
                     "--root", str(ROOT), "--ref", base,
