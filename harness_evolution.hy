@@ -1,5 +1,5 @@
 "Benchmark, develop and deploy the actual project strategy. All projects use ordinary Git and project CI."
-(import argparse json os shutil time)
+(import argparse json os time)
 (import pathlib [Path])
 (import contextlib [closing])
 (import agent_forms [source-of])
@@ -31,11 +31,14 @@
                  (select!)))
   (hy.as-model `(edits (edit-form ~name [3 2] (select!) ~select))))
 
-(defn seed-project [folder contract filename source message]
+(defn init-project [folder]
   (.mkdir folder :parents True)
   (git folder "init" "-q" "-b" "main")
   (git folder "config" "user.name" "Fixture")
-  (git folder "config" "user.email" "fixture@progp.test")
+  (git folder "config" "user.email" "fixture@progp.test"))
+
+(defn seed-project [folder contract filename source message]
+  (init-project folder)
   (for [[path text] (.items {"README.md" contract
                             "GUIDELINES.md" "Review the change against its public contract."
                             "test_base.hy" "(import unittest) (defclass Base [unittest.TestCase] (defn test [self] (.assertTrue self True)))"
@@ -123,10 +126,14 @@
     "balances(commands) accepts pairs of command ID and integer amount, and returns the balance after every command, starting from zero."
     "credits.hy" (+ "(defn balances [commands]\n" credit-loop "\n    (.append history total))\n  history)\n")
     "Seed credit retry task")
+  (setv base (git seed "rev-parse" "refs/heads/main"))
+  (defn prepare [repo]
+    (init-project repo)
+    (git repo "fetch" "--quiet" "--no-tags" (str (.resolve seed)) base)
+    (git repo "checkout" "--quiet" "-B" "main" base))
   (defn trial [label rev]
-    ;; Copy the committed seed so both trials start from exactly the same Git revision.
     (setv row (run-repair (/ out label) (fn [] rev) credit-goal None
-                (fn [repo] (shutil.copytree seed repo)) credit-model credit-oracle))
+                prepare credit-model credit-oracle))
     (setv (get observations (+ "heldout/" rev.id)) [row])
     (get row "calls"))
   (setv old-calls (trial "heldout-incumbent" incumbent)
