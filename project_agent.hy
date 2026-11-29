@@ -322,13 +322,15 @@
 
 (defn verified-patch! [run context name modules]
   (setv report (get run :report) root (get run :checkout))
-  (for [_ (range 2)]
+  (defn attempt-patch []
     (try (setv changed (attempt! run context name modules))
          (except [error ProjectContextError] (raise))
          (except [error EditMatchError]
-           (.append (get report "attempts") {"rejected" (str error) "path" error.path}) (continue))
+           (.append (get report "attempts") {"rejected" (str error) "path" error.path})
+           (return None))
          (except [error ValueError]
-           (.append (get report "attempts") {"rejected" (str error)}) (continue)))
+           (.append (get report "attempts") {"rejected" (str error)})
+           (return None)))
     (when changed
       (git root "add" "--" name #* changed)
       (setv (get report "changed_paths") (staged-paths root (get report "base")))
@@ -336,7 +338,13 @@
                                                      "--no-textconv" "--cached" "--binary"])))
       (git root "read-tree" (get report "base"))
       (git root "apply" "--cached" "--check" "-" :data patch)
-      (return patch)))
+      (return patch))
+    None)
+  (setv source (.with-name (Path __file__) "edit-retry.arti")
+        retry (compile-prog (read-prog (.read-text source :encoding "utf-8"))
+                            {"attempt!" attempt-patch "none?" (fn [value] (is value None))})
+        patch (retry))
+  (when (is-not patch None) (return patch))
   (when (all (gfor attempt (get report "attempts") (in "rejected" attempt)))
     (raise (ValueError "Both edit proposals were rejected before CI.")))
   (raise (ValueError "Two edit attempts exhausted without passing CI.")))
