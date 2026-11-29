@@ -16,14 +16,19 @@
       (setv (get entries (.decode path "utf-8" "surrogateescape")) (.decode oid))))
   {:root root :commit commit :entries entries})
 
+(defclass PinnedDocumentPath [str]
+  "A path explicitly selected by the host for document reading.")
+
 (defn read-file [repo path]
   (setv tree (.get repo ':snapshot))
   (when (not tree) (raise (ValueError "No Git snapshot is attached to this repository.")))
   (setv oid (.get (get tree :entries) path))
   (when (not oid) (raise (ValueError f"No tracked regular file at {(repr path)} in the pinned tree.")))
   (setv git ["git" "-C" (str (get tree :root)) "cat-file"])
-  (when (> (int (subprocess.check-output [#* git "-s" oid])) 131072)
-    (raise (ValueError f"File exceeds the 128 KiB text limit: {path}")))
+  (setv [max-bytes limit-label] (if (isinstance path PinnedDocumentPath)
+    [1048576 "1 MiB"] [131072 "128 KiB"]))
+  (when (> (int (subprocess.check-output [#* git "-s" oid])) max-bytes)
+    (raise (ValueError f"File exceeds the {limit-label} text limit: {path}")))
   (setv data (subprocess.check-output [#* git "blob" oid]))
   (when (in b"\x00" data) (raise (ValueError f"Expected a text file: {path}")))
   (.decode data "utf-8"))
