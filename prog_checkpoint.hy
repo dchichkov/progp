@@ -1,7 +1,8 @@
-"""Portable checkpoints for a direct host call, with at most one checked caller.
+"""Portable checkpoints for a pending host call in a checked computation.
 
-A nested checkpoint pins the caller's return site and both program sources.
-The two frames share one remaining fuel counter and one list table.
+A static call chain pins each program source and call site. All frames share
+one remaining fuel counter and one list table. Lexically bound stored callees
+retain their two-frame format.
 
 Locals and request arguments are JSON scalars and acyclic lists. Stack slots
 can also hold the root itself or named host capabilities. List aliases among
@@ -22,6 +23,7 @@ behavior. Use an integrity-checked store for the payload and simulator state.
 (setv _version 1
       _nested-version 2
       _stored-version 3
+      _chain-version 4
       _depth-limit 64
       _data-limit 1048576
       _fields #{"version" "program" "source_hash" "initial_fuel" "fuel"
@@ -226,17 +228,26 @@ behavior. Use an integrity-checked store for the payload and simulator state.
   #(height names spent cap
     [program._name (_source-hash program) program._fuel shape cap site] hosts))
 
+(defn _checked-layouts [program pcs]
+  ;; Follow the compiled bindings from root to leaf, not names from the wire.
+  (setv layouts [])
+  (for [[index pc] (enumerate pcs)]
+    (_check-program program)
+    (setv caps (get program._env 0)
+          position (_position program caps pc)
+          callee (get caps (get position 3))
+          caller (< (+ index 1) (len pcs)))
+    (when (and caller (is-not (type callee) _Closure))
+      (_fail "return site does not name a checked helper."))
+    (setv [_ shape hosts] (_profile program (if caller callee None)))
+    (.append layouts #(program (_layout program position shape hosts)))
+    (when caller (setv program callee)))
+  #(layouts callee))
+
 (defn _nested-layouts [program caller-pc pc]
-  (_check-program program)
-  (setv root-caps (get program._env 0)
-        return-site (_position program root-caps caller-pc)
-        helper (get root-caps (get return-site 3)))
-  (when (is-not (type helper) _Closure)
-    (_fail "return site does not name a checked helper."))
-  (setv [_ root-shape root-hosts] (_profile program helper)
-        [caps shape hosts] (_profile helper))
-  #(helper (_layout program return-site root-shape root-hosts)
-    (_layout helper (_position helper caps pc) shape hosts)))
+  (setv [layouts _] (_checked-layouts program [caller-pc pc])
+        [[_ caller] [helper active]] layouts)
+  #(helper caller active))
 
 (defn _host-aliases [caller active]
   (setv helper-hosts (get active 5))
@@ -295,8 +306,43 @@ behavior. Use an integrity-checked store for the payload and simulator state.
        (or (_revision-wire value) (get (_pack-stack [value] program hosts pack) 0)))
      (_pack-stack slots program hosts pack))])
 
+(defn _check-chain-size [frames]
+  ;; The wire's frame array is flat, so the JSON nesting limit cannot bound it.
+  (when (not (<= 3 (len frames) _depth-limit))
+    (_fail "invalid checked frame count.")))
+
+(defn _chain-fuel [remaining program layouts]
+  (_fuel remaining program (sum (gfor [_ layout] layouts (get layout 2)))))
+
+(defn _chain-aliases [layouts]
+  ;; Number host identities by first occurrence, including nonadjacent frames.
+  (setv ids {})
+  (lfor [_ layout] layouts
+    (lfor key (get layout 5) (.setdefault ids key (len ids)))))
+
+(defn _freeze-chain [pending program budget frames stack]
+  (_check-chain-size frames)
+  (setv [layouts callee] (_checked-layouts program (lfor frame frames (get frame 1)))
+        remaining (get budget 0))
+  (when (or (is-not pending._callee callee)
+            (!= (len stack) (sum (gfor [_ layout] layouts (get layout 0)))))
+    (_fail "suspended application does not match the checked call chain."))
+  (_chain-fuel remaining program layouts)
+  (setv request (_plain-request pending) rows [] pack (_packer rows)
+        wires [] offset 0)
+  (for [[[owner layout] frame] (zip layouts frames)]
+    (setv end (+ offset (get layout 0)))
+    (.append wires (_frame-wire owner frame (cut stack offset end) layout pack))
+    (setv offset end))
+  (_copy-json {"version" _chain-version "fuel" remaining "frames" wires
+               "host_aliases" (_chain-aliases layouts)
+               "request" [request.name (lfor value request.args (pack value))]
+               "lists" rows}
+              [_data-limit] 0))
+
 (defn _freeze-nested [pending program budget frame stack callers]
-  (when (!= (len callers) 1) (_fail "only one checked caller is supported."))
+  (when (> (len callers) 1)
+    (return (_freeze-chain pending program budget (+ (list callers) [frame]) stack)))
   (setv caller-frame (get callers 0)
         caller-pc (get caller-frame 1)
         pc (get frame 1)
@@ -346,6 +392,39 @@ behavior. Use an integrity-checked store for the payload and simulator state.
     (lfor item slots
       (if (revision-ref? item) (read-ref item) (_stack-value item program hosts rows)))))
 
+(defn _check-frame-pin [wire layout]
+  (setv pin (get wire 1))
+  (when (or (!= pin (get layout 4)) (is-not (type (get pin 2)) int))
+    (_fail "program or call site mismatch.")))
+
+(defn _restore-request [data]
+  (setv request (_array (get data "request") "invalid request."))
+  (when (!= (len request) 2) (_fail "invalid request."))
+  (setv [name args] request)
+  (_request-name name)
+  (setv rows (_restore-lists (get data "lists"))
+        args (lfor item (_array args "invalid request arguments.") (_unpack item rows)))
+  #((Need name #* args) rows))
+
+(defn _thaw-chain [data program]
+  (setv wires (_array (get data "frames") "invalid frames.")
+        remaining (get data "fuel"))
+  (_check-chain-size wires)
+  (setv [layouts callee] (_checked-layouts program
+    (lfor wire wires (get (_wire-frame wire) 0))))
+  (for [[wire [_ layout]] (zip wires layouts)]
+    (_check-frame-pin wire layout))
+  (when (!= (json.dumps (get data "host_aliases")) (json.dumps (_chain-aliases layouts)))
+    (_fail "host aliases across frames do not match."))
+  (_chain-fuel remaining program layouts)
+  (setv [request rows] (_restore-request data) frames [] stack [])
+  (for [[wire [owner layout]] (zip wires layouts)]
+    (setv [frame slots] (_restore-frame owner wire layout rows))
+    (.append frames frame)
+    (.extend stack slots))
+  (setv active (.pop frames))
+  (Suspension request [remaining] #(active stack frames) callee))
+
 (defn _thaw-nested [data program resolve-revision]
   (setv caller-wire (_wire-frame (get data "caller"))
         helper-wire (_wire-frame (get data "helper"))
@@ -363,22 +442,15 @@ behavior. Use an integrity-checked store for the payload and simulator state.
         (setv read-ref (_revision-reader resolve-revision))
         (_stored-layouts program site (read-ref (get values slot)) pc))
       (_nested-layouts program caller-pc pc)))
-  (for [[wire layout] [[caller-wire caller] [helper-wire active]]]
-    (setv pin (get wire 1))
-    (when (or (!= pin (get layout 4)) (is-not (type (get pin 2)) int))
-      (_fail "program or call site mismatch.")))
+  (_check-frame-pin caller-wire caller)
+  (_check-frame-pin helper-wire active)
   (when (!= (get data "host_aliases") (_host-aliases caller active))
     (_fail "host aliases across frames do not match."))
   (_fuel remaining program (+ (get caller 2) (get active 2)))
-  (setv request (_array (get data "request") "invalid request."))
-  (when (!= (len request) 2) (_fail "invalid request."))
-  (setv [name args] request)
-  (_request-name name)
-  (setv rows (_restore-lists (get data "lists"))
-        args (lfor item (_array args "invalid request arguments.") (_unpack item rows))
+  (setv [request rows] (_restore-request data)
         [caller-frame caller-slots] (_restore-frame program caller-wire caller rows read-ref)
         [frame slots] (_restore-frame helper helper-wire active rows read-ref))
-  (Suspension (Need name #* args) [remaining]
+  (Suspension request [remaining]
     #(frame (+ caller-slots slots) [caller-frame])
     (get (get helper._env 0) (get active 3))))
 
@@ -412,6 +484,11 @@ behavior. Use an integrity-checked store for the payload and simulator state.
 (defn thaw [payload program [resolve-revision None]]
   "Validate and reopen a continuation without running it. Resolve stored references by exact ID."
   (setv data (_copy-json payload [_data-limit] 0))
+  (when (and (is (type data) dict)
+             (= (set data) #{"version" "fuel" "frames" "host_aliases" "request" "lists"})
+             (is (type (get data "version")) int)
+             (= (get data "version") _chain-version))
+    (return (_thaw-chain data program)))
   (when (and (is (type data) dict)
              (= (set data) #{"version" "fuel" "caller" "helper" "host_aliases" "request" "lists"})
              (is (type (get data "version")) int)
