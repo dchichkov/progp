@@ -147,9 +147,14 @@
     (raise (ValueError (if amend? "Expected (amend change ...) with one to twelve changes."
                                  "Expected (edits change ...) with one to twelve changes."))))
   ;; Replay the prior edit from the restored base so both sets of changes use the same validation.
-  (setv pending {} structural (set) entries (cut form 1 None))
-  (when amend? (setv entries [#* (cut prior 1 None) #* entries]))
-  (for [change entries]
+  (setv pending {} structural (set) prior-created (set)
+        entries (cut form 1 None) prior-count 0)
+  (when amend?
+    (setv prior-count (- (len prior) 1))
+    (when (> (+ prior-count (len entries)) 12)
+      (raise (ValueError "A candidate may contain at most twelve changes across edits and amend.")))
+    (setv entries [#* (cut prior 1 None) #* entries]))
+  (for [[index change] (enumerate entries)]
     (when (_tagged change 'edit-form)
       (.add structural (_edit-form change root selected pending test-name))
       (continue))
@@ -170,8 +175,11 @@
     (setv args (list (map str args)))
     (if create?
       (do (when (or (.exists path) (in name pending)) (raise (ValueError f"Path already exists: {name}")))
-          (setv (get pending name) (get args 0)))
-      (do (when (not (in name selected)) (raise (ValueError f"Select {name} before replacing text.")))
+          (setv (get pending name) (get args 0))
+          (when (< index prior-count) (.add prior-created name)))
+      (do (when (not (or (in name selected)
+                         (and (>= index prior-count) (in name prior-created))))
+            (raise (ValueError f"Select {name} before replacing text.")))
           (setv source (if (in name pending) (get pending name) (.decode (.read-bytes path)))
                 [old new] args)
           (setv matches (.count source old))
