@@ -74,6 +74,17 @@
   [(lfor row rows :if (matches? pattern (hy.read (get row 3))) (notice row))
    (if rows (get rows -1 0) cursor)])
 
+(defn subscription-snapshot [db actor]
+  "Read matching public notices in message order under the actor's current subscriptions."
+  (setv rows (.execute db (+ f"SELECT {fields},s.pattern FROM messages m "
+                            "JOIN subscriptions s ON s.topic=m.destination "
+                            "JOIN members a ON a.topic=s.topic AND a.actor=s.actor "
+                            "WHERE s.actor=? ORDER BY m.id") [actor]))
+  (list (.values (dfor row rows
+    :if (and (isinstance (hy.read (get row 2)) hy.models.Expression)
+             (matches? (hy.read (get row 5)) (hy.read (get row 3))))
+    (get row 0) (notice (cut row 0 5))))))
+
 (defn topic-event [db actor topic event]
   "Read the caller's own committed event in an authorized topic."
   (setv route (source-of topic))
