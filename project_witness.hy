@@ -79,6 +79,17 @@
   (setv form (read-prog (if (is source None) (_shipped "edit-retry.arti") source)))
   ((compile-prog form {"attempt!" attempt "none?" (fn [value] (is value None))})))
 
+(defn _declares-preflight [forms]
+  ;; A module-level do groups declarations without introducing a scope.
+  (any (gfor form forms
+    (and (isinstance form hy.models.Expression) (> (len form) 1)
+         (cond
+           (= (get form 0) 'do) (_declares-preflight (cut form 1 None))
+           (= (get form 0) 'defclass)
+             (do (setv index (if (isinstance (get form 1) hy.models.List) 2 1))
+                 (and (> (len form) index) (= (get form index) 'FixturePreflight)))
+           True False)))))
+
 ;; Witness policy may inspect proposal and red-receipt fields with get; identity still authorizes their use.
 (defn prove-witness [run context propose check-test]
   (setv root (get run :checkout) report (get run :report) feedback {}
@@ -136,9 +147,29 @@
       (with [file output] (.write file (.encode source)))
       (setv (get entry "status") "checking")
       (+= (get trace "checks") 1)
-      (setv module (. (Path name) stem) red (check-test module)
+      (setv module (. (Path name) stem) declared False)
+      (when (and (.endswith name ".hy") (in "FixturePreflight" source))
+        (try
+          (setv declared (_declares-preflight (hy.read-many source)))
+          (except [error SyntaxError] (return (reject entry "invalid" (str error) source)))))
+      (when declared
+        (setv preflight (check-test (+ module ".FixturePreflight"))
+              (get entry "preflight") preflight count (.get preflight "tests"))
+        (when (not (and (.get preflight "passed") (is (type count) int) (> count 0)))
+          (return (reject entry "preflight-failed"
+                     (+ "FixturePreflight must pass at least one setup-only case on the baseline.\n"
+                        (.get preflight "log" "")) source))))
+      (setv red (check-test module)
             count (.get red "tests") tests (when (is (type count) int) count)
             (get entry "tests") tests (get report "red") red (get report "test") name)
+      (when (and declared (get red "failed") (is-not (.get red "behavior_failed") True))
+        (return (reject entry "no-behavioral-red"
+                   (+ "The baseline must fail a case outside FixturePreflight.\n"
+                      (.get red "log" "")) source)))
+      (when (and declared (get red "failed") (is (.get red "fixture_failed") True))
+        (return (reject entry "fixture-failed"
+                   (+ "FixturePreflight must pass in the full baseline run.\n"
+                      (.get red "log" "")) source)))
       (when (get red "failed")
         (setv gap [name (| context {"acceptance" source "failure" (get red "log")})]
               (get entry "status") "red"

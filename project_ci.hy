@@ -14,15 +14,27 @@
   (import json sys traceback unittest)
   (setv loader (unittest.TestLoader) summary {"tests" 0 "passed" False "failed" False})
   (try
-    (setv suite (.loadTestsFromNames loader (cut sys.argv 1 None)))
+    (setv names (cut sys.argv 1 None)
+          suite (.loadTestsFromNames loader names))
     (when loader.errors (raise (ValueError (.join "\n" loader.errors))))
-    (setv result (.run (unittest.TextTestRunner) suite)
+    (setv setup-classes (lfor name names :if (in name sys.modules)
+                           (.get (vars (get sys.modules name)) "FixturePreflight"))
+          result (.run (unittest.TextTestRunner) suite)
           clean (and (.wasSuccessful result) (not result.skipped) (not result.expectedFailures))
           (get summary "tests") result.testsRun
           (get summary "passed") (and (> result.testsRun 0) clean)
           (get summary "failed") (and (bool result.failures) (not result.errors)
                                       (not result.skipped) (not result.expectedFailures)
                                       (not result.unexpectedSuccesses)))
+    ;; Use the loaded class identity, including for decorated classes and subtests.
+    (when (and (get summary "failed") (any (gfor cls setup-classes (isinstance cls type))))
+      (setv setup-ids (set (map id setup-classes))
+            fixture-failures (lfor [case _] result.failures
+                               (in (id (type (if (isinstance case unittest.case._SubTest)
+                                                 case.test_case case))) setup-ids))
+            (get summary "behavior_failed") (not (all fixture-failures)))
+      (when (any fixture-failures)
+        (setv (get summary "fixture_failed") True)))
     (when (and (= result.testsRun 0) clean (= (.countTestCases suite) 0))
       (setv (get summary "_empty") True))
     (except [Exception] (traceback.print-exc)))
@@ -159,9 +171,16 @@
         logs (lfor [result status] (zip results statuses)
                    :if (or clean (in status ["failed" "invalid"])) (get result "log"))
         share (max 1 (// 10000 (max 1 (len logs)))))
-  {"tests" (sum (gfor result results (get result "tests")))
-   "passed" passed "failed" failed "code" (if passed 0 1)
-   "log" (cut (.join "\n" (gfor log logs (cut log (- share) None))) 0 10000)})
+  (| {"tests" (sum (gfor result results (get result "tests")))
+      "passed" passed "failed" failed "code" (if passed 0 1)
+      "log" (cut (.join "\n" (gfor log logs (cut log (- share) None))) 0 10000)}
+     (if (any (gfor result results (in "behavior_failed" result)))
+       {"behavior_failed" (and failed (any (gfor [result status] (zip results statuses)
+                                           (.get result "behavior_failed" (= status "failed")))))}
+       {})
+     (if (and failed (any (gfor result results (is (.get result "fixture_failed") True))))
+       {"fixture_failed" True}
+       {})))
 
 (defn _public-result [result]
   (.pop result "_empty" None)
