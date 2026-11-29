@@ -187,6 +187,7 @@ host capabilities, whose bindings come from the Space compiling them.
 
   (defn operations [self]
     "Return explicit revision capabilities for a checked program."
+    (import prog_library [default-develop])
     (defn source [value [name None]]
       "Read a revision's form or export a checked fn under an explicit name."
       (if (is name None)
@@ -204,7 +205,7 @@ host capabilities, whose bindings come from the Space compiling them.
     {"source" source "version" version "fork" self.fork "pmap" pmap
      "commit" (fn [parent form] (self.commit form parent))
      "edit" self.edit "diff" self.diff "merge" self.merge
-     "history" self.history})
+     "history" self.history "develop" (default-develop)})
 
   (defn authorize [self environment program suite-id predicate]
     "Configure a host predicate for a route. It must return True on a passing revision."
