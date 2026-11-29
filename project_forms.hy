@@ -49,11 +49,18 @@
     (raise (ValueError "Expected a nonempty text literal.")))
   (str value))
 
+(defclass UnknownContextFiles [ValueError]
+  (defn __init__ [self paths]
+    (.__init__ (super) "Unknown context file.")
+    (setv self.paths paths)))
+
 (defn context-paths [paths entries]
   (when (not (and (isinstance paths List) (<= 1 (len paths) 6)))
     (raise (ValueError "Select one to six tracked context files.")))
-  (setv paths (list (dict.fromkeys (map literal paths))))
-  (when (not (<= (set paths) (set entries))) (raise (ValueError "Unknown context file.")))
+  (setv paths (list (dict.fromkeys (map literal paths)))
+        tracked (set entries)
+        unknown (lfor path paths :if (not (in path tracked)) path))
+  (when unknown (raise (UnknownContextFiles unknown)))
   paths)
 
 (defn milestone [form entries]
