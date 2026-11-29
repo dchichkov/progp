@@ -193,10 +193,42 @@ def _python_source_locations(text):
     return locations
 
 
+_HY_LOCATION_TOKEN = re.compile(
+    r';[^\r\n]*'
+    r'|#\[(?![ft](?:-|\[))(?P<delimiter>[^\[\]\r\n]*)\[[\s\S]*?\](?-i:(?P=delimiter))\]'
+    # Allow simple replacement fields, including ordinary quoted arguments.
+    # Nested interpolation and unfamiliar delimiters use the fallback below.
+    r'|(?:[ft]r?|r[ft])"(?:[^"\\{}]|\\[\s\S]|\{\{|\}\}'
+    r'|\{(?:[^"\\{};#]|(?<![ft])(?<![ft]r)"(?:[^"\\]|\\[\s\S])*")*\})*"'
+    r'|(?P<unsupported>#\[|(?:[ft]r?|r[ft])")'
+    r'|[bru]{0,2}"(?:[^"\\]|\\[\s\S])*(?:"|\\?\Z)',
+    re.IGNORECASE,
+)
+
+
+def _hy_location_lines(text):
+    # Mask comments and ordinary strings without reading forms. If a bracket
+    # or interpolated string needs more lexer support, keep only the old index.
+    parts, end = [], 0
+    for token in _HY_LOCATION_TOKEN.finditer(text):
+        if token["unsupported"]:
+            return []
+        parts.append(text[end:token.start()])
+        # Preserve every splitlines() boundary. A masked line starts with a
+        # comment marker so it cannot affect the indentation scan's scope.
+        parts.append(re.sub(r'[^\r\n\v\f\x1c-\x1e\x85\u2028\u2029]+', ';', token[0]))
+        end = token.end()
+    parts.append(text[end:])
+    return "".join(parts).splitlines()
+
+
 def with_source_locations(index, text, lines, path=""):
-    locations = _python_source_locations(text) if not path or path.endswith((".py", ".pyi", ".pyw")) else None
-    if locations is None:
-        locations = source_locations(lines)
+    if path.endswith((".hy", ".arti")):
+        locations = source_locations(_hy_location_lines(text))
+    else:
+        locations = _python_source_locations(text) if not path or path.endswith((".py", ".pyi", ".pyw")) else None
+        if locations is None:
+            locations = source_locations(lines)
     if locations:
         # Optional coordinates must not turn a compact view into a larger payload
         # or change the planner's existing character-count fallback.
