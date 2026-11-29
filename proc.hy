@@ -122,6 +122,16 @@
   (defn call [self closure #* args]
     (self._advance (fn [wait] (wait.call closure #* args)))))
 
+(defn _request-service [issuer pending]
+  ;; Resolve the captured origin; handle! still validates the live wait chain.
+  (while (isinstance pending _ForwardedWait)
+    (setv issuer pending._child
+          pending pending._pending-child))
+  (setv name pending.request.name)
+  (if (isinstance name str)
+    (.get issuer._services (str.__str__ name) #(None None))
+    #(None None)))
+
 (defn _drive [process run [pending None]]
   (try
     (with [(process-accounting process._budget process._usage)]
@@ -138,6 +148,10 @@
               request {"id" ident "name" need.name "args" need.args})
         (when (isinstance need RepairNeed)
           (setv (get request "failure") need.failure))
+        (when (isinstance outcome _ForwardedWait)
+          (setv [service-id _] (_request-service process outcome))
+          (when (is-not service-id None)
+            (setv (get request "service-id") service-id)))
         (_publish process {"status" "waiting" "request" request} #(ident outcome)))
       (_publish process {"status" "done" "result" outcome}))
     (except [error Exception]
@@ -172,7 +186,8 @@
   "Return detached state and evidence, the shared allowance, and process-local usage.
 
   Service IDs are revision IDs for stored handlers and process-local binding IDs
-  for lexical closures."
+  for lexical closures. A forwarded request includes its issuer's service-id
+  when pinned; services still describes only the observed process."
   (setv view (deepcopy (dict (get process._evidence -1)
                             :id process.id :evidence process._evidence)))
   (.update view {"revision" process._revision
@@ -210,11 +225,7 @@
 (defn serve! [process request-id expected-revision-id]
   "Dispatch the current request only if its admitted service matches the expected ID."
   (setv pending (_lookup-wait process request-id)
-        issuer process)
-  (while (isinstance pending _ForwardedWait)
-    (setv issuer pending._child
-          pending (_lookup-wait issuer pending._ident pending)))
-  (setv [service-id target] (.get issuer._services pending.request.name #(None None)))
+        [service-id target] (_request-service process pending))
   (when (or (is-not (type expected-revision-id) str)
             (!= service-id expected-revision-id))
     (raise (ValueError "No matching pinned service for this request.")))
