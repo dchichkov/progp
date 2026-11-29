@@ -5,6 +5,7 @@
 (import unittest.mock [patch])
 (import git_publish [git])
 (import plan_submission [project-caps])
+(import prog_eval [compile-prog read-prog])
 (import project_agent [experiment])
 (import project_fixture [check-fixture replay])
 (import run_budget [InsufficientTokens active allocate run-budget])
@@ -114,3 +115,27 @@
       (setv child (get body-scopes 0))
       (.assertIsNot self child parent)
       (.assertIs self child.parent parent))))
+
+(defclass CheckedNestedDeadline [unittest.TestCase]
+  (defn test_parent_recovers_unused_tokens_when_nested_body_fails [self]
+    (setv caps (project-caps) seen [])
+    (.assertTrue self (callable (.get caps "with-budget")) "Missing checked child wall-and-token scope.")
+    (defn observe []
+      (setv inner (.get active) outer inner.parent)
+      (.append seen [(getattr inner "tokens") (+ inner.start inner.seconds)
+                     (+ outer.start outer.seconds)])
+      (.reserve inner 3)
+      (.settle inner 3 {"input_tokens" 2 "output_tokens" 1})
+      (raise (RuntimeError "fixture stopped")))
+    (setv worker (compile-prog (read-prog "(defprog nested [] (with-budget 12 3 (fn [] (with-budget 7 60 (fn [] (observe))))))")
+                               (| caps {"observe" observe})))
+    (with [root (run-budget 20 60)]
+      (with [_ (.assertRaisesRegex self RuntimeError "fixture stopped")]
+        (worker))
+      (.assertIs self (.get active) root)
+      (.assertEqual self root.held 0)
+      (.assertEqual self root.charged 3)
+      (.assertEqual self ((get caps "remaining-tokens")) 17))
+    (setv [[tokens inner-deadline outer-deadline]] seen)
+    (.assertEqual self tokens 7)
+    (.assertEqual self inner-deadline outer-deadline)))
