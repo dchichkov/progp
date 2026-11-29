@@ -1,6 +1,6 @@
 """Activation changes the next review, not a review already waiting for its trial."""
 
-(import hy proc releases)
+(import hy json proc releases)
 (import contextlib [closing])
 (import pprint [pprint])
 (import prog_eval [Need compile-prog read-prog])
@@ -15,7 +15,49 @@
   (lfor row trials
     {"revision" (. (get row "value") id) "score" (get row "result")}))
 
-(defn _run [db trial-supplier]
+(setv _incumbent-source
+  "(defprog reviewer [candidate]
+             (let [report (trial candidate)]
+               (if (< report 10) False True)))"
+      _decision-source
+  "(defprog decide [candidate passed]
+             (if passed \"accept\" \"reject\"))")
+
+
+(defn _restore-review [db checkpoint]
+  (setv saved (json.loads checkpoint)
+        request (get saved "request")
+        args (get request "args"))
+  (when (not (and (= (get saved "version") 1)
+                  (= (get request "name") "trial")
+                  (= (len args) 1)
+                  (is (type (get args 0)) str)))
+    (raise (ValueError "Not a supported review checkpoint.")))
+  (setv candidate (get args 0))
+
+  (defn pending-trial [application]
+    ;; The checkpoint is already past opening the trial. Recreate only its wait.
+    (when (!= application candidate)
+      (raise (ValueError "Trial does not match the checkpoint.")))
+    (Need "trial" application))
+
+  ;; Replay only the checked prefix of this recipe, with no opening capability.
+  ;; Rebind the stored forms in a fresh Space; never consult the active route.
+  (setv runtime (Space db {"trial" pending-trial "<" (get data "<")})
+        reviewer (.commit runtime _incumbent-source)
+        decide (.commit runtime _decision-source))
+  (when (!= [reviewer.id decide.id] (get saved "callees"))
+    (raise (ValueError "Stored callees do not match the review checkpoint.")))
+  (setv process (proc.launch (library "reviewed") [candidate reviewer decide])
+        waiting (proc.observe process))
+  (when (not (and (= (get waiting "status") "waiting")
+                  (= (get waiting "request" "name") (get request "name"))
+                  (= (list (get waiting "request" "args")) args)))
+    (raise (ValueError "Restored review did not reach the checkpointed trial.")))
+  #(reviewer process waiting))
+
+
+(defn _run [db trial-supplier recover]
   (setv events [] route "local" program "reviewer" suite "review-safety/v1"
         boundary ["development-boundary" 5 True]
         search-cases [["search-low" 2 False] ["search-good" 7 True]]
@@ -36,14 +78,9 @@
           (Need "trial" candidate))))
 
   (setv space (Space db {"trial" trial "<" (get data "<")})
-        incumbent (.commit space
-          "(defprog reviewer [candidate]
-             (let [report (trial candidate)]
-               (if (< report 10) False True)))")
+        incumbent (.commit space _incumbent-source)
         reviewed (library "reviewed")
-        decide (_checked
-          "(defprog decide [candidate passed]
-             (if passed \"accept\" \"reject\"))")
+        decide (.commit space _decision-source)
         judge (_checked
           "(defprog diagnose [revision]
              (if (= (revision (get boundary 0)) (get boundary 2))
@@ -114,6 +151,14 @@
   (activate incumbent None)
   (setv [old-pin old-process old-wait] (begin "first-application"))
   (assert (= old-pin.id incumbent.id))
+  (when recover
+    (setv checkpoint (json.dumps {"version" 1
+                                  "callees" [old-pin.id decide.id]
+                                  "process" (get old-wait "id")
+                                  "request" (get old-wait "request")}))
+    (note "checkpoint" {"revision" old-pin.id "state" old-wait})
+    (proc.cancel! old-process (get old-wait "request" "id"))
+    (setv old-process None))
 
   ;; Run the host trial only after the first process has suspended.
   (setv report (if (is trial-supplier None) 8 (trial-supplier)))
@@ -146,6 +191,12 @@
   (assert (= (score tied gate-cases) (len gate-cases)))
   (blocked "stale" tied incumbent.id "Active revision changed")
 
+  (when recover
+    (setv original-address [(get old-wait "id") (get old-wait "request" "id")]
+          [old-pin old-process old-wait] (_restore-review db checkpoint))
+    (note "restore" {"revision" old-pin.id "state" old-wait
+                     "from-address" original-address}))
+
   ;; The applications receive the same report, so only the pinned policy differs.
   (setv [new-pin new-process new-wait] (begin "second-application"))
   (assert (= new-pin.id successor.id))
@@ -170,17 +221,21 @@
    "events" events "deployments" deployments})
 
 
-(defn demo [[trial-supplier None]]
+(defn demo [[trial-supplier None] [recover False]]
   "Run the proof in a fresh in-memory store and return a dictionary.
 
   Call trial-supplier once, with no arguments, while the first review waits.
   Both reviews receive its integer score (8 when no supplier is given).
 
+  With recover, checkpoint the first trial as JSON and retire its process.
+  After activation, recreate that wait with the pinned callees and fresh
+  process and request IDs. The trace links the restored wait to its old address.
+
   Stable keys: 'old-revision' and 'new-revision' are the pinned revision IDs;
   'old-result' and 'new-result' are their application verdicts; 'events'
   is the chronological trace, including process IDs, trial IDs, and evidence."
   (with [db (closing (releases.open-store ":memory:"))]
-    (_run db trial-supplier)))
+    (_run db trial-supplier recover)))
 
 (when (= __name__ "__main__")
   (pprint (demo)))
