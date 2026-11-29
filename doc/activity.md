@@ -1,5 +1,7 @@
 # Inspect model activity
 
+Set the call policy’s `experiment` field to a label when comparing runs. The call inspector includes it in the recorded policy.
+
 The project harness writes `activity.sqlite3` in its output directory. The serial, parallel and researcher commands print the path to their own run journal. Fixtures use the same format and carry the `fixture` backend label.
 
 ```sh

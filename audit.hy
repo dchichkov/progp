@@ -7,7 +7,7 @@
 (import uuid [uuid4])
 
 (setv _active-call (ContextVar "articoder_activity_call" :default None)
-      POLICY-FIELDS #("model" "tier" "effort" "cache_key" "document_context")
+      POLICY-FIELDS #("model" "tier" "effort" "cache_key" "document_context" "experiment")
       REPLY-FIELDS #("source" "error" "model" "service_tier" "id" "usage" "subscription" "fixture"))
 
 (defn now [] (.isoformat (datetime.now timezone.utc) :timespec "microseconds"))
