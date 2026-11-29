@@ -4,7 +4,7 @@
 (import hy.models [Integer])
 (import agent_forms [source-of])
 (import plan_submission [interface project-caps])
-(import prog_eval [compile-prog])
+(import prog_eval [compile-prog read-prog])
 (import prog_search [best])
 (import prog_store [Space])
 (import releases [open-store])
@@ -39,3 +39,14 @@
       (with [_ (.assertRaisesRegex self ValueError "Edit budget exhausted")]
         (choose seed worker 4))
       (.assertEqual self edits [[seed.id 4]]))))
+
+(defclass SharedDevelopEvidence [unittest.TestCase]
+  (defn test_false_is_failure_evidence_in_both_public_environments [self]
+    (with [db (closing (open-store ":memory:"))]
+      (for [caps [(project-caps) (.operations (Space db {}))]]
+        (.assertTrue self (callable (.get caps "develop")) "Shared checked develop is unavailable.")
+        (setv events [] run (compile-prog (read-prog "(defprog caller [v judge edit] (develop v judge edit 1))") caps))
+        (defn judge [value] (.append events ["judge" value]) (when (= value 0) False))
+        (defn edit [value evidence] (.assertIs self evidence False) (.append events ["edit" value]) 1)
+        (.assertEqual self (run 0 judge edit) 1)
+        (.assertEqual self events [["judge" 0] ["edit" 0] ["judge" 1]])))))
