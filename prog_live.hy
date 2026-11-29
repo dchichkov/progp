@@ -54,7 +54,7 @@
                             "check" (if (= source "active") "arity" "activation")
                             "failure" None}))
   (when (is-not on-ready None) (on-ready))
-  (pending.call revision.runner #* actuals))
+  (pending.call revision #* actuals))
 
 
 (defn run-live [program args space environment developer [on-break None]]

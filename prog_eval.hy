@@ -56,10 +56,11 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (_with-budget budget _evaluate budget True #(frame stack callers)))
 
   (defn call [self closure #* args]
-    "Run a checked closure in place of the application's missing result."
+    "Run a checked program in place of the application's missing result."
     (self._continuation)
-    (when (is-not (type closure) _Closure)
-      (raise (TypeError "Suspension.call expects a checked closure.")))
+    (setv closure (_as-closure closure))
+    (when (is closure None)
+      (raise (TypeError "Suspension.call expects a checked program.")))
     ;; Prepare the frame (including its arity check) before claiming the VM.
     (setv callee (_call-frame closure args)
           [budget [caller stack callers]] (self._continuation True))
@@ -306,6 +307,21 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (_run self args)
       (_with-budget [self._fuel] _run self args))))
 
+(setv _checked-wrappers [])
+
+(defn _register-checked-wrapper [kind unwrap]
+  (.append _checked-wrappers #(kind unwrap)))
+
+(defn _as-closure [value]
+  ;; Only registered exact types are unwrapped; host callables stay opaque.
+  (setv kind (type value))
+  (when (is kind _Closure) (return value))
+  (for [[wrapper unwrap] _checked-wrappers]
+    (when (is kind wrapper)
+      (setv runner (unwrap value))
+      (return (if (is (type runner) _Closure) runner None))))
+  None)
+
 (defn start [program #* args]
   "Run a checked program to a result or a Suspension.
 
@@ -314,9 +330,10 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   "
   (when (is-not (getattr _invocation "budget" None) None)
     (raise (RuntimeError "Cannot start during an active program invocation.")))
-  (when (is-not (type program) _Closure)
+  (setv closure (_as-closure program))
+  (when (is closure None)
     (raise (TypeError "start expects a checked program.")))
-  (_with-budget [program._fuel] _run program args True))
+  (_with-budget [closure._fuel] _run closure args True))
 
 (defn _call-frame [closure args]
   (when (!= (len args) (len closure._params))
@@ -366,11 +383,12 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (= op "apply")
       (do
         (setv arity (get operand 0)
-              actuals (_take stack arity) callee (.pop stack))
-        (if (is (type callee) _Closure)
+              actuals (_take stack arity) callee (.pop stack)
+              closure (_as-closure callee))
+        (if (is-not closure None)
           (do
             (.append callers #(code pc env fuel))
-            (setv [code pc env fuel] (_call-frame callee actuals)))
+            (setv [code pc env fuel] (_call-frame closure actuals)))
           (do
             (when (not (callable callee)) (raise (TypeError "Operator is not callable.")))
             (setv result (callee #* actuals))

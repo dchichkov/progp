@@ -11,7 +11,7 @@ never consults the connection or the active route when invoked.
 
 (import hy releases)
 (import hy.models [Expression List Symbol])
-(import prog_eval [compile-prog])
+(import prog_eval [compile-prog _register-checked-wrapper])
 (import releases [replace-subtree])
 
 
@@ -52,6 +52,9 @@ never consults the connection or the active route when invoked.
 
   (defn __call__ [self #* args #** kwargs]
     (self.runner #* args #** kwargs)))
+
+
+(_register-checked-wrapper Revision (fn [rev] rev.runner))
 
 
 (defn _require-revision [rev]
