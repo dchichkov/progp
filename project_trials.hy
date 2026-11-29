@@ -227,6 +227,100 @@ class HeldOut(unittest.TestCase):
         (get row "seconds") (get row "public_seconds"))
   row)
 
+(defn receipt-total [row]
+  "Return a trial total only when every provider call has a billing receipt."
+  (import math)
+  (setv calls (get row "serial_requests") receipts (.get row "provider_receipts" []))
+  (when (and (> calls 0) (= calls (len receipts)))
+    (setv total 0)
+    (for [[call receipt] (enumerate receipts 1)]
+      (setv amount (.get receipt "actual_usd" (.get receipt "billed_usd")))
+      (when (not (and (= (.get receipt "call") call) (in (type amount) [int float])
+                      (math.isfinite amount) (>= amount 0)))
+        (return None))
+      (+= total amount))
+    total))
+
+(defn study-summary [report]
+  (when (not (isinstance report dict))
+    (raise (ValueError "Expected a study report.")))
+  ;; The producer adds these fields only after the verification loop.
+  (setv seconds (.get report "seconds"))
+  (when (not (and (isinstance (.get report "ranking") #(list dict))
+                  (isinstance (.get report "transfer") dict)
+                  (in (type seconds) [int float]) (<= 0 seconds) (< seconds (float "inf"))))
+    (raise (ValueError "Study report is not final.")))
+  (setv task-list (.get report "tasks") strategies (.get report "strategies")
+        repeats (.get report "repeats") rows (.get report "trials"))
+  ;; The expected row count plus valid, distinct cells proves full coverage.
+  (when (not (and (isinstance task-list list) task-list
+                  (isinstance strategies dict) (= (set strategies) (set roles))
+                  (is (type repeats) int) (> repeats 0)
+                  (isinstance rows list) (= (len rows) (* (len task-list) (len roles) repeats))))
+    (raise (ValueError "Invalid study trial grid.")))
+  (setv families {} groups {} seen (set))
+  (for [task task-list]
+    (when (not (isinstance task dict)) (raise (ValueError "Invalid study task.")))
+    (setv name (.get task "name") family (.get task "family"))
+    (when (not (and (isinstance name str) name (not-in name families) (isinstance family str)))
+      (raise (ValueError "Invalid or duplicate study task.")))
+    (setv (get families name) family))
+  (for [row rows]
+    (when (not (isinstance row dict)) (raise (ValueError "Invalid study trial row.")))
+    (setv task (.get row "task") role (.get row "role") repeat (.get row "repeat"))
+    (when (not (and (isinstance task str) (in task families)
+                    (isinstance role str) (in role roles)
+                    (is (type repeat) int) (<= 1 repeat repeats)))
+      (raise (ValueError "Invalid study trial cell.")))
+    (setv cell #(task role repeat))
+    (when (in cell seen) (raise (ValueError "Duplicate study trial cell.")))
+    (.add seen cell)
+    (setv strategy (get strategies role)
+          pin (when (isinstance strategy dict) (.get strategy "id")))
+    (when (not (and (isinstance pin str) pin (= pin (.get row "revision"))))
+      (raise (ValueError "Trial does not match its pinned revision.")))
+    (setv key #((get families task) pin)
+          counts (.setdefault groups key {"passed" 0 "failed" 0 "unverified" 0 "cost" 0})
+          h (.get row "holdout"))
+    (when (and (is-not h None) (not (isinstance h dict)))
+      (raise (ValueError "Invalid trial holdout: expected a record or null.")))
+    (setv status (get row "status")
+          outcome (cond (or (is h None) (!= (.get h "tests") 2)) "unverified"
+                        (and (= status "passed") (is (.get h "passed") True)) "passed"
+                        (and (= status "holdout-failed") (is (.get h "passed") False)) "failed"
+                        True "unverified")
+          cost (receipt-total row))
+    (+= (get counts outcome) 1)
+    (when (is-not (get counts "cost") None)
+      (setv (get counts "cost") (when (is-not cost None) (+ (get counts "cost") cost)))))
+  (setv entries [])
+  (for [[[family pin] counts] (sorted (.items groups))]
+    (setv cost (get counts "cost"))
+    (.append entries `(group ~family ~pin (passed ~(get counts "passed")) (failed ~(get counts "failed"))
+                             (unverified ~(get counts "unverified")) (actual-usd ~(if (is cost None) 'unknown cost)))))
+  `(study-review ~@entries))
+
+(defn publish-review [report-path board actor topic grant]
+  "Publish an allowlisted summary of one host-granted completed study."
+  (import hashlib)
+  (import agent_forms [source-of])
+  (import mail_store [member? send!])
+  (import prog_library [library])
+  (setv path (.resolve (Path report-path)) route (source-of topic))
+  (defn authorize []
+    (when (not (and (isinstance topic hy.models.Expression) (= grant #((str path) actor route))
+                    (= path (.resolve (Path report-path))) (member? board actor route)))
+      (raise (PermissionError "Study review requires a matching grant and topic membership."))))
+  (authorize)
+  (setv summary (study-summary (json.loads (.read-text path :encoding "utf-8")))
+        event (+ "study-review:" (.hexdigest (hashlib.sha256 (.encode (json.dumps grant))))))
+  (defn post [body]
+    (with [board]
+      (authorize)
+      (when (!= body summary) (raise (ValueError "Expected the granted study summary.")))
+      (send! board event actor topic summary)))
+  ((library "study-review" {"read-study-summary" (fn [] summary) "post-study-summary!" post})))
+
 (defn verify [repo task row started]
   (when (!= (get row "status") "published") (return))
   (setv begin (time.monotonic) (get row "status") "holdout-failed")
