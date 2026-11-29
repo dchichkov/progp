@@ -1,0 +1,111 @@
+(import hy importlib importlib.util operator unittest)
+(import copy [deepcopy])
+(import prog_eval [Need compile-prog read-prog])
+
+(defn proc-api [case]
+  (.assertIsNotNone case (importlib.util.find_spec "proc") "The proc host adapter is missing")
+  (setv module (importlib.import_module "proc")
+        names ["launch" "observe" "reply!" "fail!"])
+  (for [name names]
+    (.assertTrue case (callable (getattr module (hy.mangle name) None))
+      (+ "Missing proc interface: " name)))
+  (lfor name names (getattr module (hy.mangle name))))
+
+(defn snapshot [case observe process status]
+  (.assertTrue case (hasattr process "id"))
+  (setv view (observe process))
+  (.assertIsInstance case view dict)
+  (.assertIn case "id" view)
+  (.assertEqual case (get view "id") process.id)
+  (.assertEqual case (.get view "status") status)
+  view)
+
+(defn request-id [case view name args]
+  (.assertIn case "request" view)
+  (setv request (get view "request"))
+  (.assertIsInstance case request dict)
+  (.assertEqual case (.get request "name") name)
+  (.assertIn case "args" request)
+  (.assertEqual case (tuple (get request "args")) args)
+  (.assertIn case "id" request)
+  (get request "id"))
+
+(defn evidence [case view]
+  (setv trail (.get view "evidence" (.get view "history")))
+  (.assertIsInstance case trail #(list tuple) "Observations must carry chronological evidence")
+  trail)
+
+(defn assert-extended [case before after]
+  (setv older (tuple (evidence case before)) newer (tuple (evidence case after)))
+  (.assertGreater case (len newer) (len older))
+  (.assertEqual case (cut newer 0 (len older)) older))
+
+(defclass ProcessTests [unittest.TestCase]
+  (defn test_named_replies_advance_only_their_process_and_preserve_evidence [self]
+    (setv [launch observe reply! fail!] (proc-api self)
+          program (compile-prog
+            (read-prog "(defprog script [x] (let [first (need \"score\" x)] (+ first (need \"score\" x))))")
+            {"need" Need "+" operator.add})
+          process (launch program [{"n" 7}])
+          initial (snapshot self observe process "waiting")
+          ident (get initial "id")
+          first-id (request-id self initial "score" #({"n" 7}))
+          pristine (deepcopy initial)
+          changed (observe process)
+          changed-request (get changed "request"))
+    (setv (get changed-request "name") "tampered"
+          (get (get (get changed-request "args") 0) "n") -1)
+    (setv trail (evidence self changed))
+    (when (isinstance trail list) (.clear trail))
+    (.assertEqual self (observe process) pristine)
+    (setv wrong (if (= first-id "wrong") "other-wrong" "wrong"))
+    (with [(.assertRaises self ValueError)] (reply! process wrong 99))
+    (.assertEqual self (observe process) pristine)
+
+    (setv other (launch program [8])
+          other-first (snapshot self observe other "waiting")
+          other-first-id (request-id self other-first "score" #(8)))
+    (.assertNotEqual self (get other-first "id") ident)
+    (.assertIs self (reply! other other-first-id 3) other)
+    (setv other-second (snapshot self observe other "waiting")
+          other-second-id (request-id self other-second "score" #(8)))
+    (with [(.assertRaises self ValueError)] (fail! other other-first-id "stale"))
+    (.assertEqual self (observe other) other-second)
+    (fail! other other-second-id "declined")
+    (setv failed (snapshot self observe other "failed"))
+    (.assertIn self "error" failed)
+    (.assertIn self "declined" (str (get failed "error")))
+    (assert-extended self other-second failed)
+    (.assertEqual self (observe process) pristine)
+
+    (.assertIs self (reply! process first-id 11) process)
+    (setv second (snapshot self observe process "waiting")
+          second-id (request-id self second "score" #({"n" 7})))
+    (.assertNotEqual self first-id second-id)
+    (.assertEqual self (get second "id") ident)
+    (assert-extended self pristine second)
+    (with [(.assertRaises self ValueError)] (reply! process first-id 100))
+    (.assertEqual self (observe process) second)
+    (.assertIs self (reply! process second-id 31) process)
+    (setv done (snapshot self observe process "done"))
+    (.assertEqual self (get done "id") ident)
+    (.assertEqual self (.get done "result") 42)
+    (assert-extended self second done)
+    (with [(.assertRaises self ValueError)] (reply! process second-id 0))
+    (.assertEqual self (observe process) done)
+    (.assertEqual self initial pristine))
+
+  (defn test_evaluator_failure_after_reply_is_observable [self]
+    (setv [launch observe reply! _] (proc-api self)
+          program (compile-prog
+            (read-prog "(defprog divide [] (div 12 (need \"divisor\")))")
+            {"need" Need "div" operator.floordiv})
+          process (launch program [])
+          waiting (snapshot self observe process "waiting")
+          ident (request-id self waiting "divisor" #()))
+    (.assertIs self (reply! process ident 0) process)
+    (setv failed (snapshot self observe process "failed"))
+    (.assertEqual self (get failed "id") (get waiting "id"))
+    (.assertIn self "error" failed)
+    (.assertIn self "zero" (.lower (str (get failed "error"))))
+    (assert-extended self waiting failed)))

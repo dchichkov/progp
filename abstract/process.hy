@@ -115,4 +115,28 @@ Return one sentence grounded in a specific detail, followed by a score from 1 to
   (print "Active development revision" revision (hy.repr successor))
   (print "Target after two edits" (hy.repr repaired)))
 
-(when (= __name__ "__main__") (demo))
+(defn host-process-example []
+  "Complete one process while another waits, then decline that wait."
+  (import importlib importlib.util)
+  (import prog_eval [Need compile-prog read-prog])
+  (assert (is-not (importlib.util.find_spec "proc") None) "Missing proc adapter")
+  (setv adapter (importlib.import_module "proc")
+        api (lfor name ["launch" "observe" "reply!" "fail!"]
+                 (getattr adapter (hy.mangle name) None)))
+  (assert (all (map callable api)) "Incomplete proc adapter")
+  (setv [launch observe reply! fail!] api
+        program (compile-prog (read-prog "(defprog ask [x] (need \"score\" x))")
+                              {"need" Need})
+        left (launch program [4])
+        waiting (observe left)
+        right (launch program [9])
+        request (get (observe right) "request")
+        [x] (get request "args"))
+  (reply! right (get request "id") (* 2 x))
+  (assert (= (observe left) waiting))
+  (fail! left (get (get waiting "request") "id") "declined")
+  #(waiting (observe right) (observe left)))
+
+(when (= __name__ "__main__")
+  (demo)
+  (for [view (host-process-example)] (print view)))
