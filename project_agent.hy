@@ -507,9 +507,23 @@
 (defn prove-gap! [run context]
   (defn propose [feedback]
     (try
-      (acceptance (ask run "test"
-        "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. If the test relies on a fixture, declare a unittest.TestCase named FixturePreflight with at least one test_ method. Use defclass directly at module level or inside module-level do groups, which may be nested. Do not generate the declaration with a macro. Exercise the same fixture setup and call contract used by the behavioral test, without calling or requiring the proposed behavior. FixturePreflight must pass in isolation on the pinned baseline before the behavioral red check. No mocks of that behavior, skips or expected failures."
-        (| context feedback)) (get run :checkout))
+      (setv name (.get feedback "previous_test_name")
+            root (get run :checkout)
+            form (ask run "test"
+        (+ "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. If the test relies on a fixture, declare a unittest.TestCase named FixturePreflight with at least one test_ method. Use defclass directly at module level or inside module-level do groups, which may be nested. Do not generate the declaration with a macro. Exercise the same fixture setup and call contract used by the behavioral test, without calling or requiring the proposed behavior. FixturePreflight must pass in isolation on the pinned baseline before the behavioral red check. No mocks of that behavior, skips or expected failures."
+           (if name (+ " Instead of a full replacement, you may amend your rejected proposal with "
+                       (source-of `(amend (replace ~name "unique exact old text" "new text"))) ".") ""))
+        (| context feedback)))
+      (when (and name (tagged form 'amend))
+        (setv [change] (parts form 'amend 1)
+              [target old new] (parts change 'replace 3))
+        (when (!= (literal target) name)
+          (raise (ValueError "Only the rejected test proposal may be amended.")))
+        ;; Replay the rejected source in memory, with no selected checkout files.
+        (setv prior (hy.as-model `(edits (create ~name ~(get feedback "previous_test"))))
+              revised (edits form root {} None :prior prior :allow-tests True)
+              form (hy.as-model `(acceptance ~name ~(get revised name)))))
+      (acceptance form root)
       (except [error ProjectContextError] (raise))
       (except [error ValueError] error)))
   (project_witness.prove-witness run context propose
