@@ -8,7 +8,7 @@
 (import inference [CallBudget])
 (import prog_store [Space])
 (import project_agent [digest experiment policy save-report strategy-route])
-(import project_ci [check-project])
+(import project_ci [check-project run-holdout-case])
 (import project_fixture [replay])
 (import releases [version])
 
@@ -321,8 +321,61 @@ class HeldOut(unittest.TestCase):
       (send! board event actor topic summary)))
   ((library "study-review" {"read-study-summary" (fn [] summary) "post-study-summary!" post})))
 
-(defn verify [repo task row started]
+(defn _verify-external-holdout [repo row pin]
+  (setv commit (get pin "commit") suite (get pin "suite")
+        sha (get pin "suite_sha256") ids (get pin "case_ids"))
+  (when (or (!= commit (get row "commit")) (!= sha (digest suite))
+            (!= commit (git repo "rev-parse" "--verify" (+ "refs/heads/" (get row "branch")))))
+    (raise (ValueError "The holdout pin does not match the published commit or suite digest.")))
+  (setv manifest (json.loads suite)
+        module (get manifest "module") function (get manifest "function")
+        cases (get manifest "cases") by-id {})
+  (when (or (not (isinstance module str))
+            (not (all (gfor part (.split module ".") (.isidentifier part))))
+            (not (isinstance function str)) (not (.isidentifier function))
+            (not (isinstance cases list)) (not (isinstance ids list)) (not ids))
+    (raise (ValueError "Invalid holdout suite or case list.")))
+  (for [case cases]
+    (setv ident (get case "id"))
+    (when (or (not (isinstance ident str)) (not ident) (in ident by-id)
+              (not (isinstance (get case "args") list)) (not (in "expected" case)))
+      (raise (ValueError "Invalid or duplicate holdout case.")))
+    (setv (get by-id ident) case))
+  (when (or (!= (len ids) (len by-id)) (!= (set ids) (set by-id)))
+    (raise (ValueError "The suite does not contain exactly the pinned holdout cases.")))
+  (with [folder (TemporaryDirectory)]
+    (setv checkout (/ (Path folder) "checkout"))
+    (git repo "clone" "--quiet" "--no-local" "--no-checkout" "--"
+         (str (.resolve (Path repo))) (str checkout))
+    (git checkout "checkout" "--quiet" "--detach" commit)
+    (when (!= (git checkout "rev-parse" "HEAD") commit)
+      (raise (ValueError "The holdout checkout does not match the pinned commit.")))
+    (setv executed [] report {"commit" commit "suite_sha256" sha
+                             "executed_case_ids" executed "passed_count" 0}
+          (get row "holdout") report)
+    ;; Only call arguments cross the sandbox boundary; the driver owns the assertions and verdict.
+    (for [ident ids]
+      (setv case (get by-id ident)
+            actual (run-holdout-case checkout module function (get case "args")))
+      (.append executed ident)
+      (when (= actual (get case "expected"))
+        (+= (get report "passed_count") 1)))
+    (setv (get row "status")
+          (if (= (get report "passed_count") (len ids)) "passed" "holdout-failed"))))
+
+(defn verify [repo task row started [external-holdout None]]
   (when (!= (get row "status") "published") (return))
+  (when (is-not external-holdout None)
+    (setv begin (time.monotonic))
+    (try
+      (_verify-external-holdout repo row external-holdout)
+      (except [error Exception]
+        (setv (get row "status") "evaluation-error"
+              (get row "error") f"{(. (type error) __name__)}: {error}"))
+      (finally
+        (setv (get row "holdout_seconds") (- (time.monotonic) begin)
+              (get row "seconds") (- (time.monotonic) started))))
+    (return))
   (setv begin (time.monotonic) (get row "status") "holdout-failed")
   (try
     (with [tmp (TemporaryDirectory)]
