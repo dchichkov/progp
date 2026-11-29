@@ -74,6 +74,16 @@
   [(lfor row rows :if (matches? pattern (hy.read (get row 3))) (notice row))
    (if rows (get rows -1 0) cursor)])
 
+(defn topic-event [db actor topic event]
+  "Read the caller's own committed event in an authorized topic."
+  (setv route (source-of topic))
+  (when (not (and (isinstance topic hy.models.Expression) (member? db actor route)))
+    (raise (ValueError "Reader is outside this board.")))
+  (setv row (.fetchone (.execute db
+    "SELECT body FROM messages WHERE event=? AND sender=? AND destination=?"
+    [event actor route])))
+  (if row (hy.read (get row 0)) None))
+
 (defn turn-notices [db name]
   (lfor row (.execute db (+ f"SELECT {fields} FROM messages m JOIN inbox i ON i.message=m.id "
                             "WHERE i.turn=? ORDER BY m.id") [name]) (notice row)))

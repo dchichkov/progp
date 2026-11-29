@@ -34,13 +34,41 @@
 
 (defn library [name [caps None]]
   "Load a checked strategy shipped with this harness. Callers select additional capabilities."
-  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "retry-supervisor" "fallback-supervisor"]))
+  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "usage-review" "retry-supervisor" "fallback-supervisor"]))
     (raise (ValueError "Unknown program library entry.")))
   (compile-prog (read-prog (.read-text (/ root (+ name ".arti")))) (| data (or caps {}))))
 
 (defn [cache] default-develop []
   "Share the default checked developer without changing library's caller bindings."
   (library "develop"))
+
+(defn usage-review-bindings [journal board actor reviewer topic]
+  "Pin receipt reads and count-only findings to one actor and topic."
+  (import json)
+  (import agent_forms [source-of])
+  (import audit [matching-project-activity])
+  (import mail_store [member? send! topic-event])
+  (setv route (source-of topic))
+  (defn authorize []
+    (when (not (and (isinstance topic Expression)
+                    (member? board actor route)
+                    (member? board reviewer route)))
+      (raise (ValueError "Usage review requires both actors to belong to the topic."))))
+  (defn finding-event [count]
+    (when (or (is-not (type count) int) (< count 0))
+      (raise (ValueError "A usage finding requires a nonnegative integer count.")))
+    (+ "usage-review:" (json.dumps [route actor reviewer count])))
+  (defn receipts [stage status decision]
+    (authorize)
+    (matching-project-activity journal actor stage status decision))
+  (defn prior-finding [count]
+    (authorize)
+    (topic-event board reviewer topic (finding-event count)))
+  (defn post-finding [count]
+    (with [board]
+      (authorize)
+      (send! board (finding-event count) reviewer topic `(usage-finding ~count))))
+  {"usage-receipts" receipts "prior-usage-finding" prior-finding "post-usage-finding!" post-finding})
 
 (defn milestone-bindings []
   "Supply checked recall, its inert data, and reviewed to the project strategy."

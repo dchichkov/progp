@@ -140,6 +140,15 @@
       FROM calls WHERE actor=? ORDER BY rowid DESC LIMIT 8" [actor])))
     (lfor row (reversed rows) (dict row))))
 
+(defn matching-project-activity [invoke actor stage status decision]
+  "Read matching receipts for one actor without loading prompts or replies."
+  (when (not (isinstance invoke Journal)) (return []))
+  (with [db (closing (open-history invoke.path))]
+    (lfor row (.execute db "SELECT id,stage,status,decision FROM calls
+      WHERE actor=? AND stage=? AND status=? AND decision=? ORDER BY rowid"
+      [actor stage status decision])
+      (dict row))))
+
 (defn list-calls [path]
   "Return recorded call IDs in insertion order without reading call payloads."
   (with [db (closing (open-history path))]
