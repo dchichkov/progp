@@ -14,7 +14,9 @@
 (defclass TestReviewPolicy [unittest.TestCase]
   (defn test_review_can_decline_a_verified_patch_without_a_strategy_bypass [self]
     ;; The fixture child runs real unittest in the existing CI isolation.
-    (.enterContext self (patch "project_agent.check_project" :side_effect check-fixture))
+    (setv ci (patch "project_agent.check_project" :side_effect check-fixture))
+    (.start ci)
+    (.addCleanup self ci.stop)
     (setv policy-slot (getattr project-agent "review_policy" None))
     (.assertIsInstance self policy-slot ContextVar
       "The project coder must expose an operator-controlled review-policy ContextVar.")
