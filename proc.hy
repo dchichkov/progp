@@ -6,6 +6,7 @@
 (import itertools [count])
 (import threading [current-thread])
 (import prog_eval [Suspension start])
+(import prog_store [Revision])
 (import run_budget [UsageLedger active process-accounting time-limit])
 
 (setv _ids (count 1))
@@ -25,14 +26,48 @@
           self._usage (UsageLedger)
           self._wait None
           self._handling False
+          self._result None
           self._evidence []))
 
   (defn [property] id [self] self._id))
 
+(setv _scalar-types #(#(str str.__str__) #(bytes bytes.__bytes__)
+                     #(int int.__int__) #(float float.__float__)
+                     #(complex complex.__complex__)))
+
+(defn _evidence-copy [value]
+  "Detach plain lists, tuples and dicts; normalize scalar subclasses.
+
+  Handles become (tag, id) pairs. Other values become ('opaque',).
+  Dict keys are projected too, so equal projected keys coalesce."
+  (setv memo {} seen (set))
+  (defn visit [item]
+    (setv ident (id item) kind (type item))
+    (when (in ident seen) (return))
+    (.add seen ident)
+    (cond
+      (is kind Revision) (setv (get memo ident) #("revision" item.id))
+      (is kind _Process) (setv (get memo ident) #("process" item.id))
+      (is kind dict) (for [[key child] (.items item)] (visit key) (visit child))
+      (or (is kind list) (is kind tuple)) (for [child item] (visit child))
+      (or (is item None) (is kind bool)) None
+      True (do
+        (for [[base normalize] _scalar-types]
+          (when (is kind base) (return))
+          (when (issubclass kind base)
+            (setv (get memo ident) (normalize item))
+            (return)))
+        (setv (get memo ident) #("opaque")))))
+  ;; Seed deepcopy before it sees any non-data leaves; it handles data cycles and aliases.
+  (visit value)
+  (deepcopy value memo))
+
 (defn _publish [process state [wait None]]
-  ;; Capture payloads now, before a later continuation can change them.
-  (.append process._evidence (deepcopy state))
-  (setv process._wait wait))
+  ;; Capture evidence now, without replacing the value a consumer will receive.
+  (setv snapshot (_evidence-copy state)
+        process._result (.get state "result")
+        process._wait wait)
+  (.append process._evidence snapshot))
 
 (defn _drive [process run [pending None]]
   (try
@@ -59,6 +94,12 @@
 (defn launch [program args [services None]]
   "Pin service bindings, then run a checked program until it waits, returns, or fails."
   (_drive (_Process program services) (fn [] (start program #* args))))
+
+(defn result [process]
+  "Return the original value of a done process, without copying or rerunning it."
+  (when (or (not process._evidence) (!= (get process._evidence -1 "status") "done"))
+    (raise (RuntimeError "Process has not completed successfully.")))
+  process._result)
 
 (defn observe [process]
   "Return detached state and evidence, the shared allowance, and process-local usage."
