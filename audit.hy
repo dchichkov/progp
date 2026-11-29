@@ -184,8 +184,13 @@
         token (.set _measurement-session session))
   (try
     (yield)
-    (when (in "error" session)
-      (raise (RuntimeError "Failed to record a baseline measurement.") :from (get session "error")))
+    (except [err BaseException]
+      (when (in "error" session)
+        (.add-note err "Failed to record a baseline measurement."))
+      (raise))
+    (else
+      (when (in "error" session)
+        (raise (RuntimeError "Failed to record a baseline measurement.") :from (get session "error"))))
     (finally (.reset _measurement-session token))))
 
 (defn baseline-comparison-id [db signature]
