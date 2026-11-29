@@ -214,7 +214,7 @@
             can-inspect False)
       (continue))
     (setv batch? (and (tagged result 'inspect) (> (len result) 1)
-                      (all (gfor request (cut result 1 None) (tagged request 'context-read))))
+                      (any (gfor request (cut result 1 None) (tagged request 'context-read))))
           reads (cond batch? (cut result 1 None)
                       (tagged result 'context-read) [result]))
     (when (not reads) (return result))
