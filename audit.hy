@@ -186,7 +186,7 @@
     (yield)
     (except [err BaseException]
       (when (in "error" session)
-        (.add-note err "Failed to record a baseline measurement."))
+        (BaseException.add-note err "Failed to record a baseline measurement."))
       (raise))
     (else
       (when (in "error" session)
