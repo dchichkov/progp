@@ -20,6 +20,7 @@ host capabilities, whose bindings come from the Space compiling them.
 (import weakref [WeakValueDictionary])
 
 (import hy releases)
+(import abstract.mail [lower-template-edit])
 (import prog_eval [compile-prog read-prog closure-source _signature _register-checked-wrapper])
 (import releases [replace-subtree])
 
@@ -143,12 +144,16 @@ host capabilities, whose bindings come from the Space compiling them.
       (raise (ValueError "Fork count must be a nonnegative integer.")))
     (lfor _ (range n) (Revision #* rev)))
 
-  (defn edit [self rev path old new]
-    "Commit a guarded subtree replacement. Paths are zero-based; [] is the root."
+  (defn edit [self rev path [old Ellipsis] [new Ellipsis]]
+    "Commit an indexed guarded replacement or a unique (template-edit pattern replacement)."
     (self._require-owner)
-    (setv row (self._stored rev)
-          form (replace-subtree (get row :form) path old new))
-    (self.commit form rev))
+    (setv form (get (self._stored rev) :form))
+    (cond
+      (and (is old Ellipsis) (is new Ellipsis))
+        (setv [path old new] (lower-template-edit form path))
+      (or (is old Ellipsis) (is new Ellipsis))
+        (raise (TypeError "An indexed edit requires both old and new forms.")))
+    (self.commit (replace-subtree form path old new) rev))
 
   (defn diff [self left right]
     "Return the structural edits from left to right."

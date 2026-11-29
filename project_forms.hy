@@ -6,6 +6,7 @@
 (import agent_forms [checked-source])
 (import prog_eval [read-form read-prog])
 (import prog_store [replace-subtree])
+(import abstract.mail [lower-template-edit])
 
 (defn _tagged [form tag]
   (and (isinstance form Expression) form (isinstance (get form 0) Symbol)
@@ -117,7 +118,8 @@
   source)
 
 (defn _edit-form [change root selected pending test-name]
-  (setv [filename indices old new] (parts change 'edit-form 4)
+  (setv named? (= (len change) 3)
+        [filename #* operands] (parts change 'edit-form (if named? 2 4))
         name (literal filename)
         path (edit-path root name test-name))
   (when (!= path.suffix ".arti")
@@ -129,9 +131,10 @@
   (setv pinned (get selected name))
   (when (!= (.read-bytes path) (.encode pinned))
     (raise (ValueError f"File changed since selection: {name}")))
-  (when (not (isinstance indices List))
+  (when (and (not named?) (not (isinstance (get operands 0) List)))
     (raise (ValueError "Expected a vector of subtree indices.")))
   (setv text (.get pending name pinned) form (read-prog text)
+        [indices old new] (if named? (lower-template-edit form (get operands 0)) operands)
         expected (replace-subtree form (list indices) old new)
         node form)
   (for [index indices] (setv node (get node index)))
