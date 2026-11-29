@@ -105,7 +105,10 @@
     (nonlocal feedback)
     (setv feedback {"test_error" message} (get entry "status") status
           rejected (.setdefault report "rejected_tests" []) (get entry "rejected_test") (len rejected))
-    (when (is-not source None) (setv (get feedback "previous_test") source))
+    (when (is-not source None)
+      (setv (get feedback "previous_test") source)
+      (when (= (get entry "origin") "fresh")
+        (setv (get feedback "previous_test_name") (get entry "test"))))
     (.append rejected feedback)
     None)
 
