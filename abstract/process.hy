@@ -116,27 +116,26 @@ Return one sentence grounded in a specific detail, followed by a score from 1 to
   (print "Target after two edits" (hy.repr repaired)))
 
 (defn host-process-example []
-  "Complete one process while another waits, then decline that wait."
-  (import importlib importlib.util)
-  (import prog_eval [Need compile-prog read-prog])
-  (assert (is-not (importlib.util.find_spec "proc") None) "Missing proc adapter")
-  (setv adapter (importlib.import_module "proc")
-        api (lfor name ["launch" "observe" "reply!" "fail!"]
-                 (getattr adapter (hy.mangle name) None)))
-  (assert (all (map callable api)) "Incomplete proc adapter")
-  (setv [launch observe reply! fail!] api
-        program (compile-prog (read-prog "(defprog ask [x] (need \"score\" x))")
-                              {"need" Need})
-        left (launch program [4])
-        waiting (observe left)
-        right (launch program [9])
-        request (get (observe right) "request")
-        [x] (get request "args"))
-  (reply! right (get request "id") (* 2 x))
-  (assert (= (observe left) waiting))
-  (fail! left (get (get waiting "request") "id") "declined")
-  #(waiting (observe right) (observe left)))
+  "Finish the second process before replying to the first."
+  (defn ask [x]
+    #("waiting" #("score" x)
+      (fn [score]
+        (if (is score None)
+          #("failed" "score declined")
+          #("done" score)))))
+  (defn answer [state]
+    (setv [_ [_ x] resume] state)
+    (resume (* 2 x)))
+
+  (setv first (ask 4)
+        second (ask 9)
+        third (ask 0))
+  #(#("first" (cut first 0 2))
+    #("second" (answer second))
+    #("first" (answer first))
+    #("third" ((get third 2) None))))
 
 (when (= __name__ "__main__")
   (demo)
-  (for [view (host-process-example)] (print view)))
+  (for [[name view] (host-process-example)]
+    (print name #* view)))
