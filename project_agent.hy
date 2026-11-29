@@ -1,5 +1,5 @@
 (require coder [defagent])
-(import argparse hashlib json os sqlite3 subprocess time)
+(import argparse dataclasses hashlib json os sqlite3 subprocess time)
 (import coder_context :as ctx)
 (import plan_submission [interface plan-action read-plan reserve tagged])
 (import agent_forms [source-of])
@@ -36,7 +36,7 @@
       read-syntax (+ syntax " For up to four original excerpts per stage response, return (context-read \"field\" \"member or empty\" start count). "
                      "Use a 1-based start and a positive integer count. Counts above 80 are capped at 80 lines. "
                      "To continue after a capped read, use the same field and member and add 80 to start (for example, start at 81 after starting at 1). "
-                     "For a single source file use its path as member. After the last excerpt return the stage response."))
+                     "For a single source file use its path as member. To batch excerpts, return (inspect (context-read \"sources\" \"file.hy\" 1 20) (context-read \"sources\" \"file.hy\" 41 20)). Each excerpt counts toward the same four-excerpt limit. After the last excerpt return the stage response."))
 
 (defclass ProjectContextError [ValueError])
 
@@ -213,22 +213,39 @@
       (setv view (ctx.put-work view (gfor q work #((source-of q) (source-of (read-value q read)))))
             can-inspect False)
       (continue))
-    (when (not (and (isinstance result Expression) result (= (get result 0) 'context-read)))
-      (return result))
+    (setv batch? (and (tagged result 'inspect) (> (len result) 1)
+                      (any (gfor request (cut result 1 None) (tagged request 'context-read))))
+          reads (cond batch? (cut result 1 None)
+                      (tagged result 'context-read) [result]))
+    (when (not reads) (return result))
     (when (>= (len excerpts) 4) (raise (ProjectContextError "This stage already read four source excerpts.")))
-    (try (setv excerpt (read-excerpt view result))
-         (except [error ValueError]
-           (when corrected
-             (raise (ProjectContextError (+ "Invalid context read after correction: " (str error))) :from error))
-           (setv corrected True
-                 view (ctx.put view "context_read_error" (str error)))
-           (continue)))
-    (when (any (gfor old excerpts (= excerpt (dfor [k v] (.items old) :if (!= k "remaining_reads") k v))))
-      (raise (ProjectContextError "This stage already used that source excerpt.")))
-    (when excerpts (setv view (ctx.put view "previous_excerpts" excerpts)))
-    (setv (get excerpt "remaining_reads") (- 3 (len excerpts))
-          view (ctx.put view "requested_excerpt" excerpt))
-    (.append excerpts excerpt)))
+    ;; Validate the whole group before spending any reads or changing the view.
+    (setv pending [])
+    (try
+      (when (> (+ (len excerpts) (len reads)) 4)
+        (raise (ValueError "The batch exceeds this stage's remaining source excerpts.")))
+      (for [request reads]
+        (setv excerpt (read-excerpt view request))
+        (when (or (in excerpt excerpts) (in excerpt pending))
+          (raise ((if batch? ValueError ProjectContextError) "This stage already used that source excerpt.")))
+        (.append pending excerpt))
+      (except [ProjectContextError] (raise))
+      (except [error ValueError]
+        (when corrected
+          (raise (ProjectContextError (+ "Invalid context read after correction: " (str error))) :from error))
+        (setv corrected True
+              view (ctx.put view "context_read_error" (str error)))
+        (continue)))
+    (.extend excerpts pending)
+    ;; Put the newest excerpt after the history, even if a prior reply installed it first.
+    (setv records (lfor [index excerpt] (enumerate excerpts)
+                        (| excerpt {"remaining_reads" (- 3 index)}))
+          view (dataclasses.replace view :fields
+                 (tuple (gfor field view.fields
+                         :if (not (in field.name ["requested_excerpt" "context_read_error"])) field))))
+    (when (> (len records) 1)
+      (setv view (ctx.put view "previous_excerpts" (cut records 0 -1))))
+    (setv view (ctx.put view "requested_excerpt" (get records -1)))))
 
 (defn summarize-context [run selection purpose [budget 400]]
   "Explicit model-backed handoff; repeated requests on a run reuse the recorded result."
