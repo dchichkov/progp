@@ -10,7 +10,7 @@
     `(capabilities
        (inspection (inspect harness) (inspect thread) (inspect coder) (inspect coder-address) (inspect chat) (inspect goal))
        (work ~@(gfor q (+ work-forms list-reads) `(eval ~q)))
-       (message-board (inspect board) (eval (read-since ~board 0)))
+       (message-board (inspect board) (eval (read-since ~board 0)) (eval (read-since ~board 0 "search term")))
        (repository (eval (revisions)) (eval (changes)) (eval (changes draft)) (eval (changes coder-draft)) (eval (files))
                    (eval (source "programs.hy" 1 20)) (eval (source "programs.hy" 1 20 "HEAD"))
                    (eval (diff "coder.arti" 1 40 draft)))
