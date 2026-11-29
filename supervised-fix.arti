@@ -7,10 +7,11 @@
     (until (satisfies? repo goal) (worker repo goal))
     (setf (nth 0 (todo)) (subst 'done 'open (first (todo))))
     repo)
-  (defagent worker [repo goal]
-    (if (empty? (mail '(resolved _)))
-      (send! (supervisor) '(blocked "Verify readiness" "Which fixture should I use?"))
-      (revise! repo goal (mail '(resolved _))))
-    repo)
+  (defprog worker [repo goal]
+    (let [replies (mail '(resolved _))]
+      (let [effect (if (= (len replies) 0)
+                     (send! (supervisor) '(blocked "Verify readiness" "Which fixture should I use?"))
+                     (revise! repo goal replies))]
+        repo)))
   (goal "In value.hy make (ready) return True for the offline readiness fixture."
         "test_offline_readiness"))

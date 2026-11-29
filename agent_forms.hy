@@ -1,7 +1,7 @@
 (import hy re)
 (import identity [acting current fresh-address open-issues private-mail resident resolve-issue! send-private!])
 (import contextvars [ContextVar])
-(import hy.models [Expression String Symbol List])
+(import hy.models [Expression String Symbol List Keyword])
 (import owners [owner-address])
 (import work [document-forms examples :as work-forms goal-description queries is-work-query observe])
 (import list_forms [compile-value compile-write literal-form mutations reads :as list-reads sequence-items writes :as list-writes])
@@ -37,21 +37,32 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
   (and (isinstance form Expression) (= (len form) arity)
        (= (cut form 0 (len prefix)) prefix)))
 
+(defn actor-address [] (. (.get current) address))
+
+(defn actor-send! [recipient body]
+  (send-private! (.get current) recipient body))
+
+(defn actor-mail [#* patterns]
+  (when (> (len patterns) 1)
+    (raise (ValueError "Mail takes at most one pattern.")))
+  (setv notices (private-mail (.get current)))
+  (when (not patterns) (return notices))
+  (import abstract.mail [matches?])
+  (setv [pattern] patterns)
+  (lfor notice notices :if (matches? pattern (get notice -1)) notice))
+
 (defn compile-mail [form]
   (when (= form '(mail))
-    (return (fn [repo env] (private-mail (.get current)))))
+    (return (fn [repo env] (actor-mail))))
   (when (not (and (call? form '(mail) 2) (call? (get form 1) '(quote) 2)))
     (raise (ValueError "Expected (mail) or (mail 'pattern).")))
-  (import abstract.mail [matches?])
   (setv pattern (get form 1 1))
-  (fn [repo env]
-    (lfor notice (private-mail (.get current))
-          :if (matches? pattern (get notice -1)) notice)))
+  (fn [repo env] (actor-mail pattern)))
 
 (defn data-evidence [value]
   (defn public [v]
     (cond (isinstance v #(list List Expression)) (all (map public v))
-          True (or (is v None) (isinstance v #(str int Symbol)))))
+          True (or (is v None) (isinstance v #(str int Symbol Keyword)))))
   (when (not (public value)) (raise (ValueError "Expected public Lisp data as evidence.")))
   (source-of (hy.as-model value)))
 
@@ -78,7 +89,7 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
       (do (setv getter (compile-mail form))
           (fn [repo goal [env None]] (source-of (hy.as-model (getter repo env)))))
     (= form '(issues)) (fn [repo goal [env None]] (source-of (hy.as-model (open-issues (.get current)))))
-    (= form '(identity)) (fn [repo goal [env None]] (. (.get current) address))
+    (= form '(identity)) (fn [repo goal [env None]] (actor-address))
     (= form '(diagnose repo)) (fn [repo goal [env None]] (diagnose repo))
     (= form '(previous-attempt-source repo)) (fn [repo goal [env None]] (previous-attempt-source repo))
     (= form '(first-failure repo)) (fn [repo goal [env None]] (next (iter (get repo :failures)) ""))
@@ -95,6 +106,15 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
     True (raise (ValueError "Unknown evidence form."))))
 
 (setv active-calls (ContextVar "active_agent_calls" :default #()))
+
+(defn supervisor-address []
+  (setv stack (.get active-calls))
+  (when (>= (len stack) 2) (get stack -2 1)))
+
+(defn revise-with-evidence! [repo goal evidence]
+  (when (isinstance goal list) (setv goal (first-failing-goal repo goal)))
+  (satisfies? repo goal)
+  (revise! repo goal (evidence goal)))
 
 (defclass Agent []
   "A checked Articoder definition with its callable body."
@@ -169,11 +189,8 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
         (fn [repo env]
           (observe expr repo :goal (when (= expr '(progress)) (current-goal repo env))
                    :plan form :step (or enclosing expr)))
-      (= expr '(identity)) (fn [repo env] (. (.get current) address))
-      (= expr '(supervisor))
-        (fn [repo env]
-          (setv stack (.get active-calls))
-          (when (>= (len stack) 2) (get stack -2 1)))
+      (= expr '(identity)) (fn [repo env] (actor-address))
+      (= expr '(supervisor)) (fn [repo env] (supervisor-address))
       (and (call? expr '(identity) 2) (bound (get args 0)))
         (do (defn worker-address [repo env]
               (setv worker (get env (get args 0)))
@@ -191,7 +208,7 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
             (when (not (or (isinstance body String) (call? body '(quote) 2)))
               (raise (ValueError "Expected a literal mail body.")))
             (setv message (if (isinstance body String) body (get body 1)))
-            (fn [repo env] (send-private! (.get current) (target repo env) message)))
+            (fn [repo env] (actor-send! (target repo env) message)))
       (and (call? expr '(evolve-coder! repo) 3) (bound (get args 1)))
         (action (hy.macroexpand-1 expr __name__) scope)
       (and (in op '(until unless)) (>= (len args) 2)
@@ -268,12 +285,9 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
       (and (call? expr '(revise! repo) 4) (or (bound (get args 1)) (= (get args 1) '(goal))))
         (do (setv subject (get args 1) target (operand subject)
                   evidence (compile-evidence (get args 2) subject form expr scope operand))
-            (defn repair [repo env]
-              (setv goal (target repo env))
-              (when (isinstance goal list) (setv goal (first-failing-goal repo goal)))
-              (satisfies? repo goal)
-              (revise! repo goal (evidence repo goal env)))
-            repair)
+            (fn [repo env]
+              (revise-with-evidence! repo (target repo env)
+                (fn [goal] (evidence repo goal env)))))
       True (raise (ValueError "Unknown coder step."))))
 
   (setv names (cut params 1 None) body (block (cut form 3 None) (set names)))
