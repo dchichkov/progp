@@ -130,10 +130,16 @@ def compact(ctx, name, method="reference"):
 
 
 def read(ctx, name, member="", start=1, count=40):
-    value = json.loads(ctx.field(name).original)
+    field = ctx.field(name)
+    value = json.loads(field.original)
     if member:
-        if not isinstance(value, dict) or member not in value:
+        if not isinstance(value, dict):
             raise ValueError("Unknown context member.")
+        if member not in value:
+            visible = json.loads(field.view)
+            names = sorted(value.keys() & visible.keys())[:12] if isinstance(visible, dict) else []
+            hint = f" Available members: {json.dumps(names, ensure_ascii=False)}" if names else ""
+            raise ValueError("Unknown context member." + hint)
         value = value[member]
     if type(start) is not int or type(count) is not int or start < 1 or not 1 <= count <= 80:
         raise ValueError("Use a positive line and 1–80 lines.")
