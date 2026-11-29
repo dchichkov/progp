@@ -8,12 +8,18 @@
 (setv active (ContextVar "articoder_run_budget" :default None))
 
 (defclass RunBudget []
-  (defn __init__ [self tokens seconds]
+  (defn __init__ [self tokens seconds * [parent None]]
     (for [n [tokens seconds]]
       (when (and (is-not n None) (not (and (is (type n) int) (> n 0))))
         (raise (ValueError "Run budgets must be positive integers."))))
-    (setv self.tokens tokens self.seconds seconds self.start (monotonic)
-          self.held 0 self.charged 0 self.lock (Lock))
+    (setv self.tokens tokens self.seconds (if parent parent.seconds seconds)
+          self.start (if parent parent.start (monotonic))
+          self.held 0 self.charged 0 self.lock (if parent parent.lock (Lock))
+          self.parent parent self.closed False)
+    (when parent
+      (when (is tokens None)
+        (raise (ValueError "Token allocations must be positive integers.")))
+      (.reserve parent tokens))
     None)
 
   (defn time-left [self]
@@ -22,16 +28,39 @@
 
   (defn reserve [self n]
     (with [self.lock]
+      (setv scope self)
+      (while scope
+        (when scope.closed
+          (raise (ValueError "Run token budget allocation is closed.")))
+        (setv scope scope.parent))
       (when (and (is-not self.tokens None) (> (+ n self.held self.charged) self.tokens))
         (raise (ValueError f"Run token budget cannot reserve {n} tokens ({(- self.tokens self.held self.charged)} available).")))
       (+= self.held n)))
+
+  (defn _allocation-hold [self]
+    ;; After exit, only already-admitted work retains a hold.
+    (setv unspent (max 0 (- self.tokens self.charged)))
+    (if self.closed (min unspent self.held) unspent))
+
+  (defn _settle [self released actual]
+    ;; The shared lock makes each conversion from hold to charge atomic up the tree.
+    (setv before (when self.parent (._allocation-hold self)))
+    (-= self.held released)
+    (+= self.charged actual)
+    (when self.parent
+      (._settle self.parent (- before (._allocation-hold self)) actual)))
 
   (defn settle [self n usage]
     (setv inputs (.get usage "input_tokens") outputs (.get usage "output_tokens")
           actual (when (and (is (type inputs) int) (is (type outputs) int)) (+ inputs outputs)))
     (with [self.lock]
-      (-= self.held n)
-      (+= self.charged (if (is actual None) n actual))))
+      (._settle self n (if (is actual None) n actual))))
+
+  (defn _close-allocation [self]
+    (with [self.lock]
+      (when (not self.closed)
+        (setv before (._allocation-hold self) self.closed True)
+        (._settle self.parent (- before (._allocation-hold self)) 0))))
 
   (defn snapshot [self]
     (with [self.lock]
@@ -47,6 +76,17 @@
   "The host opens this scope once. pmap copies the binding, sharing the ledger."
   (setv token (.set active (RunBudget tokens seconds)))
   (try (yield (.get active)) (finally (.reset active token))))
+
+(defn [contextmanager] allocate [tokens]
+  "Hold a child token allowance from the active budget for this host scope."
+  (setv parent (.get active))
+  (when (is parent None)
+    (raise (ValueError "Token allocation requires an active run budget.")))
+  (setv child (RunBudget tokens None :parent parent))
+  (try
+    (setv token (.set active child))
+    (try (yield child) (finally (.reset active token)))
+    (finally (._close-allocation child))))
 
 (defn time-limit [[maximum None]]
   (setv budget (.get active) left (when budget (.time-left budget)))
