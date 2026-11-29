@@ -492,6 +492,12 @@
           (get report "base") base
           (get report "documents") (if (is docs None)
             (lfor path ["README.md" "GUIDELINES.md"] :if (in path (get tree :entries)) path) docs))
+    (when (and (is-not docs None) (in "GUIDELINES.md" (get tree :entries)))
+      (setv selected [])
+      (for [path [#* docs "GUIDELINES.md"]]
+        (when (or (!= path "GUIDELINES.md") (not (in path selected)))
+          (.append selected path)))
+      (setv (get report "documents") selected))
     (when (not (get report "documents")) (raise (ValueError "Specify a tracked project document with --doc.")))
     (with [folder (if keep-checkout (nullcontext out) (TemporaryDirectory))]
       (setv checkout (/ (.resolve (Path folder)) "checkout"))
