@@ -366,8 +366,9 @@
   None)
 
 (defn choose-milestone [run intent files]
-  (setv contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files. You can select (todo) and (guidelines) by name. Include the implementations of interfaces the acceptance test will call."
-        contract (+ contract " You may instead emit the following plan reply. " (source-of interface))
+  (import project_forms [UnknownContextFiles])
+  (setv milestone-contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files. You can select (todo) and (guidelines) by name. Include the implementations of interfaces the acceptance test will call."
+        contract (+ milestone-contract " You may instead emit the following plan reply. " (source-of interface))
         context (| intent {"tracked_files" files})
         form (ask run "plan" (+ contract " Before deciding, you may make one optional inspection: return (inspect [\"path.hy\" ...]) for source or (inspect-activity) for recent project-coder activity.") context))
   (cond
@@ -375,14 +376,23 @@
     (setv [selection] (parts form 'inspect 1)
           paths (context-paths selection files)
           (get run :report "inspected") paths
-          form (ask run "plan" contract (| context {"sources" (dfor p paths p (read-file run p))})))
+          context (| context {"sources" (dfor p paths p (read-file run p))})
+          form (ask run "plan" contract context))
 
     (and (isinstance form Expression) form (= (get form 0) 'inspect-activity))
     (do
       (parts form 'inspect-activity 0)
-      (setv form (ask run "plan" contract
-                    (| context {"activity" (recent-project-activity (get run :invoke) (.get (get run :report) "identity" "project-coder"))})))))
-  (if (tagged form 'run-plan) form (milestone form files)))
+      (setv context (| context {"activity" (recent-project-activity (get run :invoke) (.get (get run :report) "identity" "project-coder"))})
+            form (ask run "plan" contract context))))
+  (when (tagged form 'run-plan) (return form))
+  (try
+    (milestone form files)
+    (except [error UnknownContextFiles]
+      (setv rejection (source-of `(milestone-rejected (unknown-context-files [~@error.paths]) ~form)))
+      (milestone (ask run "plan"
+                     (+ milestone-contract " Correct the rejected milestone using only files tracked in the pinned tree. This is the only correction opportunity.")
+                     (| context {"milestone_rejection" rejection}))
+                 files))))
 
 (defn prove-gap! [run context]
   (defn propose [feedback]
