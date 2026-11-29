@@ -374,7 +374,7 @@
   (setv invoke (get run :invoke) checkout (get run :checkout))
   (when (not (isinstance invoke Journal))
     (return (check-project checkout modules)))
-  (import audit [baseline-comparison-id])
+  (import audit [baseline-comparison-id record-baseline-measurement])
   (import project-ci [baseline-runner-settings])
   (with [db (closing (.connect invoke))]
     (with [db]
@@ -406,6 +406,7 @@
                  (except [sqlite3.Error] None))))
         (.execute db "UPDATE project_checks SET seconds=?,outcome=?,baseline_comparison_id=? WHERE rowid=?"
                   [seconds outcome comparison-id check-id]))
+      (when comparison-id (record-baseline-measurement signature seconds))
       (except [sqlite3.Error] None)))
   (setv start (time.monotonic) signature None)
   (try

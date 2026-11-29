@@ -167,6 +167,23 @@
                 {"at" at "kind" kind "data" (json.loads data)}))
     item))
 
+(import contextlib [contextmanager])
+
+(setv _measurement-path (ContextVar "baseline_measurement_path" :default None))
+
+(defn [contextmanager] baseline-measurement-session [path]
+  "Accumulate baseline timings in a host-owned database separate from job journals."
+  (setv path (.resolve (Path path)))
+  (os.close (os.open path (| os.O_CREAT os.O_WRONLY) 0o600))
+  (with [db (closing (sqlite3.connect path :timeout 15))]
+    (when (.fetchone (.execute db "SELECT 1 FROM sqlite_master WHERE name='calls'"))
+      (raise (ValueError "Use a separate database for baseline measurements.")))
+    (.execute db "CREATE TABLE IF NOT EXISTS baseline_measurements(
+      comparison_id TEXT PRIMARY KEY, check_count INTEGER NOT NULL, cumulative_seconds REAL NOT NULL)"))
+  (setv token (.set _measurement-path path))
+  (try (yield)
+       (finally (.reset _measurement-path token))))
+
 (defn baseline-comparison-id [db signature]
   "Key comparison IDs to this journal without storing the host inputs."
   (import hmac)
@@ -177,6 +194,16 @@
   (setv [secret] (.fetchone (.execute db "SELECT secret FROM baseline_comparison_session WHERE slot=1")))
   (.hexdigest (hmac.new secret (.encode (json.dumps signature)) "sha256")))
 
+(defn record-baseline-measurement [signature seconds]
+  (setv path (.get _measurement-path))
+  (when path
+    (with [db (closing (sqlite3.connect path :timeout 15))]
+      (with [db]
+        (.execute db "INSERT INTO baseline_measurements(comparison_id,check_count,cumulative_seconds)
+                      VALUES (?,1,?) ON CONFLICT(comparison_id) DO UPDATE SET
+                      check_count=check_count+1, cumulative_seconds=cumulative_seconds+excluded.cumulative_seconds"
+                  [(baseline-comparison-id db signature) seconds])))))
+
 (defn timing-profile [path * [include-cache-usage False] [include-baseline-comparisons False]]
   "Read model and CI timings, with optional cache coverage and baseline comparisons."
   (with [db (closing (open-history path))]
@@ -184,8 +211,9 @@
           cache-by-stage {}
           cache-usage {"cached_input_tokens" 0 "uncached_input_tokens" 0
                        "calls_with_cache_usage" 0})
-    (for [row (.execute db "SELECT id,started_at,actor,stage,status,seconds AS elapsed_seconds,response
-                            FROM calls ORDER BY rowid")]
+    (setv measurement-db (.fetchone (.execute db "SELECT 1 FROM sqlite_master WHERE type='table' AND name='baseline_measurements'")))
+    (for [row (if measurement-db [] (.execute db "SELECT id,started_at,actor,stage,status,seconds AS elapsed_seconds,response
+                            FROM calls ORDER BY rowid"))]
       (setv call (dict row)
             reply (json.loads (or (.pop call "response") "{}"))
             source (.get reply "source")
@@ -223,7 +251,9 @@
     (setv report {"calls" calls "checks" checks})
     (when include-baseline-comparisons
       (setv (get report "baseline_comparisons")
-        (if (in "baseline_comparison_id" columns)
+        (cond measurement-db
+          (lfor row (.execute db "SELECT comparison_id,check_count,cumulative_seconds FROM baseline_measurements ORDER BY rowid") (dict row))
+          (in "baseline_comparison_id" columns)
           (lfor row (.execute db "SELECT baseline_comparison_id AS comparison_id,
                       COUNT(*) AS check_count, SUM(seconds) AS cumulative_seconds
                     FROM project_checks
@@ -231,7 +261,7 @@
                       AND baseline_comparison_id IS NOT NULL AND seconds IS NOT NULL
                     GROUP BY baseline_comparison_id ORDER BY MIN(rowid)")
             (dict row))
-          [])))
+          True [])))
     (when include-cache-usage
       (setv (get cache-usage "total_calls") (len calls)
             (get report "cache_usage") cache-usage
