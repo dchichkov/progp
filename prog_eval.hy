@@ -308,7 +308,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
           (when (< (len node) 3) (raise (ValueError "fn needs parameters and a body.")))
           (setv params (_parameters (get node 1))
                 body (_compile-body (cut node 2 None) (.union scope params) code.resolve-revision))
-          (_emit code "closure" #(params body)))
+          (_emit code "closure" #(params body node)))
 
         (= tag "let")
         (do
@@ -357,6 +357,71 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (setv runner (unwrap value))
       (return (if (is (type runner) _Closure) runner None))))
   None)
+
+(defn _free-names [code params]
+  (setv names (set))
+  (defn visit [code bound]
+    ;; Each compiled branch balances its lexical bindings, so a linear
+    ;; scan sees the right scope without evaluating either branch.
+    (for [[op operand] code]
+      (cond
+        (= op "load") (when (not (in operand bound)) (.add names operand))
+        (= op "bind") (.append bound operand)
+        (= op "unbind") (when operand (setv bound (cut bound 0 (- operand))))
+        (= op "closure")
+        (do
+          (setv [params body _] operand)
+          (visit body (+ bound (list params)))))))
+  (visit code (list params))
+  names)
+
+(defn _source-form [node]
+  (setv kind (type node))
+  (cond
+    (is kind Expression) (+ "(" (.join " " (map _source-form node)) ")")
+    (is kind List) (+ "[" (.join " " (map _source-form node)) "]")
+    (is kind String) (hy.repr (str node))
+    (is kind Integer) (str (int node))
+    (is kind Symbol) (str node)
+    True (raise (TypeError "Cannot render an unchecked form."))))
+
+(defn closure-source [closure]
+  "Export a returned checked fn as defprog source.
+
+  Compile (defprog make-adder [offset] (fn [x] (+ x offset))) with +
+  supplied as a capability. Calling make-adder with 7 gives a live fn
+  that returns 12 on input 5. Exporting that fn gives:
+
+    (defprog exported-closure [x] (let [offset 7] (+ x offset)))
+
+  Pass this text to read-prog and compile-prog in a fresh environment
+  supplying +, and the resulting program still returns 12 on input 5.
+  Only referenced lexical integers and strings are retained. Supply any
+  capabilities and any stored-revision resolver separately at compile time.
+  "
+  (when (not (and (is (type closure) _Closure) (is closure._name None)))
+    (raise (TypeError "closure-source expects a returned checked fn.")))
+  (setv free (_free-names closure._code closure._params) bindings [])
+  (for [name (sorted free)]
+    (setv env closure._env)
+    ;; The last frame holds capabilities, not lexical captures.
+    (while (is-not (get env 1) None)
+      (setv [frame env] env)
+      (when (in name frame)
+        (setv value (get frame name))
+        (when (not (in (type value) #(int str)))
+          (raise (TypeError (+ "Cannot export lexical capture: " name))))
+        (.extend bindings [name (if (is (type value) str) (hy.repr value) (str value))])
+        (break))))
+  (setv name "exported-closure" suffix 0)
+  (while (in name free)
+    (setv suffix (+ suffix 1) name (.format "exported-closure-{}" suffix)))
+  (setv body (.join " " (map _source-form (cut closure.form 2 None))))
+  (when bindings
+    (setv body (.format "(let [{}] {})" (.join " " bindings) body)))
+  (setv source (.format "(defprog {} [{}] {})" name (.join " " closure._params) body))
+  (read-prog source)
+  source)
 
 (defn start [program #* args]
   "Run a checked program to a result or a Suspension.
@@ -411,8 +476,8 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (= op "unbind") (for [_ (range operand)] (setv env (get env 1)))
       (= op "closure")
       (do
-        (setv [params body] operand)
-        (.append stack (_Closure params body env fuel)))
+        (setv [params body form] operand)
+        (.append stack (_Closure params body env fuel :form form)))
       (= op "apply")
       (do
         (setv arity (get operand 0)
