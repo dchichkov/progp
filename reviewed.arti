@@ -1,0 +1,2 @@
+(defprog reviewed [candidate reviewer decide]
+  (decide candidate (reviewer candidate)))
