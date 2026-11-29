@@ -368,7 +368,7 @@
   (defn propose [feedback]
     (try
       (acceptance (ask run "test"
-        "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. No mocks of that behavior, skips or expected failures."
+        "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. If the test relies on a fixture, add a top-level unittest.TestCase named FixturePreflight with at least one test_ method. Exercise the same fixture setup and call contract used by the behavioral test, without calling or requiring the proposed behavior. FixturePreflight must pass in isolation on the pinned baseline before the behavioral red check. No mocks of that behavior, skips or expected failures."
         (| context feedback)) (get run :checkout))
       (except [error ProjectContextError] (raise))
       (except [error ValueError] error)))

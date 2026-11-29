@@ -136,7 +136,21 @@
       (with [file output] (.write file (.encode source)))
       (setv (get entry "status") "checking")
       (+= (get trace "checks") 1)
-      (setv module (. (Path name) stem) red (check-test module)
+      (setv module (. (Path name) stem) declared False)
+      (when (and (.endswith name ".hy") (in "FixturePreflight" source))
+        (try
+          (setv declared (any (gfor form (hy.read-many source)
+            (and (isinstance form hy.models.Expression) (> (len form) 1)
+                 (= (get form 0) 'defclass) (= (get form 1) 'FixturePreflight)))))
+          (except [error SyntaxError] (return (reject entry "invalid" (str error) source)))))
+      (when declared
+        (setv preflight (check-test (+ module ".FixturePreflight"))
+              (get entry "preflight") preflight count (.get preflight "tests"))
+        (when (not (and (.get preflight "passed") (is (type count) int) (> count 0)))
+          (return (reject entry "preflight-failed"
+                     (+ "FixturePreflight must pass at least one setup-only case on the baseline.\n"
+                        (.get preflight "log" "")) source))))
+      (setv red (check-test module)
             count (.get red "tests") tests (when (is (type count) int) count)
             (get entry "tests") tests (get report "red") red (get report "test") name)
       (when (get red "failed")
