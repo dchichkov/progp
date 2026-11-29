@@ -1,5 +1,7 @@
 # Articoder Programming Language
 
+**Non mare coquimus; saxa liquefacimus.**
+
 **Articoder is a Lisp-inspired program-processing language for continuously self-programming systems.** Programs, agents, repositories, executions, and development processes are first-class values in the language design.
 
 *Lisp is for processing lists. Articoder is for processing programs.*

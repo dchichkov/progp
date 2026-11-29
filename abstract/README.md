@@ -72,3 +72,17 @@ hy self_edit.hy
 hy process.hy
 hy -m unittest test_prog test_mail test_process
 ```
+
+## Run a sample with Articoder
+
+From the repository root, start Hy with the samples on the import path.
+
+```sh
+PYTHONPATH=abstract hy
+```
+
+Import `coder` from `coder` to load the checked agent in `coder.arti`. For the function repair, import `seed`, `gap-at-three`, and `shift` from `self_edit`. Set `goal` to `{:initial seed :contract "Return 5 at 3." :examples [[[3] 5]]}` and create `repo` with `(repository None goal)` from `programs`.
+
+Bind the repository's `:judge` to a function of `revision` and `goal` that calls `gap-at-three` on the revision's `:form`. Return `[]` for `None` or the gap as a failure string in a list. Bind `:edit` to a function of `repo`, `goal`, and `diagnosis` that shifts the current form by `(int diagnosis)` and returns a revision with `:form` and `:source`. Use `source-of` from `agent_forms` to serialize the form. Run `(coder repo goal)` and read the repaired form with `(get repo :history -1 :form)`.
+
+To develop an Articoder agent, start `history` with a quoted `defagent` and call `(develop! history judge edit fuel)`. Have `judge` run each candidate on a fresh fixture repository using `compile-agent`. Return `None` when the trial passes or evidence when it fails. Use the form from `(active history)` in the next trial.
