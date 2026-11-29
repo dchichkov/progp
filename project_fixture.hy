@@ -8,7 +8,7 @@
   (import project_ci [runner])
   (setv python (/ (Path (sysconfig.get-path "scripts")) "python3")
         child (subprocess.run
-          [python "-c" "import sys, hy; hy.eval(hy.read(sys.argv.pop(1)), globals())"
+          [python "-B" "-c" "import sys, hy; hy.eval(hy.read(sys.argv.pop(1)), globals())"
            runner #* modules]
           :cwd checkout :stdout subprocess.PIPE :stderr subprocess.STDOUT
           :encoding "utf-8" :errors "replace" :timeout 30)
