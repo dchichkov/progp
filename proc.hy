@@ -199,7 +199,11 @@
 (defn serve! [process request-id expected-revision-id]
   "Dispatch the current request only if its admitted service matches the expected ID."
   (setv pending (_lookup-wait process request-id)
-        rev (.get process._services pending.request.name))
+        issuer process)
+  (while (isinstance pending _ForwardedWait)
+    (setv issuer pending._child
+          pending (_lookup-wait issuer pending._ident pending)))
+  (setv rev (.get issuer._services pending.request.name))
   (when (or (is rev None) (is-not (type expected-revision-id) str)
             (!= rev.id expected-revision-id))
     (raise (ValueError "No matching pinned revision for this request.")))
