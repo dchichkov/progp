@@ -31,6 +31,19 @@ A checked program can yield anywhere it calls a bound capability that returns `N
 
 `observe` returns detached evidence. `result` returns the actual completed value, which may itself be a program or another process. A request ID identifies one wait. A stale ID leaves the current wait available. A trusted handler can supply a value or run a checked program on the saved stack. Use `(proc.launch program args :services bindings)` to pin a mapping of service names to stored revisions, then `(proc.serve! p request-id revision-id)` to dispatch to the admitted binding. These processes run in memory on the evaluator's owner thread. Durable recovery currently has a smaller supported subset. [Process API](../proc.hy) · [Checkpoint format and recovery](live-development.md)
 
+## Repair a failed step in place
+
+Bind `(repairable "repair-score" step ZeroDivisionError)` from `prog_live` as a
+capability in a checked program. On the selected failure, `observe` shows a
+waiting request with the original arguments and a `failure` diagnostic. A
+`proc.handle!` handler can pass that wait to `resolve-need` so an authorized
+evaluator checks the replacement before it runs on the saved stack.
+
+Wrap a synchronous step that is safe to retry. Keep effects that must occur
+once outside that step. The caller, the enclosing skill's locals, and the
+remaining evaluator fuel carry through this boundary. The repair request
+lives in memory. [Adapter](../prog_live.hy) · [Acceptance test](../test_repairable_step.hy)
+
 ## Account for a process
 
 The process captures its active allowance at launch and uses it when a later reply resumes it. Its observation carries the shared budget and its own model usage by operation. Two processes may therefore see the same remaining balance and different usage. The host can reserve a smaller child allowance with Hy's `(with [child (allocate tokens)] ...)`; the child inherits the absolute deadline. Unused tokens return on exit, and missing provider usage keeps the estimate charged. Evaluator fuel counts checked instructions separately. [Budget implementation](../run_budget.hy) · [Project command options](project-coder.md#project-coder-context)

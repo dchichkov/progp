@@ -1,6 +1,16 @@
 """Resolve checked program suspensions through one environment's active routes."""
 
-(import prog_eval [Suspension _check-tree _signature read-form start])
+(import prog_eval [FuelExhausted RepairNeed Suspension _check-tree _signature read-form start])
+
+
+(defn repairable [name step condition]
+  "Wrap a synchronous step as a repair point. Only use for steps safe to repeat."
+  (fn [#* args]
+    (try
+      (step #* args)
+      (except [FuelExhausted] (raise))
+      (except [error condition]
+        (RepairNeed name (.format "{}: {}" (getattr (type error) "__name__") (str error)) #* args)))))
 
 
 (defn _check-arity [name params args]

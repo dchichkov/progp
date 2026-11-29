@@ -5,7 +5,7 @@
 (import prog_store [stored-revision?])
 (import itertools [count])
 (import threading [current-thread])
-(import prog_eval [Suspension start])
+(import prog_eval [RepairNeed Suspension start])
 (import prog_store [Revision])
 (import run_budget [UsageLedger active process-accounting time-limit])
 
@@ -79,11 +79,11 @@
     (if (isinstance outcome Suspension)
       (do
         (setv need outcome.request
-              ident (str (next _ids)))
-        (_publish process
-          {"status" "waiting"
-           "request" {"id" ident "name" need.name "args" need.args}}
-          #(ident outcome)))
+              ident (str (next _ids))
+              request {"id" ident "name" need.name "args" need.args})
+        (when (isinstance need RepairNeed)
+          (setv (get request "failure") need.failure))
+        (_publish process {"status" "waiting" "request" request} #(ident outcome)))
       (_publish process {"status" "done" "result" outcome}))
     (except [error Exception]
       ;; Only an unused continuation can be retried under the same request id.
