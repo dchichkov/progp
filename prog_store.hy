@@ -10,34 +10,12 @@ never consults the connection or the active route when invoked.
 (import types [MappingProxyType])
 
 (import hy releases)
-(import hy.models [Expression List Symbol])
-(import prog_eval [compile-prog])
+(import prog_eval [compile-prog read-prog _signature])
 (import releases [replace-subtree])
 
 
 (defn _lisp [form]
   (.removeprefix (hy.repr form) "'"))
-
-
-(defn _read-one [source]
-  (setv forms (list (hy.read-many source)))
-  (when (!= (len forms) 1)
-    (raise (ValueError "Expected exactly one defprog form.")))
-  (get forms 0))
-
-
-(defn _signature [form]
-  (when (not (and (isinstance form Expression) (>= (len form) 4)
-                  (isinstance (get form 0) Symbol) (= (get form 0) 'defprog)
-                  (isinstance (get form 1) Symbol) (isinstance (get form 2) List)))
-    (raise (ValueError "Expected (defprog name [params] body ...).")))
-  (setv params (get form 2))
-  (when (not (all (gfor param params (isinstance param Symbol))))
-    (raise (ValueError "Expected parameter names to be symbols.")))
-  (setv names (tuple (map str params)))
-  (when (!= (len names) (len (set names)))
-    (raise (ValueError "Parameter names must be distinct.")))
-  #((str (get form 1)) names))
 
 
 (setv _Revision (namedtuple "_Revision" "id source program params parent runner"))
@@ -48,7 +26,7 @@ never consults the connection or the active route when invoked.
 
   (defn [property] form [self]
     ;; Return a fresh model so its reader metadata cannot alias the handle.
-    (hy.read self.source))
+    (read-prog self.source))
 
   (defn __call__ [self #* args #** kwargs]
     (self.runner #* args #** kwargs)))
@@ -87,8 +65,8 @@ never consults the connection or the active route when invoked.
     row)
 
   (defn _pin [self row]
-    (setv form (get row :form)
-          [program params] (_signature form))
+    (setv form (read-prog (get row :source))
+          [program params _] (_signature form))
     (when (!= #(program params) #((get row :name) (tuple (map str (get row :params)))))
       (raise (ValueError "Stored signature does not match the defprog form.")))
     (Revision (get row :id) (get row :source) program params (get row :parent)
@@ -97,9 +75,9 @@ never consults the connection or the active route when invoked.
   (defn commit [self form [parent None]]
     "Validate source or a form, then intern it as a root or a compatible child."
     (self._require-owner)
-    (setv source (_lisp (if (isinstance form str) (_read-one form) form))
-          parsed (_read-one source)
-          [program params] (_signature parsed)
+    (setv source (_lisp (if (isinstance form str) (read-prog form) form))
+          parsed (read-prog source)
+          [program params _] (_signature parsed)
           parent-id None)
     (when (is-not parent None)
       (setv base (self._stored parent))
@@ -128,7 +106,7 @@ never consults the connection or the active route when invoked.
     (self._require-owner)
     (setv row (self._stored rev)
           form (replace-subtree (get row :form) path old new))
-    (self.commit (_lisp form) rev))
+    (self.commit form rev))
 
   (defn diff [self left right]
     "Return the structural edits from left to right."
@@ -153,8 +131,8 @@ never consults the connection or the active route when invoked.
     ;; Distinct branches need a new revision even if their merged source
     ;; matches an existing revision. Validate exactly what will be stored.
     (setv source (_lisp (get preview :form))
-          parsed (_read-one source)
-          [program params] (_signature parsed)
+          parsed (read-prog source)
+          [program params _] (_signature parsed)
           run (self._compile parsed)
           ident (releases.intern-merge-revision! self._db program (list params)
                                                  source left-id right-id))
