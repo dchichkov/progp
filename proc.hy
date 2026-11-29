@@ -1,5 +1,6 @@
 """An in-memory driver for checked programs, on the evaluator's owner thread."""
 
+(import prog_checkpoint)
 (import collections.abc [Mapping])
 (import copy [deepcopy])
 (import prog_store [stored-revision?])
@@ -186,6 +187,15 @@
   (when (is-not process._forwarded-by forwarded-by)
     (raise (RuntimeError "This wait is owned by a forwarding process.")))
   (get wait 1))
+
+(defn checkpoint [process request-id program]
+  "Export the current owned wait without consuming its continuation."
+  (prog_checkpoint.freeze (_lookup-wait process request-id) program))
+
+(defn restore [program payload [resolve-revision None] [services None]]
+  "Validate a checkpoint and publish its wait at a fresh address without starting the program."
+  (setv pending (prog_checkpoint.thaw payload program :resolve-revision resolve-revision))
+  (_drive (_Process program services) (fn [] pending)))
 
 (defn handle! [process request-id handler]
   "Pass the pending suspension to handler, which must consume it and return the next evaluator state."

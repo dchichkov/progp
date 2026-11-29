@@ -1,7 +1,9 @@
 """Activation changes the next review, not a review already waiting for its trial."""
 
 (import hy json proc releases)
-(import contextlib [closing])
+(import contextlib [ExitStack closing])
+(import os.path [join])
+(import tempfile [TemporaryDirectory])
 (import pprint [pprint])
 (import prog_eval [Need compile-prog read-prog])
 (import prog_library [data library])
@@ -24,40 +26,7 @@
              (if passed \"accept\" \"reject\"))")
 
 
-(defn _restore-review [db checkpoint]
-  (setv saved (json.loads checkpoint)
-        request (get saved "request")
-        args (get request "args"))
-  (when (not (and (= (get saved "version") 1)
-                  (= (get request "name") "trial")
-                  (= (len args) 1)
-                  (is (type (get args 0)) str)))
-    (raise (ValueError "Not a supported review checkpoint.")))
-  (setv candidate (get args 0))
-
-  (defn pending-trial [application]
-    ;; The checkpoint is already past opening the trial. Recreate only its wait.
-    (when (!= application candidate)
-      (raise (ValueError "Trial does not match the checkpoint.")))
-    (Need "trial" application))
-
-  ;; Replay only the checked prefix of this recipe, with no opening capability.
-  ;; Rebind the stored forms in a fresh Space; never consult the active route.
-  (setv runtime (Space db {"trial" pending-trial "<" (get data "<")})
-        reviewer (.commit runtime _incumbent-source)
-        decide (.commit runtime _decision-source))
-  (when (!= [reviewer.id decide.id] (get saved "callees"))
-    (raise (ValueError "Stored callees do not match the review checkpoint.")))
-  (setv process (proc.launch (library "reviewed") [candidate reviewer decide])
-        waiting (proc.observe process))
-  (when (not (and (= (get waiting "status") "waiting")
-                  (= (get waiting "request" "name") (get request "name"))
-                  (= (list (get waiting "request" "args")) args)))
-    (raise (ValueError "Restored review did not reach the checkpointed trial.")))
-  #(reviewer process waiting))
-
-
-(defn _run [db trial-supplier recover]
+(defn _run [db trial-supplier [reopen None]]
   (setv events [] route "local" program "reviewer" suite "review-safety/v1"
         boundary ["development-boundary" 5 True]
         search-cases [["search-low" 2 False] ["search-good" 7 True]]
@@ -77,7 +46,8 @@
       (do (note "open" {"candidate" candidate})
           (Need "trial" candidate))))
 
-  (setv space (Space db {"trial" trial "<" (get data "<")})
+  (setv caps {"trial" trial "<" (get data "<")}
+        space (Space db caps)
         incumbent (.commit space _incumbent-source)
         reviewed (library "reviewed")
         decide (.commit space _decision-source)
@@ -125,13 +95,17 @@
         (return)))
     (raise (AssertionError "A control unexpectedly activated its revision.")))
 
-  (defn begin [candidate]
-    (setv pin (active)
-          process (proc.launch reviewed [candidate pin decide])
-          waiting (proc.observe process))
+  (defn trial-wait [process candidate]
+    (setv waiting (proc.observe process))
     (assert (= (get waiting "status") "waiting") waiting)
     (assert (= (get waiting "request" "name") "trial"))
     (assert (= (list (get waiting "request" "args")) [candidate]))
+    waiting)
+
+  (defn begin [candidate]
+    (setv pin (active)
+          process (proc.launch reviewed [candidate pin decide])
+          waiting (trial-wait process candidate))
     (note "waiting" {"revision" pin.id "state" waiting})
     #(pin process waiting))
 
@@ -151,11 +125,9 @@
   (activate incumbent None)
   (setv [old-pin old-process old-wait] (begin "first-application"))
   (assert (= old-pin.id incumbent.id))
-  (when recover
-    (setv checkpoint (json.dumps {"version" 1
-                                  "callees" [old-pin.id decide.id]
-                                  "process" (get old-wait "id")
-                                  "request" (get old-wait "request")}))
+  (when (is-not reopen None)
+    (setv checkpoint (json.dumps
+      (proc.checkpoint old-process (get old-wait "request" "id") reviewed)))
     (note "checkpoint" {"revision" old-pin.id "state" old-wait})
     (proc.cancel! old-process (get old-wait "request" "id"))
     (setv old-process None))
@@ -191,9 +163,12 @@
   (assert (= (score tied gate-cases) (len gate-cases)))
   (blocked "stale" tied incumbent.id "Active revision changed")
 
-  (when recover
+  (when (is-not reopen None)
     (setv original-address [(get old-wait "id") (get old-wait "request" "id")]
-          [old-pin old-process old-wait] (_restore-review db checkpoint))
+          db (reopen)
+          space (Space db caps)
+          old-process (proc.restore reviewed (json.loads checkpoint) :resolve-revision space.load)
+          old-wait (trial-wait old-process (get old-wait "request" "args" 0)))
     (note "restore" {"revision" old-pin.id "state" old-wait
                      "from-address" original-address}))
 
@@ -222,20 +197,29 @@
 
 
 (defn demo [[trial-supplier None] [recover False]]
-  "Run the proof in a fresh in-memory store and return a dictionary.
+  "Run the proof in a fresh store and return a dictionary.
 
   Call trial-supplier once, with no arguments, while the first review waits.
   Both reviews receive its integer score (8 when no supplier is given).
 
-  With recover, checkpoint the first trial as JSON and retire its process.
-  After activation, recreate that wait with the pinned callees and fresh
-  process and request IDs. The trace links the restored wait to its old address.
+  With recover, serialize the first trial's continuation as JSON and retire
+  its process. After activation, reopen the store and restore the wait with
+  its pinned callees and fresh IDs, without starting the application again.
+  The trace links the restored wait to its old address.
 
   Stable keys: 'old-revision' and 'new-revision' are the pinned revision IDs;
   'old-result' and 'new-result' are their application verdicts; 'events'
   is the chronological trace, including process IDs, trial IDs, and evidence."
-  (with [db (closing (releases.open-store ":memory:"))]
-    (_run db trial-supplier recover)))
+  (if recover
+    (with [directory (TemporaryDirectory)
+           connections (ExitStack)]
+      (setv path (join directory "reviews.sqlite3"))
+      (defn reopen []
+        (.close connections)
+        (.enter-context connections (closing (releases.open-store path))))
+      (_run (reopen) trial-supplier reopen))
+    (with [db (closing (releases.open-store ":memory:"))]
+      (_run db trial-supplier))))
 
 (when (= __name__ "__main__")
   (pprint (demo)))
