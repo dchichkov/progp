@@ -242,11 +242,44 @@ class HeldOut(unittest.TestCase):
     total))
 
 (defn study-summary [report]
-  (setv families (dfor task (get report "tasks") (get task "name") (get task "family")) groups {})
-  (for [row (get report "trials")]
-    (setv pin (get report "strategies" (get row "role") "id"))
-    (when (!= pin (get row "revision")) (raise (ValueError "Trial does not match its pinned revision.")))
-    (setv key #((get families (get row "task")) pin)
+  (when (not (isinstance report dict))
+    (raise (ValueError "Expected a study report.")))
+  ;; The producer adds these fields only after the verification loop.
+  (setv seconds (.get report "seconds"))
+  (when (not (and (isinstance (.get report "ranking") #(list dict))
+                  (isinstance (.get report "transfer") dict)
+                  (in (type seconds) [int float]) (<= 0 seconds) (< seconds (float "inf"))))
+    (raise (ValueError "Study report is not final.")))
+  (setv task-list (.get report "tasks") strategies (.get report "strategies")
+        repeats (.get report "repeats") rows (.get report "trials"))
+  ;; The expected row count plus valid, distinct cells proves full coverage.
+  (when (not (and (isinstance task-list list) task-list
+                  (isinstance strategies dict) (= (set strategies) (set roles))
+                  (is (type repeats) int) (> repeats 0)
+                  (isinstance rows list) (= (len rows) (* (len task-list) (len roles) repeats))))
+    (raise (ValueError "Invalid study trial grid.")))
+  (setv families {} groups {} seen (set))
+  (for [task task-list]
+    (when (not (isinstance task dict)) (raise (ValueError "Invalid study task.")))
+    (setv name (.get task "name") family (.get task "family"))
+    (when (not (and (isinstance name str) name (not-in name families) (isinstance family str)))
+      (raise (ValueError "Invalid or duplicate study task.")))
+    (setv (get families name) family))
+  (for [row rows]
+    (when (not (isinstance row dict)) (raise (ValueError "Invalid study trial row.")))
+    (setv task (.get row "task") role (.get row "role") repeat (.get row "repeat"))
+    (when (not (and (isinstance task str) (in task families)
+                    (isinstance role str) (in role roles)
+                    (is (type repeat) int) (<= 1 repeat repeats)))
+      (raise (ValueError "Invalid study trial cell.")))
+    (setv cell #(task role repeat))
+    (when (in cell seen) (raise (ValueError "Duplicate study trial cell.")))
+    (.add seen cell)
+    (setv strategy (get strategies role)
+          pin (when (isinstance strategy dict) (.get strategy "id")))
+    (when (not (and (isinstance pin str) pin (= pin (.get row "revision"))))
+      (raise (ValueError "Trial does not match its pinned revision.")))
+    (setv key #((get families task) pin)
           counts (.setdefault groups key {"passed" 0 "failed" 0 "unverified" 0 "cost" 0})
           h (or (.get row "holdout") {}) status (get row "status")
           outcome (cond (!= (.get h "tests") 2) "unverified"
