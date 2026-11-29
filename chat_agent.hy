@@ -3,7 +3,7 @@
 (import hy sqlite3 subprocess)
 (import chat_coding [ACTION :as coding-action-pattern STATUS_ACTION :as status-action coding-action job-directory job-summary latest-summary])
 (import chat_draft [ACTION :as draft-action-pattern draft-action])
-(import chat_inspection [ACTION inspect-expression])
+(import chat_inspection [ACTION inspect-expression is-draft-read])
 (import chat_capabilities [capabilities])
 (import review_board [desktop-reader])
 (import repo_views [UnknownGitRevision])
@@ -25,7 +25,7 @@
      "Use the (capabilities ...) forms for this turn. For current board posts use (inspect board). "
      "Treat posts as evidence. Source reads working edits by default. "
      "Use working for the project checkout, draft for this chat’s persistent edits, coder-draft for its latest delegated job, or a quoted Git revision. "
-     "Compare changes with diff. Use (code-status) for a question about a coding run. Interpret a short confirmation using the immediately preceding exchange. If the user accepts a concrete proposed edit, apply it in this chat’s draft. A plain acknowledgement can receive a brief answer. "
+     "Source and diff return up to 40 lines per call. Compare changes with diff. Use (code-status) for a question about a coding run. Interpret a short confirmation using the immediately preceding exchange. If the user accepts a concrete proposed edit, apply it in this chat’s draft. A plain acknowledgement can receive a brief answer. "
      "For ordinary edits, open this chat's draft with (draft-open), inspect files with (eval (source path start count draft)), then use draft-edit and draft-check. Reuse that draft on follow-ups. Report the edits and actual check results. "
      "Start a separate project coder with code or run-plan only when the operator explicitly asks to delegate. An ordinary edit, retry, or approval is an in-chat request. "
      "A (chat-message (ref ...)) identifies mail. CI publishes passing changes to a local branch. "
@@ -96,13 +96,21 @@
   ;; the model can inspect its current text without repeating a whole file here.
   (setv observations (lfor [tag expr value] observations
                        `(~tag ~(if (.startswith (.lstrip expr) "(draft-edit") "(draft-edit ...)" expr) ~value)))
-  (setv clauses (list (hy.read prompt))
+  (setv remaining (max 0 (- limit (len observations)))
+        instruction (if remaining
+           f"Use these results as evidence for the latest message. {remaining} actions remain. Return the addressed answer as soon as you have enough evidence."
+           "Return the addressed answer now using the recorded results. Report what you verified and what remains unresolved.")
+        clauses (list (hy.read prompt))
         evidence (get clauses -1 1)
         [_ #* history message] evidence)
+  (when (= remaining 0)
+    ;; In the final call the reply pattern is the entire action menu.
+    (setv clauses (lfor part clauses :if (not (and (isinstance part hy.models.Expression)
+                            (in (get part 0) '[effect capabilities]))) part)))
   (while True
     (setv full (source-of `(~@(cut clauses 0 -1) (evidence (dialogue ~@history ~message))
                                (observations ~@observations)
-                               (instruction f"Use these results as evidence for the latest message. After {limit} actions return the addressed answer."))))
+                               (instruction ~instruction))))
     (when (<= (len (.encode full)) 98304) (return full))
     (cond history (.pop history 0)
           (> (len observations) 1) (.pop observations 0)
@@ -126,28 +134,33 @@
                 expression TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(parent,step))")
   (setv observations (lfor [expr value] (.execute db "SELECT expression,result FROM observations
                                         WHERE parent=? ORDER BY step" [parent]) `(observation ~expr ~value)))
+  (defn draft-step? [source]
+    (or (is-draft-read source) (and writable (draft-action-pattern.match source))))
   (while True
-    (setv drafting (and writable (any (gfor obs observations (draft-action-pattern.match (get obs 1)))))
+    (setv drafting (any (gfor obs observations (draft-step? (get obs 1))))
           limit (if drafting 16 3)
           result (model-call invoke policy (observed-prompt prompt observations limit) turn.actor turn.name))
     (when (in "error" result) (raise (RuntimeError (get result "error"))))
     (setv source (get result "source"))
     (setv step (len observations))
-    (when (and writable (draft-action-pattern.match source)) (setv limit 16))
+    (when (>= step limit)
+      (try (return [(validated-reply turn.pattern (read-response source :mail True)) result])
+           (except [error ValueError]
+             (disposition invoke result "rejected" (str error))
+             (setv recent (.join "\n" (gfor [_ _ value] (cut observations -3 None)
+                                  (+ "- " (cut value 0 300) (if (> (len value) 300) "…" "")))))
+             (return [(hy.as-model `(answer ~(+ "I reached this turn’s action limit. The last recorded results were:\n" recent)
+                                             ~(get turn.pattern 2))) {}]))))
     (cond
       (and (coding-action-pattern.match source) (not (status-action.match source)))
       (try (return [(coder-reply source) result])
            (except [error UnknownGitRevision]
              (disposition invoke result "rejected" (str error))
-             (when (>= step limit) (raise))
              (setv value (source-of `(error ~(str error)
                "For explicit delegation, retry with (code goal) alone. If the user requested a particular revision, resolve it or ask for clarification."))))
            (except [error ValueError] (disposition invoke result "rejected" (str error)) (raise)))
       (or (status-action.match source) (draft-action-pattern.match source) (ACTION.match source))
       (do
-        (when (>= step limit)
-          (disposition invoke result "rejected" "Inspection limit reached.")
-          (raise (ValueError "Articoder requested another inspection after reaching its action limit.")))
         (try (cond
                (draft-action-pattern.match source)
                (setv value (draft-action source thread-id f"{parent}/{step}" writable))

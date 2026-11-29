@@ -63,6 +63,29 @@ class ChatInspectionTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT expression,result FROM observations").fetchone(),
                              ("(eval (+ 123 321))", "444"))
 
+    def test_last_call_can_only_answer_and_replays_its_receipt(self):
+        for key, compliant in (("answered", True), ("ignored", False)):
+            prompts = []
+            def model(_, prompt):
+                prompts.append(prompt)
+                if len(prompts) <= 3:
+                    return {"source": "(eval (+ 20 22))"}
+                self.assertIn("Return the addressed answer now", prompt)
+                self.assertNotIn("(capabilities ", prompt)
+                self.assertNotIn("(effect ", prompt)
+                if compliant:
+                    reply, = turn_field(hy.read(prompt), hy.models.Symbol("reply-with"))
+                    return {"source": source_of(reply).replace("(text answer)", '"Verified 42."')}
+                return {"source": '(code "Run a job")'}
+            with patch("chat_coding.start_coding") as launch:
+                args = self.directory, key, key, "Verify the calculation", [], "fixture"
+                response = respond(model, *args)
+                self.assertEqual(respond(None, *args), response)
+                self.assertEqual(len(prompts), 4)
+                self.assertIn("42", response)
+                self.assertEqual("action limit" in response, not compliant)
+                launch.assert_not_called()
+
     def test_model_receives_inspection_error(self):
         def invoke(policy, prompt):
             if '(observations ' not in prompt:

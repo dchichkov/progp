@@ -57,6 +57,18 @@ def read_action(text):
     raise ValueError("Unknown inspection action.")
 
 
+def is_draft_read(source):
+    if not ACTION.match(source):
+        return False
+    try:
+        node = read_action(source)
+    except ValueError:
+        return False
+    return (isinstance(node, Expression) and len(node) >= 2
+            and node[0] in (Symbol("files"), Symbol("source"), Symbol("changes"), Symbol("diff"))
+            and node[-1] in (Symbol("draft"), Symbol("coder-draft")))
+
+
 def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writable=True):
     @lru_cache(maxsize=1)
     def work_report():

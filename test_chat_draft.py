@@ -65,6 +65,24 @@ class ChatDraftTest(unittest.TestCase):
         self.direct("open", "(draft-open)", thread="beta")
         self.assertIn("value = 1", self.direct("inspect", '(eval (source "value.py" 1 1 draft))', thread="beta"))
 
+    def test_paginated_draft_inspections_get_the_draft_budget_without_opening_again(self):
+        self.direct("open", "(draft-open)")
+        checkout = directory("alpha") / "checkout"
+        (checkout / "value.py").write_text("".join(f"# line {n}\n" for n in range(1, 81)))
+        actions = iter(["(eval (changes draft))", '(eval (source "value.py" 1 100 draft))',
+                        '(eval (source "value.py" 1 40 draft))', '(eval (source "value.py" 41 40 draft))'])
+        def model(_, prompt):
+            action = next(actions, None)
+            if action:
+                self.assertNotIn("# line 41", prompt)
+                return {"source": action}
+            self.assertIn("# line 80", prompt)
+            self.assertIn("12 actions remain", prompt)
+            reply, = turn_field(hy.read(prompt), hy.models.Symbol("reply-with"))
+            return {"source": source_of(reply).replace("(text answer)", '"Inspected both pages."')}
+        self.assertEqual(respond(model, self.mail, "alpha", "followup", "Check the draft.", [],
+                                 "fixture", False), "Inspected both pages.")
+
     def test_delegation_snapshots_uncommitted_draft_and_respects_explicit_revision(self):
         (self.repo / "value.py").write_text("value = 2\n")
         self.direct("edit", '(draft-edit (replace "value.py" "2" "3"))')

@@ -75,9 +75,9 @@
         (publish-branch root ref base result "Snapshot chat working source" "articoder@progp.test"))))
 
 (defn page-lines [lines start count]
-  (when (not (and (isinstance start Integer) (isinstance count Integer) (>= start 1) (<= 1 count 40)))
-    (raise (ValueError "Use a positive start line and 1 to 40 lines.")))
-  (.join "\n" (cut lines (- start 1) (+ start count -1))))
+  (when (not (and (isinstance start Integer) (isinstance count Integer) (>= start 1) (>= count 1)))
+    (raise (ValueError "Use a positive start line and line count.")))
+  (.join "\n" (cut lines (- start 1) (+ start (min count 40) -1))))
 
 (defn repo-expression [root node draft-root [coder-root None]]
   (setv [op #* args] node root (.resolve (Path root)))
