@@ -2,7 +2,8 @@
 (import operator [contains eq])
 (import pathlib [Path])
 (import hy.models [Expression List String Symbol])
-(import prog_eval [compile-prog read-prog])
+(import prog_eval [compile-prog read-prog read-form])
+(import prog_library [milestone-bindings])
 
 (defclass TestCheckedProjectStrategy [unittest.TestCase]
   (defn test_fast_path_preserves_checks_and_review [self]
@@ -22,7 +23,7 @@
             (.append trace #(name args))
             result))
         (setv develop (compile-prog form
-          {"goal" (fn [] intent)
+          {#** (milestone-bindings) "goal" (fn [] intent)
            "=" eq
            "contains?" contains
            "baseline!" (traced "baseline!")
@@ -55,3 +56,13 @@
               (.assertTrue self (.strip (str (get proposed index))))))
           (.assertEqual self selection #()
             "An unseen goal or a missing value.hy must ask the planner with a zero-argument select!."))))))
+
+(defclass RecallTest [unittest.TestCase]
+  (defn test_recall_uses_the_supplied_catalog [self]
+    (setv recall (get (milestone-bindings) "recall")
+          entries (read-form #[catalog[[["Sort names" (milestone "Sort names" ["names.hy" "text.hy"] "Review order.")]
+                                        ["Sort names" (milestone "Sort a single file" ["names.hy"] "Review.")]]]catalog]))
+    (.assertEqual self (recall "Sort names" ["names.hy" "text.hy"] entries) (get entries 0 1))
+    (.assertEqual self (recall "Sort names" ["names.hy"] entries) (get entries 1 1))
+    (.assertIsNone self (recall "Sort names" ["other.hy"] entries))
+    (.assertIsNone self (recall "Different goal" ["names.hy" "text.hy"] entries))))

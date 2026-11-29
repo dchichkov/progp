@@ -22,7 +22,7 @@
       interface `(project-plans
         (reply ~example)
         (search-reply ~search-example)
-        (search "A checked defprog can call bound workers and lexical functions. (fork repo) returns one project; (fork repo n) returns n independent projects. (pmap fn projects) preserves input order. (best projects score) returns the first highest-scoring project. Return one project, not the list or its score. The host checks acceptance and regressions again before publishing.")
+        (search "A checked defprog can call bound workers and lexical functions. (fork repo) returns one project; (fork repo n) returns n independent projects. (pmap fn projects) preserves input order. (best projects score) returns the first highest-scoring project. Return one project, not the list or its score. (version repo) returns the pinned Git commit ID. (history repo) returns the pinned commit and every ancestor reachable through any parent, each commit ID once. Both are read-only and independent of the current checkout. The host checks acceptance and regressions again before publishing.")
         (use "Emit the reply directly. The host binds repo. Supply the other parameters in order. Each goal names a new top-level acceptance module. (supervisor) gives the immediate calling checked agent's effective address, or None outside a nested checked call.")
         (bindings (worker coder (defagent reviewer [repo goal] (coder repo goal) repo)
                                 (defprog keep [repo goal] repo))
@@ -37,6 +37,7 @@
                (revise! repo goal (issues))
                (send! (identity) '(note "Check the boundary"))
                (send! (supervisor) '(blocked "Review mail" "Need a decision"))
+               (version repo) (history repo)
                (fork repo) (agent-at work 'coder) (worker work goal)
                ((agent-at work 'coder) work goal) (let [work (fork repo)] (worker work goal))
                (until (satisfies? repo goal) (revise! repo goal (diagnose repo)) (test! repo))
@@ -58,7 +59,16 @@
                     (not (isinstance n bool)) (<= 1 n search-forks)))
       (raise (ValueError f"Expected a fork count from 1 to {search-forks}.")))
     (lfor _ (range n) (create repo)))
+  (defn pinned [repo]
+    (get (require-project repo) :snapshot))
+  (defn version [repo]
+    (get (pinned repo) :commit))
+  (defn history [repo]
+    (setv tree (pinned repo))
+    (import git_publish [git])
+    (.splitlines (git (get tree :root) "rev-list" (get tree :commit))))
   {"fork" fork "pmap" pmap "best" best
+   "version" version "history" history
    "satisfies?" (fn [repo goal] (satisfies? (require-project repo) goal))})
 
 (defn check-program [form [planner False]]

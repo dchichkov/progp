@@ -172,7 +172,8 @@
                  :actor (get run :principal) :report report
                  :children (.setdefault report "children" []) :checkpoint checkpoint :register register
                  :options {"confirm_tokens" (get run :confirm-tokens) "context_tokens" (get run :context-tokens)
-                           "docs" (get report "documents")}))
+                           "docs" (get report "documents")
+                           "witness_route" (.get run ':witness-route) "witness" (.get run ':witness)}))
     (for [[param arg] (zip (cut (get form 1 2) 1 None) (cut form 2 None) :strict True)]
       (if (tagged arg 'goal)
         (do (setv contract (str (get arg 1)) module (str (get arg 2)))

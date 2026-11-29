@@ -1,0 +1,6 @@
+(defprog recall [goal files entries]
+  (if entries
+    (let [entry (get entries 0) plan (get entry 1)
+          match (if (= goal (str (get entry 0))) (subset? (map str (get plan 2)) files) False)]
+      (if match plan (recall goal files (rest entries))))
+    None))

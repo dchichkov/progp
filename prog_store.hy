@@ -160,6 +160,11 @@ never consults the connection or the active route when invoked.
                                                  source left-id right-id))
     (Revision ident source program params left-id run))
 
+  (defn history [self rev]
+    "Return the pinned revision ID and its ancestors in lineage order."
+    (self._require-owner)
+    (releases.lineage self._db (get (self._stored rev) :id)))
+
   (defn operations [self]
     "Return explicit revision capabilities for a checked program."
     (defn source [rev]
@@ -170,7 +175,8 @@ never consults the connection or the active route when invoked.
       rev.id)
     {"source" source "version" version "fork" self.fork
      "commit" (fn [parent form] (self.commit form parent))
-     "edit" self.edit "diff" self.diff "merge" self.merge})
+     "edit" self.edit "diff" self.diff "merge" self.merge
+     "history" self.history})
 
   (defn authorize [self environment program suite-id predicate]
     "Configure a host predicate for a route. It must return True on a passing revision."

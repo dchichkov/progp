@@ -31,7 +31,7 @@ Try `hy coder.hy --fixture`. The starting clamp returns 9 for an upper bound of 
         judge))
 ```
 
-**The project coder can develop its own strategy.** Its ordinary Git development loop lives in [project-strategy.arti](project-strategy.arti). Articoder edited the strategy as Lisp, compared the candidate with the incumbent, and deployed the winner for its next job. [Run the experiment](doc/developing-the-harness.md)
+**The project coder can develop its own strategy.** Its ordinary Git development loop lives in [project-strategy.arti](project-strategy.arti). Articoder edited the strategy as Lisp, compared the candidate with the incumbent, and deployed the winner for its next job. [Run the experiment](doc/developing-the-harness.md) · [How the coder reuses acceptance tests](doc/acceptance-witness.md)
 
 **A coder improves a coder.** Here the repository contains the developer itself. Each iteration loads the coder at the current revision and gives it a repair benchmark it still fails. Its edit becomes the coder that runs on the next iteration.
 

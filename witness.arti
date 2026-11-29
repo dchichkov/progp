@@ -1,0 +1,5 @@
+(defprog witness [prior]
+  (let [proof (if prior (check! prior) None)]
+    (if (none? proof)
+      (retry (fn [] (check! (request!))))
+      proof)))

@@ -7,6 +7,7 @@
 (import work [budget-summary cost-summary observe queries is-work-query])
 (import coder [coder])
 (import prog_eval [Need compile-prog read-prog])
+(import prog_library [milestone-bindings])
 (import contextlib [closing nullcontext])
 (import contextvars [ContextVar])
 (import hy.models [Expression Integer])
@@ -16,6 +17,8 @@
 (import git_publish [git publish-branch])
 (import inference [meter standard])
 (import project_ci [check-project])
+(import project_witness)
+(import project_witness [pin-witness run-retry])
 (import project_forms [EditMatchError acceptance context-paths edits literal milestone parts read-response])
 (import repo_files [project-root read-file snapshot staged-paths])
 (import runtime [backend-options live-client])
@@ -33,27 +36,31 @@
 
 (defclass ProjectContextError [ValueError])
 
-(defn deployed-strategy [path [environment "project"]]
-  "Return a route that reads the active develop revision from the selected store."
+(defn deployed-strategy [path [environment "project"] [program "develop"]]
+  "Return a read-only route to the selected program's active revision."
   (import sqlite3)
   (import releases [revision version])
   (import types [SimpleNamespace])
-  (setv path (.resolve (Path path)) uri (+ (.as-uri path) "?mode=ro"))
+  (setv params (.get {"develop" '[files] "witness" '[prior]} program))
+  (when (is params None)
+    (raise (ValueError f"Unsupported project program: {program}.")))
+  (setv name (hy.models.Symbol program)
+        path (.resolve (Path path)) uri (+ (.as-uri path) "?mode=ro"))
   (defn lookup []
     (try
       (with [store (closing (sqlite3.connect uri :uri True))]
-        (setv ident (version store environment "develop"))
+        (setv ident (version store environment program))
         (when (is ident None)
-          (raise (ValueError f"No active develop revision in strategy environment {environment}.")))
+          (raise (ValueError f"No active {program} revision in strategy environment {environment}.")))
         (setv candidate (revision store ident)))
-      (except [error [sqlite3.Error SyntaxError EOFError]]
+      (except [error [sqlite3.Error SyntaxError EOFError KeyError]]
         (raise (ValueError f"Cannot read strategy store {path}: {error}") :from error)))
-    (setv form (get candidate :form))
-    (when (not (and (= (get candidate :name) "develop")
-                    (= (get candidate :params) ['files])
+    (setv form (.get candidate ':form))
+    (when (not (and (= (.get candidate ':name) program)
+                    (= (.get candidate ':params) (list params))
                     (isinstance form Expression)
-                    (= (list (cut form 0 3)) ['defprog 'develop '[files]])))
-      (raise (ValueError "Active project strategy must declare develop with signature [files].")))
+                    (= (list (cut form 0 3)) ['defprog name params])))
+      (raise (ValueError f"Active project strategy must declare {program} with signature [{(get params 0)}].")))
     (SimpleNamespace :source (get candidate :source) :id (get candidate :id)))
   lookup)
 
@@ -290,25 +297,15 @@
   (if (tagged form 'run-plan) form (milestone form files)))
 
 (defn prove-gap! [run context]
-  (setv root (get run :checkout) report (get run :report) feedback {})
-  (for [_ (range 2)]
+  (defn propose [feedback]
     (try
-      (setv [name source] (acceptance (ask run "test"
+      (acceptance (ask run "test"
         "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. No mocks of that behavior, skips or expected failures."
-        (| context feedback)) root))
+        (| context feedback)) (get run :checkout))
       (except [error ProjectContextError] (raise))
-      (except [error ValueError]
-        (setv feedback {"test_error" (str error)})
-        (.append (.setdefault report "rejected_tests" []) feedback)
-        (continue)))
-    (.write-bytes (/ root name) (.encode source))
-    (setv red (run-check run "reproduce" [(. (Path name) stem)]) (get report "red") red (get report "test") name)
-    (when (get red "failed")
-      (return [name (| context {"acceptance" source "failure" (get red "log")})]))
-    (.unlink (/ root name))
-    (setv feedback {"previous_test" source "test_error" (get red "log")})
-    (.append (.setdefault report "rejected_tests" []) feedback))
-  (raise (ValueError "Could not demonstrate the missing behavior in two acceptance-test attempts.")))
+      (except [error ValueError] error)))
+  (project_witness.prove-witness run context propose
+    (fn [module] (run-check run "reproduce" [module]))))
 
 (defn test-modules [files]
   (lfor path files :if (and (not (in "/" path)) (.startswith path "test_")
@@ -346,10 +343,7 @@
       (setv issued patch)
       (return patch))
     None)
-  (setv source (.with-name (Path __file__) "edit-retry.arti")
-        retry (compile-prog (read-prog (.read-text source :encoding "utf-8"))
-                            {"attempt!" attempt-patch "none?" (fn [value] (is value None))})
-        patch (retry))
+  (setv patch (run-retry attempt-patch (.get run ':retry-source)))
   (when (is-not patch None)
     (when (is-not patch issued) (raise (ValueError "Retry policy must return a verified patch.")))
     (return patch))
@@ -428,7 +422,7 @@
     (setv reviewed True)
     issued)
 
-  (setv capabilities {"goal" (fn [] goal) "=" (fn [a b] (= a b))
+  (setv capabilities {#** (milestone-bindings) "goal" (fn [] goal) "=" (fn [a b] (= a b))
                       "contains?" (fn [items value] (in value items)) "baseline!" baseline "select!" select-plan "submitted-plan?" submitted?
                       "prove-gap!" reproduce "verified-patch!" repair
                       "execute-plan" execute "review!" review})
@@ -468,7 +462,8 @@
   (.write-text pending (+ (json.dumps report :indent 2) "\n"))
   (.replace pending (/ out "report.json")))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768] [submission None] [actor None] * [progress-observer None] [skills None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None]]
+  "Run on a pinned project tree. Only the host may supply an already verified witness to a child run."
   (.mkdir out :parents True :exist_ok False)
   (setv report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
@@ -479,6 +474,14 @@
           (get report "identity") who.address)
     (save-report out report)
     (notify-progress progress-observer report)
+    (setv pin (pin-witness witness-route)
+          (get report "witness_policy") {"revision" pin.id "sha256" (digest pin.source) "retry_sha256" (digest pin.retry)})
+    (when (is-not witness-from None)
+      (when (is-not witness None)
+        (raise (ValueError "Use either a witness report or an already verified witness, not both.")))
+      (try (setv witness (project_witness.load-witness root witness-from))
+           (except [error TypeError]
+             (raise (ValueError f"Cannot load witness report: {error}") :from error))))
     (when after
       (when (not (.get (.get prior "milestone" {}) "next_goal")) (raise (ValueError "This run has no follow-up goal.")))
       (setv previous-patch (.decode (.read-bytes (/ after.parent "change.patch"))))
@@ -502,7 +505,11 @@
         (setv goal (get prior "milestone" "next_goal") (get report "goal") goal
               (get report "previous_patch") (get prior "patch_sha256")))
       (setv audited (Journal invoke (/ out "activity.sqlite3") (or backend "injected"))
-            patch (project-coder {:principal who :out (.resolve out) :submission (when submission (read-plan submission)) :snapshot tree :checkout checkout :invoke audited :report report :confirm-tokens confirm-tokens :context-tokens context-tokens :progress-observer progress-observer :skills skills} goal))
+            patch (project-coder {:principal who :out (.resolve out) :submission (when submission (read-plan submission))
+                                  :snapshot tree :checkout checkout :invoke audited :report report
+                                  :confirm-tokens confirm-tokens :context-tokens context-tokens
+                                  :progress-observer progress-observer :skills skills
+                                  :witness witness :witness-source pin.source :retry-source pin.retry :witness-route (fn [] pin)} goal))
       (.write-bytes (/ out "change.patch") (.encode patch))
       (setv (get report "patch_sha256") (digest patch))
       (when branch
@@ -524,7 +531,9 @@
         goals (.add-mutually-exclusive-group cli))
   (.add-argument cli "--root" :type Path :default project-root)
   (.add-argument cli "--strategy-store" :type Path :help "existing SQLite store containing the deployed project strategy")
-  (.add-argument cli "--strategy-environment" :default "project" :help "deployment environment in --strategy-store (default: project)")
+  (.add-argument cli "--witness-from" :type Path :help "published project report from which to verify and recover a prior test")
+  (.add-argument cli "--witness-store" :type Path :help "existing SQLite store containing the deployed witness policy")
+  (.add-argument cli "--strategy-environment" :default "project" :help "deployment environment for the strategy and witness stores (default: project)")
   (.add-argument cli "--identity" :help "host-assigned agent email (defaults to a fresh identity or the follow-up's author)")
   (.add-argument cli "--ref" :help "target commit (defaults to the previous published commit or HEAD)")
   (.add-argument cli "--doc" :action "append")
@@ -554,6 +563,8 @@
     (.error cli "--review-run takes its revision and documents from the saved report."))
   (when (and args.review_run (is-not args.strategy-store None))
     (.error cli "--strategy-store cannot be used with --review-run."))
+  (when (and args.review_run (or args.witness-from args.witness-store))
+    (.error cli "--witness-from and --witness-store cannot be used with --review-run."))
   (if args.fixture
       (do (import project_fixture [coder-fixture fixture])
           (setv backend "fixture" invoke (if (= args.fixture "ancestor") fixture coder-fixture)))
@@ -564,7 +575,12 @@
     (setv token (when (is-not args.strategy-store None)
                   (.set strategy-route (deployed-strategy args.strategy-store args.strategy-environment))))
     (try
-      (setv report (experiment args.root args.ref args.doc (if args.plan "Execute the submitted Articoder plan." args.goal) invoke args.out args.after args.branch backend args.keep-checkout args.confirm-tokens args.context-tokens args.plan args.identity))
+      (setv report (experiment args.root args.ref args.doc (if args.plan "Execute the submitted Articoder plan." args.goal)
+                               invoke args.out args.after args.branch backend args.keep-checkout args.confirm-tokens
+                               args.context-tokens args.plan args.identity
+                               :witness-from args.witness-from
+                               :witness-route (when (is-not args.witness-store None)
+                                                (deployed-strategy args.witness-store args.strategy-environment "witness"))))
       (finally
         (when (is-not token None) (.reset strategy-route token))))
     (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))

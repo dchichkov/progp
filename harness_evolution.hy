@@ -19,7 +19,7 @@
 (setv familiar "Bound the reading to the inclusive range from zero to ten."
       unfamiliar "Keep sensor readings between zero and ten, including the endpoints."
       name "project-strategy.arti"
-      strategy-ops ["baseline!" "select!" "goal" "=" "contains?" "submitted-plan?"
+      strategy-ops ["recall" "milestones" "baseline!" "select!" "goal" "=" "contains?" "submitted-plan?"
                     "execute-plan" "prove-gap!" "verified-patch!" "review!"])
 
 (defn public-plan [filename]

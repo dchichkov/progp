@@ -1,6 +1,6 @@
 # Developing the project coder
 
-The project coder reads [a checked Lisp program](../project-strategy.arti) to decide how it develops a Git revision. The host supplies a checkout, a model connection, CI, review and a publisher. A strategy can change how it selects a milestone. To publish, it must return the patch issued by the checked repair or submitted plan. A project with guidelines also requires the recorded review. The shipped strategy reuses a milestone when the goal is exactly “Bound the reading to the inclusive range from zero to ten.” and the checkout tracks `value.hy`. Other goals go through the planner.
+The project coder reads [a checked Lisp program](../project-strategy.arti) to decide how it develops a Git revision. The host supplies a checkout, a model connection, CI, review and a publisher. A strategy can change how it selects a milestone. To publish, it must return the patch issued by the checked repair or submitted plan. A project with guidelines also requires the recorded review. The shipped strategy consults a checked recall program and a table of milestones. Its initial entry covers the exact goal “Bound the reading to the inclusive range from zero to ten.” with `value.hy` present. Unmatched goals go through the planner. A separate checked policy can reuse the acceptance test for a recurring goal. [Recall](../recall.arti) · [Acceptance witnesses](acceptance-witness.md)
 
 The experiment starts from the [original strategy](../fixtures/project-strategy-baseline.arti) so both versions can be measured on the same tasks.
 
@@ -15,7 +15,7 @@ The experiment starts from the [original strategy](../fixtures/project-strategy-
           (do (prove-gap!) (verified-patch!))))))
 ```
 
-The strategy is a program value. A branch can edit one subtree by its zero-based path and expected old form. The Git editor and revision store use the same replacement operation. For example, this proposed edit reuses a known milestone on one goal and falls back to the planner for other work.
+The strategy is a program value. A branch can edit one subtree by its zero-based path and expected old form. The Git editor and revision store use the same replacement operation. On the original strategy, this proposed edit reuses a known milestone on one goal and falls back to the planner for other work.
 
 ```lisp
 (edits (edit-form "project-strategy.arti" [3 2] (select!)
@@ -69,7 +69,7 @@ hy project_agent.hy --subscription --root /path/to/project \
       base)))
 ```
 
-The same store supplies `source`, `version`, `fork`, `commit`, `edit`, `diff` and `merge` through `Space.operations()`. The caller chooses which capabilities to give a program and which environment it may activate. Git project forks retain their signed commits, published branches and independent acceptance tests.
+The same store supplies `source`, `version`, `history`, `fork`, `commit`, `edit`, `diff` and `merge` through `Space.operations()`. The caller chooses which capabilities to give a program and which environment it may activate. Git project forks retain their signed commits, published branches and independent acceptance tests.
 
 ## How the experiments fit together
 

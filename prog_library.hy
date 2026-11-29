@@ -1,8 +1,8 @@
 "General data operations used by checked program-processing strategies."
 (import operator)
 (import pathlib [Path])
-(import hy.models [Expression Symbol])
-(import prog_eval [compile-prog read-prog])
+(import hy.models [Expression List Symbol])
+(import prog_eval [compile-prog read-form read-prog])
 (import prog_search [attempt best pmap])
 
 (setv root (.resolve (. (Path __file__) parent)))
@@ -19,7 +19,7 @@
       (.append seen item)))
   seen)
 
-(setv data { "+" operator.add "-" operator.sub "*" operator.mul "=" operator.eq "<" operator.lt
+(setv data { "str" str "subset?" (fn [items available] (.issubset (set items) available)) "+" operator.add "-" operator.sub "*" operator.mul "=" operator.eq "<" operator.lt
              "min" min "max" max "nil?" (fn [x] (is x None)) "positive?" (fn [x] (> x 0))
              "dec" (fn [x] (- x 1)) "get" operator.getitem "len" len
              "out-of-fuel" exhausted "map" (fn [f xs] (list (map f xs)))
@@ -29,6 +29,13 @@
 
 (defn library [name [caps None]]
   "Load a checked strategy shipped with this harness. Callers select additional capabilities."
-  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate"]))
+  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall"]))
     (raise (ValueError "Unknown program library entry.")))
   (compile-prog (read-prog (.read-text (/ root (+ name ".arti")))) (| data (or caps {}))))
+
+(defn milestone-bindings []
+  "Supply checked recall and its inert data to the project strategy."
+  (setv entries (read-form (.read-text (/ root "milestones.arti") :encoding "utf-8")))
+  (when (not (isinstance entries List))
+    (raise (ValueError "milestones.arti must contain one vector.")))
+  {"recall" (library "recall") "milestones" entries})

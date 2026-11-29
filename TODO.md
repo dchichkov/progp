@@ -22,6 +22,8 @@ The project coder’s [edit retry policy](edit-retry.arti) is also a checked pro
 
 The review below records the historical baseline. The simulator now demonstrates recovery of a supported suspended call across process loss and strict replay of a synthetic Git repair. General continuation recovery, activation on physical hardware and Isaac Sim remain research directions. [Checkpoint and replay proofs](doc/live-development.md#inspect-preview-and-recover-a-checkpoint)
 
+**Further progress on the architectural review.** The default developer now recalls milestones from Lisp data. A separately versioned witness policy decides how to establish a failing acceptance test, shares its retry program with patching, and passes its pin to forked coders. The native coder also added revision history to stored programs; submitted Git plans can use the same expression. The paired benchmark and third-task deployment exercise these changes. Broader transfer across goals, uniform editing across repository backends, and physical effects remain open. [Working proof](doc/acceptance-witness.md)
+
 - [ ] **Address issues in this Articoder architectural and implementation review**
 
 I inspected [dchichkov/progp](https://github.com/dchichkov/progp?utm_source=chatgpt.com) through GitHub, using the `main` revision [`cbc6f1e`](https://github.com/dchichkov/progp/commit/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725?utm_source=chatgpt.com) from November 28, 2026.

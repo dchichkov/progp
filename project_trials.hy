@@ -12,7 +12,8 @@
 (import project_fixture [replay])
 (import releases [version])
 
-(setv roles ["incumbent" "winner"] max-requests 8)
+(setv roles ["incumbent" "winner"] max-requests 8
+      witness-actor "witness-trials@progp.test")
 
 (defn tasks []
   [{"name" "event-dedup" "file" "events.hy"
@@ -169,13 +170,19 @@ class HeldOut(unittest.TestCase):
           `(edits (replace ~filename ~(get task "before") ~(get task "after")))
           '(review "The repair preserves the caller's input and asserts the missing behavior." 8)))
 
-(defn publish [out repo base task role pin repeat provider-factory]
+(defn publish [out repo base task role pin repeat provider-factory [witness-from None]]
   (setv begin (time.monotonic) allowance (CallBudget max-requests)
-        branch f"{role}-{repeat}" folder (/ out f"{(get task "name")}-{branch}")
+        witness (= pin.program "witness")
+        branch (if (and witness (is repeat None)) role f"{role}-{repeat}")
+        folder (/ out f"{(get task "name")}-{branch}")
         backend (if provider-factory "subscription" "fixture")
+        actor (if witness witness-actor "trials@progp.test")
         row {"task" (get task "name") "role" role "revision" pin.id "repeat" repeat
              "base" base "branch" branch "status" "repair-failed" "max_requests" max-requests
              "serial_requests" 0 "run_report" (str (/ folder "report.json"))})
+  (when witness
+    (.update row {"backend" backend "actor" actor "sha256" (digest pin.source)
+                  "prior_report" (when witness-from (str witness-from))}))
   (try
     (setv delegate (if provider-factory (provider-factory) (fixture-model task)))
     (defn invoke [request-policy prompt]
@@ -189,19 +196,32 @@ class HeldOut(unittest.TestCase):
         (when measured
           (.append (.setdefault row "provider_receipts" []) (| {"call" call} measured))))
       reply)
-    (setv token (.set strategy-route (fn [] pin)))
+    (setv options (if witness {"witness_from" witness-from "witness_route" (fn [] pin)} {})
+          token (when (not witness) (.set strategy-route (fn [] pin))))
     (try
       (setv report (experiment repo base None (get task "goal") invoke folder
-                     :branch branch :backend backend :actor "trials@progp.test"))
-      (finally (.reset strategy-route token)))
-    (setv (get row "stages") (lfor receipt (get report "requests") (get receipt "stage")))
+                     :branch branch :backend backend :actor actor #** options))
+      (finally (when (not witness) (.reset strategy-route token))))
+    (setv (get row "stages") (lfor receipt (get report "requests") (get receipt "stage"))
+          policy-key (if witness "witness_policy" "strategy")
+          commit (.get report "commit"))
+    (when witness
+      (setv (get row "witness_policy") (.get report policy-key))
+      (when (in "witness" report)
+        (setv (get row "experiment_witness") (get report "witness"))))
     (cond
       (!= (get report "status") "passed")
         (setv (get row "error") (.get report "error" "Project experiment failed."))
-      (not (and (= (get report "base") base) (= (get report "strategy" "revision") pin.id)
-                (= (get report "strategy" "sha256") (digest pin.source)) (.get report "commit")))
-        (setv (get row "error") "Publication did not match the pinned base and strategy.")
-      True (setv (get row "status") "published" (get row "commit") (get report "commit")))
+      (not (and (= (get report "base") base)
+                (= (get report policy-key "revision") pin.id)
+                (= (get report policy-key "sha256") (digest pin.source)) commit
+                (or (not witness)
+                    (and (= (.get report "branch" branch) branch)
+                         (= (git repo "rev-parse" (+ "refs/heads/" branch)) commit)))))
+        (setv (get row "error")
+          (if witness "Publication did not match the pinned witness policy, base, and branch commit."
+                      "Publication did not match the pinned base and strategy."))
+      True (setv (get row "status") "published" (get row "commit") commit))
     (except [error Exception] (setv (get row "error") f"{(. (type error) __name__)}: {error}")))
   (setv (get row "public_seconds") (- (time.monotonic) begin)
         (get row "seconds") (get row "public_seconds"))

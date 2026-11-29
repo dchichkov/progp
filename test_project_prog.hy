@@ -1,7 +1,8 @@
 (import json os unittest)
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory])
-(import unittest.mock [patch])
+(import unittest.mock [Mock patch])
+(import types [SimpleNamespace])
 (import agent_forms [source-of])
 (import git_publish [git])
 (import project_agent [experiment])
@@ -53,10 +54,19 @@
         (if (and (in "Return (milestone" prompt) (in "Submit the parallel plan" prompt))
           {"fixture" True "source" (source-of plan)}
           (fix policy prompt)))
+      (setv pin (SimpleNamespace :id "pinned-witness" :source
+                  "(defprog witness [prior] (retry (fn [] (check! (request!)))))")
+            route (Mock :side_effect [pin]))
       (with [_ (patch "project_agent.check_project" :side_effect check)]
-        (setv result (experiment root "HEAD" None "Submit the parallel plan" invoke out :branch "candidate")))
+        (setv result (experiment root "HEAD" None "Submit the parallel plan" invoke out
+                                 :branch "candidate" :witness-route route)))
+      (.assert_called_once_with route)
       (.assertEqual self (get result "status") "passed" (.get result "error"))
       (.assertEqual self (len (get result "children")) 2)
       (.assertEqual self (lfor child (get result "children") (get child "status")) ["passed" "passed"])
+      (for [child (get result "children")]
+        (setv report (json.loads (.read-text (Path (get child "report")))))
+        (.assertEqual self (get report "witness_policy") (get result "witness_policy"))
+        (.assertEqual self (get report "witness_policy" "revision") pin.id))
       (.assertEqual self (git root "show" "candidate:value.hy") "(setv value 2)")
       (.assertEqual self (git root "show" "main:value.hy") "(setv value 1)"))))
