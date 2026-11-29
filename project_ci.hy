@@ -55,6 +55,15 @@
 (defn _stage-timeout [modules]
   (if (= (len modules) 1) 60 (min 600 (max 180 (* 8 (len modules))))))
 
+(defn baseline-runner-settings [modules]
+  "Collect host launch inputs for an in-memory comparison signature."
+  (import hashlib)
+  (setv scope (.get _ci-scope) source (.resolve (Path __file__)))
+  [(str source) (.hexdigest (hashlib.sha256 (.read-bytes source))) runner
+   sys.executable sys.version sys.base_prefix (sysconfig.get-platform)
+   (_stage-timeout modules) (if scope (get scope 1) None)
+   (sorted (.items os.environ))])
+
 (defn _timed-out [modules]
   (RuntimeError f"Project CI timed out running {(len modules)} test modules."))
 

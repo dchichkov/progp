@@ -167,8 +167,18 @@
                 {"at" at "kind" kind "data" (json.loads data)}))
     item))
 
-(defn timing-profile [path * [include-cache-usage False]]
-  "Read model call and CI timings, optionally aggregating cache tokens and coverage by stage."
+(defn baseline-comparison-id [db signature]
+  "Key comparison IDs to this journal without storing the host inputs."
+  (import hmac)
+  (.execute db "CREATE TABLE IF NOT EXISTS baseline_comparison_session(
+    slot INTEGER PRIMARY KEY CHECK(slot=1), secret BLOB NOT NULL)")
+  (.execute db "INSERT OR IGNORE INTO baseline_comparison_session(slot,secret) VALUES(1,?)"
+            [(os.urandom 32)])
+  (setv [secret] (.fetchone (.execute db "SELECT secret FROM baseline_comparison_session WHERE slot=1")))
+  (.hexdigest (hmac.new secret (.encode (json.dumps signature)) "sha256")))
+
+(defn timing-profile [path * [include-cache-usage False] [include-baseline-comparisons False]]
+  "Read model and CI timings, with optional cache coverage and baseline comparisons."
   (with [db (closing (open-history path))]
     (setv calls []
           cache-by-stage {}
@@ -200,6 +210,8 @@
               (+= (get cache-usage "calls_with_cache_usage") 1))
             (+= (get coverage "calls_without_cache_usage") 1)))
       (.append calls call))
+    ;; Read CI attempts and aggregates from the same snapshot during concurrent checks.
+    (.execute db "BEGIN")
     (setv columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1)))
           checks (if columns
                      (lfor row (.execute db (if (in "seconds" columns)
@@ -209,6 +221,17 @@
                         FROM project_checks ORDER BY rowid")) (dict row))
                      []))
     (setv report {"calls" calls "checks" checks})
+    (when include-baseline-comparisons
+      (setv (get report "baseline_comparisons")
+        (if (in "baseline_comparison_id" columns)
+          (lfor row (.execute db "SELECT baseline_comparison_id AS comparison_id,
+                      COUNT(*) AS check_count, SUM(seconds) AS cumulative_seconds
+                    FROM project_checks
+                    WHERE stage='baseline-ci' AND outcome='pass'
+                      AND baseline_comparison_id IS NOT NULL AND seconds IS NOT NULL
+                    GROUP BY baseline_comparison_id ORDER BY MIN(rowid)")
+            (dict row))
+          [])))
     (when include-cache-usage
       (setv (get cache-usage "total_calls") (len calls)
             (get report "cache_usage") cache-usage
@@ -223,7 +246,7 @@
   (.add-argument cli "--timing" :action "store_true" :help "show elapsed seconds for model calls and project CI attempts")
   (setv args (.parse-args cli))
   (when args.timing
-    (print (json.dumps (timing-profile args.database :include-cache-usage True) :indent 2))
+    (print (json.dumps (timing-profile args.database :include-cache-usage True :include-baseline-comparisons True) :indent 2))
     (return))
   (when args.context
     (import coder_context :as ctx)
