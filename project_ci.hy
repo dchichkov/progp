@@ -1,6 +1,6 @@
 (import hy json os signal subprocess sys sysconfig)
 (import concurrent.futures [FIRST_EXCEPTION Future ThreadPoolExecutor wait])
-(import contextlib [contextmanager])
+(import contextlib [contextmanager nullcontext])
 (import contextvars [ContextVar copy-context])
 (import copy [deepcopy])
 (import threading [Lock])
@@ -110,11 +110,15 @@
     (.set-result future saved))
   result)
 
-(defn _check-sandbox [checkout modules [deadline None]]
+(defn _run-sandbox [checkout modules program arguments [deadline None] [request None]]
   "Run candidate code in a fresh interpreter with a read-only checkout and private scratch space."
   (when (!= sys.platform "darwin")
     (raise (RuntimeError "Project CI currently requires macOS sandbox-exec.")))
-  (with [folder (TemporaryDirectory) log (TemporaryFile)]
+  (with [folder (TemporaryDirectory) log (TemporaryFile)
+         stdin (if (is request None) (nullcontext subprocess.DEVNULL) (TemporaryFile))]
+    (when (is-not request None)
+      (.write stdin (.encode request "utf-8"))
+      (.seek stdin 0))
     (setv scratch (str (.resolve (Path folder)))
           source (str (.resolve checkout))
           python (/ (Path (sysconfig.get-path "scripts")) "python3")
@@ -133,12 +137,12 @@
           env {"PATH" "/opt/homebrew/opt/git/bin:/opt/homebrew/bin:/usr/bin:/bin"
                "HOME" scratch "TMPDIR" scratch "PYTHONDONTWRITEBYTECODE" "1"
                "GIT_CONFIG_NOSYSTEM" "1" "LC_ALL" "C" "PYTHONNOUSERSITE" "1"}
-          command ["/usr/bin/sandbox-exec" "-p" profile (str python) "-m" "hy" "-c" runner #* modules])
+          command ["/usr/bin/sandbox-exec" "-p" profile (str python) "-m" "hy" "-c" program #* arguments])
     ;; Allow for interpreter startup within the remaining wall-clock allowance.
     (setv timeout (if (is deadline None)
                       (time-limit (_stage-timeout modules))
                       (_remaining deadline modules)))
-    (with [child (subprocess.Popen command :cwd source :env env :stdin subprocess.DEVNULL
+    (with [child (subprocess.Popen command :cwd source :env env :stdin stdin
                                   :stdout log :stderr subprocess.STDOUT :start-new-session True)]
       (try (when (is-not deadline None) (setv timeout (_remaining deadline modules)))
            (.wait child :timeout timeout)
@@ -146,11 +150,31 @@
            (finally
              (try (os.killpg child.pid signal.SIGKILL) (except [ProcessLookupError] None)))))
     (.seek log (max 0 (- (.tell log) 10000)))
-    (setv output (.decode (.read log) "utf-8" "replace")
-          [diagnostic marker summary] (.rpartition output "\nARTICODER-RESULT "))
-    (when (or (not marker) (not (in child.returncode [0 1])))
-      (raise (RuntimeError (+ "The CI runner did not finish. " output))))
-    (| (json.loads summary) {"code" child.returncode "log" diagnostic})))
+    [child.returncode (.decode (.read log) "utf-8" "replace")]))
+
+(defn _check-sandbox [checkout modules [deadline None]]
+  (setv [code output] (_run-sandbox checkout modules runner modules :deadline deadline)
+        [diagnostic marker summary] (.rpartition output "\nARTICODER-RESULT "))
+  (when (or (not marker) (not (in code [0 1])))
+    (raise (RuntimeError (+ "The CI runner did not finish. " output))))
+  (| (json.loads summary) {"code" code "log" diagnostic}))
+
+(setv _value-runner (.removeprefix (hy.repr '(do
+  (import importlib json sys)
+  (setv args (json.load sys.stdin)
+        [module function] (cut sys.argv 1 None)
+        call (getattr (importlib.import-module module) function)
+        value (call #* args))
+  (print (+ "\nARTICODER-VALUE " (json.dumps value :allow-nan False)) :flush True))) "'"))
+
+(defn run-holdout-case [checkout module function args]
+  "Call candidate code in isolation; its only response is an untrusted JSON value."
+  (setv [code output] (_run-sandbox checkout [module] _value-runner [module function]
+                        :request (json.dumps args :allow-nan False))
+        [_ marker payload] (.rpartition output "\nARTICODER-VALUE "))
+  (when (or (!= code 0) (not marker))
+    (raise (RuntimeError "The candidate did not return a holdout value.")))
+  (json.loads payload))
 
 (defn _shard-status [result]
   (setv code (get result "code") passed (get result "passed") failed (get result "failed"))
