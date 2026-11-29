@@ -3,7 +3,7 @@
 (import contextlib [closing])
 (import pathlib [Path])
 (import agent_forms [source-of])
-(import mail_store [fields member? notice])
+(import mail_store [fields member? notice send!])
 
 (setv board '(topic "patches@progp.test" review)
       desktop-reader "articoder@progp.test")
@@ -26,6 +26,37 @@
     `(notice ~ident :from ~sender :to ~board :in-reply-to ~parent
        :body-excerpt ~(.decode (cut (.encode body) 0 800) "utf-8" "ignore"))))
 
+(defn board-identity? [db backend]
+  (= (.fetchone (.execute db "SELECT identity FROM run WHERE singleton=1"))
+     #((board-identity backend))))
+
+(defn board-reply-context [root backend actor]
+  "Return a public notice and a writer bound to the host's review topic and actor."
+  (setv route (source-of board))
+  (try
+    (setv path (board-file root backend :create False))
+    (when (not (.is-file path)) (return None))
+    (setv uri (.as-uri path))
+    (with [db (closing (sqlite3.connect (+ uri "?mode=ro") :uri True :timeout 1))]
+      (.execute db "BEGIN")
+      (when (not (and (board-identity? db backend) (member? db actor route)))
+        (return None))
+      (setv row (.fetchone (.execute db
+        f"SELECT {fields} FROM messages m WHERE m.destination=? ORDER BY m.id DESC LIMIT 1" [route]))))
+    (except [[ValueError OSError subprocess.SubprocessError sqlite3.Error]] (return None)))
+  (when (is row None) (return None))
+  (defn publish [event body parent]
+    (with [db (closing (sqlite3.connect (+ uri "?mode=rw") :uri True :timeout 1))]
+      (.execute db "PRAGMA foreign_keys=ON")
+      (with [db]
+        (.execute db "BEGIN IMMEDIATE")
+        (when (not (and (board-identity? db backend) (member? db actor route)))
+          (raise (ValueError "Sender is outside the authorized review topic.")))
+        (when (not (.fetchone (.execute db "SELECT 1 FROM messages WHERE id=? AND destination=?" [parent route])))
+          (raise (ValueError "Reply parent is not on the authorized review topic.")))
+        (send! db event actor board body parent))))
+  #((desktop-notice row) publish))
+
 (defn board-page [root backend actor topic [after None] [needle None]]
   ;; The host supplies the actor. This view only decodes public posts on the review topic.
   (when (or (!= actor desktop-reader) (!= topic board))
@@ -36,7 +67,7 @@
   (when (.is-file path)
     (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=ro") :uri True))]
       (.execute db "BEGIN")
-      (when (!= (.fetchone (.execute db "SELECT identity FROM run WHERE singleton=1")) #((board-identity backend)))
+      (when (not (board-identity? db backend))
         (raise (ValueError "The mailbox belongs to another board or backend.")))
       (setv route (source-of topic))
       (when (not (member? db actor route))
