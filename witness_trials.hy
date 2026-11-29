@@ -65,6 +65,8 @@
       (raise (ValueError "The prior witness did not expose the alternate regression.")))
     {"public" public "prior_witness_on_base" regression}))
 
+(import project_trials [trial-summaries])
+
 (defn ranking [rows task-list repeats]
   ;; project_trials calls its challenger "winner". Reuse its counts, not its
   ;; ordering: this study makes no superiority claim if any paired check fails.
@@ -74,10 +76,11 @@
                   "serial_requests" (get row "serial_requests")
                   "valid_observed_at_seconds" (.get row "valid_observed_at_seconds")})
         task-names (lfor task task-list {"name" (get task "name")})
-        summaries (get (rank inputs task-names) "strategies")
+        ;; Witness verification already recorded its verdict in the compact status field.
+        summaries (trial-summaries inputs task-names
+                    (fn [row] #((get row "status") (.get row "valid_observed_at_seconds"))))
         incumbent (get summaries "incumbent") candidate (get summaries "winner")
         expected (* (len task-list) repeats))
-  (for [summary [incumbent candidate]] (.pop summary "rank"))
   (setv qualified (all (gfor summary [incumbent candidate]
                          (= (get summary "runs") (get summary "independent_passes") expected)))
         savings (when qualified (- (get incumbent "serial_requests") (get candidate "serial_requests")))

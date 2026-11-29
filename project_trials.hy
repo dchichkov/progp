@@ -241,6 +241,42 @@ class HeldOut(unittest.TestCase):
       (+= total amount))
     total))
 
+(defn _stored-holdout-verdict [row]
+  "Read a stored verdict and the observation time of a verified pass."
+  (setv status (.get row "status") h (.get row "holdout")
+        outcome "unverified" observed None)
+  (when (not (isinstance status str))
+    (raise (ValueError "Missing or invalid trial verification status.")))
+  (when (and (is-not h None) (not (isinstance h dict)))
+    (raise (ValueError "Invalid trial holdout: expected a record or null.")))
+  ;; A verifier error can leave a partial record without a completed verdict.
+  (when (in status ["passed" "holdout-failed"])
+    (if (or (in "holdout_seconds" row)
+            (and h (any (gfor key ["suite_sha256" "executed_case_ids" "passed_count"] (in key h)))))
+      (do
+        (when (is h None) (raise (ValueError "Missing external holdout record.")))
+        (setv commit (.get h "commit") sha (.get h "suite_sha256")
+              ids (.get h "executed_case_ids") passed (.get h "passed_count"))
+        (when (not (and (isinstance commit str) commit (= commit (.get row "commit"))
+                        (isinstance sha str) sha
+                        (isinstance ids list) ids
+                        (all (gfor ident ids (and (isinstance ident str) ident)))
+                        (= (len ids) (len (set ids)))
+                        (is (type passed) int) (<= 0 passed (len ids))))
+          (raise (ValueError "Invalid external holdout commit, suite digest, case IDs, or passed count.")))
+        (setv outcome (if (= passed (len ids)) "passed" "failed"))
+        (when (!= status (if (= outcome "passed") "passed" "holdout-failed"))
+          (raise (ValueError "External holdout verdict disagrees with the passed count."))))
+      (when (and h (= (.get h "tests") 2))
+        (setv outcome (cond (and (= status "passed") (is (.get h "passed") True)) "passed"
+                            (and (= status "holdout-failed") (is (.get h "passed") False)) "failed"
+                            True "unverified")))))
+  (when (= outcome "passed")
+    (setv observed (.get row "valid_observed_at_seconds"))
+    (when (not (and (in (type observed) [int float]) (<= 0 observed) (< observed (float "inf"))))
+      (raise (ValueError "Verified pass requires a finite, nonnegative observation time."))))
+  #(outcome observed))
+
 (defn study-summary [report]
   (when (not (isinstance report dict))
     (raise (ValueError "Expected a study report.")))
@@ -281,14 +317,7 @@ class HeldOut(unittest.TestCase):
       (raise (ValueError "Trial does not match its pinned revision.")))
     (setv key #((get families task) pin)
           counts (.setdefault groups key {"passed" 0 "failed" 0 "unverified" 0 "cost" 0})
-          h (.get row "holdout"))
-    (when (and (is-not h None) (not (isinstance h dict)))
-      (raise (ValueError "Invalid trial holdout: expected a record or null.")))
-    (setv status (get row "status")
-          outcome (cond (or (is h None) (!= (.get h "tests") 2)) "unverified"
-                        (and (= status "passed") (is (.get h "passed") True)) "passed"
-                        (and (= status "holdout-failed") (is (.get h "passed") False)) "failed"
-                        True "unverified")
+          [outcome _] (_stored-holdout-verdict row)
           cost (receipt-total row))
     (+= (get counts outcome) 1)
     (when (is-not (get counts "cost") None)
@@ -375,6 +404,8 @@ class HeldOut(unittest.TestCase):
       (finally
         (setv (get row "holdout_seconds") (- (time.monotonic) begin)
               (get row "seconds") (- (time.monotonic) started))))
+    (when (= (get row "status") "passed")
+      (setv (get row "valid_observed_at_seconds") (get row "seconds")))
     (return))
   (setv begin (time.monotonic) (get row "status") "holdout-failed")
   (try
@@ -398,18 +429,24 @@ class HeldOut(unittest.TestCase):
     (setv (get row "first_valid_seconds") (get row "seconds")
           (get row "valid_observed_at_seconds") (- (time.monotonic) started))))
 
-(defn rank [rows task-list]
+(defn trial-summaries [rows task-list read-verdict]
+  "Aggregate counts and timing; the caller supplies the evidence reader."
   (setv summaries {})
   (for [role roles]
     (setv runs (lfor row rows :if (= (get row "role") role) row)
-          passed (lfor row runs :if (= (get row "status") "passed") row)
+          verified (lfor row runs #((read-verdict row) row))
+          passed (lfor [[outcome _] row] verified :if (= outcome "passed") row)
           (get summaries role)
             {"runs" (len runs) "independent_passes" (len passed)
              "passes_by_task" (dfor task task-list (get task "name")
                                 (sum (gfor row passed (= (get row "task") (get task "name")))))
              "serial_requests" (sum (gfor row runs (get row "serial_requests")))
              "passing_serial_requests" (sum (gfor row passed (get row "serial_requests")))
-             "first_valid_observed_at_seconds" (min (gfor row passed (get row "valid_observed_at_seconds")) :default None)}))
+             "first_valid_observed_at_seconds" (min (gfor [[outcome observed] _] verified :if (= outcome "passed") observed) :default None)}))
+  summaries)
+
+(defn rank [rows task-list]
+  (setv summaries (trial-summaries rows task-list _stored-holdout-verdict))
   (defn score [role]
     #((get summaries role "independent_passes") (- (get summaries role "passing_serial_requests"))))
   (setv best (max (map score roles)) leaders (lfor role roles :if (= (score role) best) role))
