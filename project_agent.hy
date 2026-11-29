@@ -301,8 +301,11 @@
                         (tagged final 'context-read) (tagged final 'send!))
                 (raise (ProjectContextError "Optional requests are disabled for the final stage reply.")))
               (return final))
-            (setv page (source-of `(context-read "sources" ~member 1 80)))
-            (raise (ValueError f"{diagnostic} Use {page} for the numeric first page. You may retry it with other needed reads.") :from error)))
+            (setv page `(context-read "sources" ~member 1 80)
+                  hint (if (in (ctx.read view "sources" member 1 80) excerpts)
+                         "The excerpt for lines 1–80 was already delivered. Retry only the other needed reads or return the stage reply."
+                         f"Use {(source-of page)} for the numeric first page. You may retry it with other needed reads."))
+            (raise (ValueError f"{diagnostic} {hint}") :from error)))
         (when (or (in excerpt excerpts) (in excerpt pending))
           (raise ((if batch? ValueError ProjectContextError) "This stage already used that source excerpt.")))
         (.append pending excerpt))
