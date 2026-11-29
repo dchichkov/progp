@@ -10,6 +10,8 @@
   repo)
 ```
 
+For expression repairs, the model sees the last valid expression in its prompt. A coder can also request the exact text of its last proposal with `(context (diagnose repo) (previous-attempt-source repo))`. This lets it inspect malformed Lisp alongside the diagnostic. A fresh fork starts with empty attempt evidence. Edits to work documents leave that evidence intact.
+
 A model can emit a static plan using the same forms. Here `lower` and `upper` are goals that test the two bounds of a clamp function. Saving the definition preserves the call and its arguments for inspection, editing and benchmarking.
 
 ```lisp

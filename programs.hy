@@ -2,7 +2,7 @@
 (import hy.models [Symbol Expression List])
 (import subprocess)
 (import identity [principal])
-(import work [remaining-repairs])
+(import work [remaining-repairs repair-attempts])
 (import repo_files [snapshot project-root])
 
 (setv clamp-goal
@@ -145,11 +145,15 @@
 
 (defn diagnose [repo] (.join "\n" (get repo :failures)))
 
+(defn previous-attempt-source [repo]
+  (setv attempts (repair-attempts repo))
+  (if attempts (get attempts -1 :source) ""))
+
 (defclass RepairLimit [RuntimeError])
 
 (defn propose-body [repo goal diagnosis]
-  (setv history (get repo :history))
-  (setv source (get (get history -1) :source)
+  (setv source (next (gfor revision (reversed (get repo :history))
+                           :if (in :form revision) (get revision :source)))
         names (.join " | " (map str (get goal :params)))
         prompt (.join "\n" [f"Repair the function body for this goal: {(get goal :contract)}"
                             "Reply with one bare form using this grammar:"

@@ -6,7 +6,7 @@
 (import work [document-forms examples :as work-forms goal-description queries is-work-query observe])
 (import list_forms [compile-value compile-write literal-form mutations reads :as list-reads sequence-items writes :as list-writes])
 (import repo_files [read-file])
-(import programs [satisfies? diagnose revise! test! first-failing-goal])
+(import programs [satisfies? diagnose revise! test! first-failing-goal previous-attempt-source])
 (import releases [intern-revision! revision])
 
 (defn source-of [form] (.removeprefix (hy.repr form) "'"))
@@ -23,7 +23,8 @@ A Git project supplies fork and agent-at. Agent-at loads the checked coder defin
 G is a goal value. (goal) yields the current goal. A worker is an agent supplied by the caller. A coder can call itself on a list element.
 Address := (identity), (identity worker), (supervisor), a bound address or a quoted email string. (identity) is the current actor. (supervisor) yields the immediate calling checked agent's effective address, or None at the outermost call. (mail) reads the current actor's recent private deliveries; (mail 'Pattern) keeps only notices whose body matches the quoted pattern.
 Worker example: (defagent worker [repo goal] (if (empty? (mail '(resolved _))) (send! (supervisor) '(blocked \"Review needed\" \"How should I proceed?\")) (revise! repo goal (mail '(resolved _)))) repo)
-Evidence := (mail) | (mail 'Pattern) | (issues) | (identity) | (diagnose repo) | (first-failure repo) | (examples G) | (read-file repo \"path\") | (context Evidence Evidence)
+Evidence := (mail) | (mail 'Pattern) | (issues) | (identity) | (diagnose repo) | (first-failure repo) | (previous-attempt-source repo) | (examples G) | (read-file repo \"path\") | (context Evidence Evidence)
+(previous-attempt-source repo) reads the latest repair attempt on this fork, or empty text before its first attempt.
 On a coder repository, (evolve-coder! repo G) calls the current coder on the first failing benchmark goal.
 unless tries once; until repeats while failing. Each repair receives the goal, current code and grammar.\nRead-only work values (or a local bound to one) can be repair evidence. Optional numeric arguments select a 1-based start and count: " (.join " " (map source-of work-forms))
      "\nList operations and writable project fork actions: " (.join " " (map source-of (+ list-reads list-writes)))))
@@ -79,6 +80,7 @@ unless tries once; until repeats while failing. Each repair receives the goal, c
     (= form '(issues)) (fn [repo goal [env None]] (source-of (hy.as-model (open-issues (.get current)))))
     (= form '(identity)) (fn [repo goal [env None]] (. (.get current) address))
     (= form '(diagnose repo)) (fn [repo goal [env None]] (diagnose repo))
+    (= form '(previous-attempt-source repo)) (fn [repo goal [env None]] (previous-attempt-source repo))
     (= form '(first-failure repo)) (fn [repo goal [env None]] (next (iter (get repo :failures)) ""))
     (= form `(examples ~subject)) (fn [repo goal [env None]] (str (get goal :examples)))
     (and (call? form '(read-file repo) 3)

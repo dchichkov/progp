@@ -67,10 +67,12 @@
         (isinstance goal str) (str goal)
         True None))
 
+(defn repair-attempts [repo]
+  (lfor rev (cut (get repo :history) (+ 1 (get repo :base-index)) None)
+        :if (not (in :work-edit rev)) rev))
+
 (defn remaining-repairs [repo]
-  (setv proposals (sum (gfor rev (cut (get repo :history) (+ 1 (get repo :base-index)) None)
-                             (not (in :work-edit rev)))))
-  (max 0 (- 3 proposals)))
+  (max 0 (- 3 (len (repair-attempts repo)))))
 
 (defn budget-summary [repo]
   (setv report (.get repo ':report {}) data (dict (.get report "budget" {})))
