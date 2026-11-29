@@ -37,6 +37,12 @@ Bind `proc.await-result` in a checked parent program to return a finished child'
 
 Failing the owning parent retires its forwarded ID and releases, rather than fails, its immediate child. That child is still waiting under its original ID and can be handled directly or awaited by another parent. If the released child itself forwards a request, it still owns that next wait.
 
+## Retry a failed worker
+
+Launch `(proc.retry-supervisor)` with `[worker args limit]`, where `worker` is a pinned checked worker and `limit` is an integer counting all launches, including the first. Each retry starts a fresh child with the same worker and arguments. Read the report with `proc.result`: `attempts` contains the terminal child observations in launch order, and `done` includes the original worker value under `result`. If all attempts fail, the report is `exhausted`; a zero limit exhausts without launching a child.
+
+If a child waits, the supervisor returns a `waiting` report with the live process under `child`. The caller can handle that child's existing request directly. The supervisor does not forward the request, replay the child, or schedule more retries after handing it back.
+
 ## Repair a failed step in place
 
 Bind `(repairable "repair-score" step ZeroDivisionError)` from `prog_live` as a
