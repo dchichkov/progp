@@ -223,8 +223,14 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (_compile-expr (get body -1) scope code))
     (_emit code "constant" None)))
 
-(defn _compile-body [body scope]
-  (setv code [])
+(defclass _Code [list]
+  "Instruction buffer with compile-time context; only its instructions are kept."
+  (defn __init__ [self resolve-revision]
+    (.__init__ (super))
+    (setv self.resolve-revision resolve-revision)))
+
+(defn _compile-body [body scope [resolve-revision None]]
+  (setv code (_Code resolve-revision))
   (_sequence body scope code)
   (_emit code "return")
   (tuple code))
@@ -254,6 +260,13 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (setv head (get node 0)
             tag (if (is (type head) Symbol) (str head) None))
       (cond
+        (and (= tag "stored-revision") (is-not code.resolve-revision None)
+             (not (in tag scope)))
+        (do
+          (when (not (and (= (len node) 2) (is (type (get node 1)) String)))
+            (raise (ValueError "stored-revision takes one literal revision ID string.")))
+          (_emit code "constant" (code.resolve-revision (str (get node 1)))))
+
         (= tag "quote")
         (do
           (when (!= (len node) 2) (raise (ValueError "quote takes one form.")))
@@ -277,7 +290,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
         (do
           (when (< (len node) 3) (raise (ValueError "fn needs parameters and a body.")))
           (setv params (_parameters (get node 1))
-                body (_compile-body (cut node 2 None) (.union scope params)))
+                body (_compile-body (cut node 2 None) (.union scope params) code.resolve-revision))
           (_emit code "closure" #(params body)))
 
         (= tag "let")
@@ -411,12 +424,14 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
         (return (.pop stack)))
       True (raise (RuntimeError "Invalid evaluator instruction.")))))
 
-(defn compile-prog [form caps [fuel 4096]]
+(defn compile-prog [form caps [fuel 4096] [resolve-revision None]]
   "Check a Hy defprog form, then return a callable exposing it as .form.
 
   The capability mapping is snapshotted. Vectors evaluate to Python lists;
   quote returns inert Hy models. Fuel is shared by checked calls within one
   invocation. A closure called independently starts with its configured fuel.
+  When a revision resolver is supplied, an unbound stored-revision in operator
+  position takes a literal ID string and embeds the resolver's result.
   "
   (when (not (and (is (type fuel) int) (>= fuel 0)))
     (raise (ValueError "fuel must be a nonnegative integer.")))
@@ -429,6 +444,6 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (raise (ValueError "Each capability key must be a valid string name.")))
     (setv (get values key) value))
   (setv scope (.union (set values) params [name])
-        code (_compile-body body scope)
+        code (_compile-body body scope resolve-revision)
         env #((MappingProxyType values) None))
   (_Closure params code env fuel name form))
