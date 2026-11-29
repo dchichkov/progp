@@ -161,9 +161,17 @@
 (defn timing-profile [path]
   "Read model call and CI durations in their respective journal order."
   (with [db (closing (open-history path))]
-    (setv calls (lfor row (.execute db "SELECT id,started_at,actor,stage,status,seconds AS elapsed_seconds
-                                       FROM calls ORDER BY rowid") (dict row))
-          columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1)))
+    (setv calls [])
+    (for [row (.execute db "SELECT id,started_at,actor,stage,status,seconds AS elapsed_seconds,response
+                            FROM calls ORDER BY rowid")]
+      (setv call (dict row)
+            reply (json.loads (or (.pop call "response") "{}"))
+            source (.get reply "source")
+            usage (or (.get reply "usage") {})
+            (get call "reply_bytes") (if (isinstance source str) (len (.encode source "utf-8")) None)
+            (get call "output_tokens") (.get usage "output_tokens"))
+      (.append calls call))
+    (setv columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1)))
           checks (if columns
                      (lfor row (.execute db (if (in "seconds" columns)
                        "SELECT rowid AS id,started_at,stage,module_count,seconds AS elapsed_seconds,outcome
