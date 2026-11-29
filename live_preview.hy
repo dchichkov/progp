@@ -62,7 +62,8 @@
                  (all (gfor [key value] (.items binding) (= (.get saved key) value))) (= (_json saved) text))
         (return saved)))))
 
-(defn promote [checkpoints call-id space environment candidate preview-report]
+(defn promote [checkpoints call-id space environment candidate preview-report [judge None]]
+  "A supplied checked judge must return True on the stored previous and candidate outcomes."
   (setv report (checkpoints.inspect call-id) [base trial binding] (_route space environment candidate report)
         recorded (_recorded report binding preview-report))
   (when (is recorded None) (raise (ValueError "Preview evidence is missing, stale, or does not match.")))
@@ -70,4 +71,7 @@
   (when (not (and (isinstance checks dict) (is (.get checks "passed") True)
                   (not (in "error" run)) (in "result" run) (in "effects" run)))
     (raise (ValueError "The candidate must pass both simulation and evaluation.")))
+  (when (and (is-not judge None)
+             (is-not (start judge (get recorded "previous") run) True))
+    (raise (ValueError "The promotion judge did not approve the candidate.")))
   (space.activate environment trial base.id))
