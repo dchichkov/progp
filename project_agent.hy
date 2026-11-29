@@ -124,11 +124,11 @@
         ceiling (.get run ':context-tokens default-context-tokens)
         confirmation None)
   (setv present (set (gfor f view.fields f.name))
-        fields ["previous_attempts" "activity" "tracked_files"])
+        fields ["work" "previous_attempts" "activity" "tracked_files"])
   (for [field (if (= stage "edit")
                  (+ fields ["sources" "documents"])
                  (+ ["documents"] fields))
-        :if (and (in "milestone" present) (in field present))]
+        :if (and (or (= field "work") (in "milestone" present)) (in field present))]
     (setv info (context-profile run view))
     (when (<= (+ (get info "estimated_input_tokens") (get info "output_reserve")) ceiling)
       (break))
@@ -145,16 +145,17 @@
     (when (isinstance invoke Journal)
       (with [db (closing (.connect invoke))] (ctx.save db view)))
     (setv ident (get info "ref")
-          compactable (lfor f view.fields :if (and (= round 0) (in f.name ["documents" "sources" "activity" "tracked_files" "previous_attempts"])) f.name)
-          control (ctx.context syntax
-            (if (= round 1) "Large context. Confirm the compacted view with (confirm \"ref\") or (cancel)."
-              "Large context. Decide whether this exact request is justified. Return (confirm \"ref\") or (compact [\"field\" ...]) or (cancel).")
-            {"ref" ident "stage" stage
+          compactable (lfor f view.fields :if (and (= round 0) (in f.name ["work" "documents" "sources" "activity" "tracked_files" "previous_attempts"])) f.name)
+          control-data {"ref" ident "stage" stage
              "goal" (next (gfor f view.fields :if (= f.name "goal") (cut (json.loads f.view) 0 240)) "")
              "threshold" threshold "estimated_input" (get info "estimated_input_tokens")
              "output_reserve" (get info "output_reserve") "compactable" compactable
              "largest" (lfor f (cut (sorted (get info "fields") :key (fn [f] (- (get f "bytes")))) 0 5)
-                             [(get f "field") (get f "estimated_tokens")])})
+                             [(get f "field") (get f "estimated_tokens")])}
+          control (ctx.context syntax
+            (if (= round 1) "Large context. Confirm the compacted view with (confirm \"ref\") or (cancel)."
+              "Large context. Decide whether this exact request is justified. Return (confirm \"ref\") or (compact [\"field\" ...]) or (cancel).")
+            control-data)
           check-info (context-profile run control 256))
     (when (> (+ (get check-info "estimated_input_tokens") (get check-info "output_reserve")) ceiling)
       (raise (ProjectContextError "The cost check itself exceeds the configured budget.")))
@@ -162,7 +163,8 @@
          (except [e ValueError] (raise (ProjectContextError (+ "Invalid context decision: " (str e))))))
     (cond
       (= decision (hy.as-model `(confirm ~ident))) (do (setv confirmation ident) (break))
-      (= decision '(cancel)) (raise (ProjectContextError "Coder declined the proposed context cost."))
+      (= decision '(cancel)) (raise (ProjectContextError
+        f"Coder declined the {stage} request: {projected} estimated tokens including output reserve (confirmation threshold: {threshold}); largest field: {(get control-data "largest" 0 0)}."))
       (and (isinstance decision Expression) (= (len decision) 2) (= (get decision 0) 'compact)
            (isinstance (get decision 1) hy.models.List) (get decision 1)
            (all (gfor k (get decision 1) (and (isinstance k hy.models.String) (in (str k) compactable)))))
@@ -193,7 +195,7 @@
         protocol (+ read-syntax
                     " You may inspect work once on this turn, individually or together: "
                     (source-of `(inspect ~@queries))
-                    ". List operations include (first (todo)) and (nth 0 (guidelines)). Use (todo 1 3) for entries or (guidelines 1 10) for lines. Then return the stage response.")
+                    ". List operations include (first (todo)) and (nth 0 (guidelines)). Use (todo 1 3) for entries or (guidelines 1 10) for lines. For referenced work results, use (context-read \"work\" \"(todo)\" 1 1) with the displayed query as member. Work members use 1024-character pages; continue at next_start. Then return the stage response.")
         view (ctx.for-stage protocol contract stage context (.get (get run :report) "base")))
   (defn query [q] (or (is-work-query q) (is-list-query q)))
   (defn read [q] (observe q run :step stage))
@@ -205,8 +207,7 @@
                        (cut result 1 None)))
     (when work
       (when (not can-inspect) (raise (ProjectContextError "This turn already inspected its work.")))
-      (setv observation (source-of `(work ~@(gfor q work (read-value q read))))
-            view (ctx.put view "work" observation)
+      (setv view (ctx.put-work view (gfor q work #((source-of q) (source-of (read-value q read)))))
             can-inspect False)
       (continue))
     (when (not (and (isinstance result Expression) result (= (get result 0) 'context-read)))

@@ -99,6 +99,30 @@ def reference(value):
     return {"sha256": digest(text), "bytes": len(text.encode())}
 
 
+# Work queries return Lisp values, often a whole document on one source line.
+# Keep small batches inline. Pin larger batches by query so each result can be read independently.
+WORK_INLINE_BYTES = 4096
+WORK_PAGE_CHARS = 1024
+
+
+def put_work(ctx, replies):
+    entries = list(replies)
+    inline = "(work " + " ".join(value for _, value in entries) + ")"
+    if len(encode(inline).encode()) <= WORK_INLINE_BYTES:
+        return put(ctx, "work", inline)
+
+    original = dict(entries)
+    visible = {query: reference(value) for query, value in original.items()}
+    # Give short answers (e.g. step and progress) priority over a large backlog.
+    for query, value in sorted(original.items(), key=lambda item: len(item[1])):
+        candidate = dict(visible)
+        candidate[query] = value
+        if len(encode(candidate).encode()) > WORK_INLINE_BYTES:
+            break
+        visible = candidate
+    return project(put(ctx, "work", original), "work", visible, "extract")
+
+
 def edit_source_index(text):
     lines = text.splitlines()
     definitions = []
@@ -143,6 +167,12 @@ def read(ctx, name, member="", start=1, count=40):
         value = value[member]
     if type(start) is not int or type(count) is not int or start < 1 or not 1 <= count <= 80:
         raise ValueError("Use a positive line and 1–80 lines.")
+    if field.name == "work" and member and isinstance(value, str):
+        total = (len(value) + WORK_PAGE_CHARS - 1) // WORK_PAGE_CHARS
+        end = min(start - 1 + min(count, 8), total)
+        return dict(field="work", member=member, start=start, total_pages=total,
+                    next_start=end + 1 if end < total else None,
+                    text=value[(start-1)*WORK_PAGE_CHARS:end*WORK_PAGE_CHARS])
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
     lines = text.splitlines()
     excerpt = "\n".join(lines[start-1:start-1+count])

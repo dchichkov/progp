@@ -3,6 +3,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import hy
 import coder_context as ctx
@@ -63,6 +64,62 @@ class CoderContextTest(unittest.TestCase):
                                      ctx.encode(payload["sources"]))
                     self.assertEqual(p["confirmed_ref"], p["ref"] if decision == "confirm" else None)
                     self.assertEqual(ctx.run_profile(db)["context-check"]["observed"]["input"]["tokens"], 1234)
+
+    def test_large_work_result_is_paged_before_the_cost_check(self):
+        todo = hy.as_model([hy.models.Symbol("todo"), "private backlog " * 8000])
+        responses = iter(['(inspect (step) (todo))', '(context-read "work" "(todo)" 9 1)', '(done)'])
+        prompts = []
+        def backend(_, prompt):
+            prompts.append(json.loads(prompt.split("\n", 2)[2]))
+            return {"source": next(responses), "fixture": True}
+
+        def query(form, run, *, step):
+            return todo if form == hy.read("(todo)") else hy.read('(step "plan")')
+
+        with patch("project_agent.observe", side_effect=query):
+            self.assertEqual(ask(run_with(backend), "plan", "Return (done).", {}), hy.read("(done)"))
+        preview = prompts[1]["work"]
+        self.assertIn("sha256", preview["(todo)"])
+        self.assertEqual(preview["(step)"], '(step "plan")')
+        self.assertNotIn("private backlog", str(preview))
+        self.assertFalse(any("compactable" in body for body in prompts))
+        page = prompts[2]["requested_excerpt"]
+        self.assertEqual((page["start"], page["next_start"]), (9, 10))
+        self.assertIn("private backlog", page["text"])
+
+    def test_cost_check_can_shrink_work_and_still_honors_cancel(self):
+        for decision in ('(compact ["work"])', "(cancel)"):
+            with self.subTest(decision=decision):
+                prompts = []
+                def backend(_, prompt):
+                    body = json.loads(prompt.split("\n", 2)[2])
+                    prompts.append(body)
+                    if "compactable" in body:
+                        self.assertIn("work", body["compactable"])
+                        return {"source": decision, "fixture": True}
+                    return {"source": "(done)", "fixture": True}
+
+                run = run_with(backend)
+                payload = {"work": {"(todo)": "large " * 12000}}
+                if decision == "(cancel)":
+                    with self.assertRaisesRegex(ProjectContextError, "declined the plan request:.*largest field: work"):
+                        ask(run, "plan", "Return (done).", payload)
+                    self.assertEqual(len(prompts), 1)
+                else:
+                    self.assertEqual(ask(run, "plan", "Return (done).", payload), hy.read("(done)"))
+                    self.assertIn("sha256", prompts[1]["work"]["(todo)"])
+
+    def test_work_pages_reconstruct_a_long_single_line_after_compaction(self):
+        value = "(todo " + "世界🌱" * 5000 + ")"
+        view = ctx.put_work(ctx.context("", "", {}), [("(todo)", value)])
+        view = ctx.compact(view, "work")
+        chunks, start = [], 1
+        while start is not None:
+            page = ctx.read(view, "work", "(todo)", start, 80)
+            chunks.append(page["text"])
+            start = page["next_start"]
+        self.assertEqual("".join(chunks), value)
+        self.assertEqual(json.loads(ctx.expand(view, "work").field("work").view)["(todo)"], value)
 
     def test_compacted_view_above_soft_limit_needs_its_own_confirmation(self):
         profiles = []
