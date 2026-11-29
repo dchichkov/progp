@@ -117,15 +117,17 @@
   (setv threshold (.get run ':confirm-tokens 16000)
         ceiling (.get run ':context-tokens 32768)
         confirmation None)
-  ;; Automatically index optional bulk evidence before enforcing the hard limit.
-  (for [field ["documents" "previous_attempts" "activity" "tracked_files"]
-        :if (and (any (gfor f view.fields (= f.name "milestone")))
-                 (any (gfor f view.fields (= f.name field))))]
+  (setv present (set (gfor f view.fields f.name))
+        fields ["previous_attempts" "activity" "tracked_files"])
+  (for [field (if (= stage "edit")
+                 (+ fields ["sources" "documents"])
+                 (+ ["documents"] fields))
+        :if (and (in "milestone" present) (in field present))]
     (setv info (context-profile run view))
     (when (and (<= (get info "bytes") prompt-limit)
                (<= (+ (get info "estimated_input_tokens") (get info "output_reserve")) ceiling))
       (break))
-    (setv smaller (ctx.compact view field))
+    (setv smaller (ctx.compact view field (if (= field "sources") "edit-index" "reference")))
     (when (< (len (.encode (ctx.render smaller))) (get info "bytes")) (setv view smaller)))
   (for [round (range 2)]
     (setv info (context-profile run view) size (get info "bytes")

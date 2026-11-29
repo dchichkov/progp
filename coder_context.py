@@ -113,12 +113,15 @@ def edit_source_index(text):
 
 def compact(ctx, name, method="reference"):
     field = ctx.field(name)
-    value = json.loads(field.original)
     method = key(method)
+    value = json.loads(field.view if method == "edit-index" else field.original)
     if method == "diagnostic" and isinstance(value, str):
         view = diagnostic(value)
     elif method == "edit-index" and field.name == "sources":
-        view = {k: edit_source_index(v) for k, v in value.items()}
+        view = {
+            k: edit_source_index(v) if isinstance(v, str) else v
+            for k, v in value.items()
+        }
     elif method == "reference":
         view = {k: reference(v) for k, v in value.items()} if isinstance(value, dict) else reference(value)
     else:
