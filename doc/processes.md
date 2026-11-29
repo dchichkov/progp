@@ -29,7 +29,7 @@ A checked program can yield anywhere it calls a bound capability that returns `N
 (proc.result p)  ; 8
 ```
 
-`observe` returns detached evidence. `result` returns the actual completed value, which may itself be a program or another process. A request ID identifies one wait. A stale ID leaves the current wait available. A trusted handler can supply a value or run a checked program on the saved stack. Use `(proc.launch program args :services bindings)` to pin a mapping of service names to stored revisions, then `(proc.serve! p request-id revision-id)` to dispatch to the admitted binding. These processes run in memory on the evaluator's owner thread. Durable recovery currently has a smaller supported subset. [Process API](../proc.hy) · [Checkpoint format and recovery](live-development.md)
+`observe` returns detached evidence. `result` returns the actual completed value, which may itself be a program or another process. A request ID identifies one wait. A stale ID leaves the current wait available. Use `(proc.cancel! p request-id)` to discard the current continuation without running it. A checked supervisor can call `proc.cancel!` as a bound capability. The process then reports `cancelled`, and a late reply is rejected. A trusted handler can supply a value or run a checked program on the saved stack. Use `(proc.launch program args :services bindings)` to pin a mapping of service names to stored revisions, then `(proc.serve! p request-id revision-id)` to dispatch to the admitted binding. These processes run in memory on the evaluator's owner thread. Durable recovery currently has a smaller supported subset. [Process API](../proc.hy) · [Checkpoint format and recovery](live-development.md)
 
 ## Repair a failed step in place
 

@@ -45,9 +45,17 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     "Whether this suspension still has an unused continuation."
     (bool self._pending))
 
-  (defn _continuation [self [consume False]]
+  (defn _check-owner [self]
     (when (is-not (current-thread) self._owner)
-      (raise (RuntimeError "This suspension belongs to another thread.")))
+      (raise (RuntimeError "This suspension belongs to another thread."))))
+
+  (defn _discard [self]
+    ;; Unlike resuming, discarding is safe during another checked invocation.
+    (self._check-owner)
+    (.clear self._pending))
+
+  (defn _continuation [self [consume False]]
+    (self._check-owner)
     (when (is-not (getattr _invocation "budget" None) None)
       (raise (RuntimeError "Cannot resume during an active program invocation.")))
     (try

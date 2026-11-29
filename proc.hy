@@ -141,6 +141,13 @@
     (raise (ValueError "No matching pinned revision for this request.")))
   (handle! process request-id (fn [wait] (wait.call rev #* wait.request.args))))
 
+(defn cancel! [process request-id]
+  "Cancel the current request without running its continuation."
+  (setv pending (_lookup-wait process request-id))
+  (pending._discard)
+  (_publish process {"status" "cancelled"})
+  process)
+
 (defn reply! [process request-id value]
   "Supply the named request's result and drive the same process onward."
   (handle! process request-id (fn [pending] (pending.resume value))))
