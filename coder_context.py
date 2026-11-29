@@ -193,38 +193,73 @@ def _python_source_locations(text):
     return locations
 
 
-_HY_LOCATION_TOKEN = re.compile(
-    r';[^\r\n]*'
-    r'|#\[(?![ft](?:-|\[))(?P<delimiter>[^\[\]\r\n]*)\[[\s\S]*?\](?-i:(?P=delimiter))\]'
-    # Allow simple replacement fields, including ordinary quoted arguments.
-    # Nested interpolation and unfamiliar delimiters use the fallback below.
-    r'|(?:[ft]r?|r[ft])"(?:[^"\\{}]|\\[\s\S]|\{\{|\}\}'
-    r'|\{(?:[^"\\{};#]|(?<![ft])(?<![ft]r)"(?:[^"\\]|\\[\s\S])*")*\})*"'
-    r'|(?P<unsupported>#\[|(?:[ft]r?|r[ft])")'
-    r'|[bru]{0,2}"(?:[^"\\]|\\[\s\S])*(?:"|\\?\Z)',
-    re.IGNORECASE,
-)
+def _hy_source_locations(text):
+    import hy
+    from hy.errors import HyError
+    from hy.models import Expression, List, Symbol
 
+    functions = {"defn", "defn/a"}
+    decorated = functions | {"defclass"}
+    declarations = decorated | {"defagent", "defturn", "defmacro", "defprog"}
 
-def _hy_location_lines(text):
-    # Mask comments and ordinary strings without reading forms. If a bracket
-    # or interpolated string needs more lexer support, keep only the old index.
-    parts, end = [], 0
-    for token in _HY_LOCATION_TOKEN.finditer(text):
-        if token["unsupported"]:
-            return []
-        parts.append(text[end:token.start()])
-        # Preserve every splitlines() boundary. A masked line starts with a
-        # comment marker so it cannot affect the indentation scan's scope.
-        parts.append(re.sub(r'[^\r\n\v\f\x1c-\x1e\x85\u2028\u2029]+', ';', token[0]))
-        end = token.end()
-    parts.append(text[end:])
-    return "".join(parts).splitlines()
+    def declaration(form):
+        if not (isinstance(form, Expression) and len(form) > 1 and isinstance(form[0], Symbol)):
+            return None
+        kind = str(form[0])
+        if kind not in declarations:
+            return None
+        index = 2 if kind in decorated and isinstance(form[1], List) else 1
+        if index == len(form):
+            return None
+        name = form[index]
+        if kind in functions and isinstance(name, Expression) and len(name) == 3 and name[0] == Symbol("annotate"):
+            name = name[1]
+        if isinstance(name, Symbol):
+            return kind, str(name), index + 1
+        return None
+
+    # Hy counts LF-delimited lines and character columns. Context reads count
+    # splitlines() boundaries, which also include bare CR and Unicode separators.
+    physical_starts, view_starts = [0], []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        view_starts.append(offset)
+        offset += len(line)
+        if line.endswith("\n"):
+            physical_starts.append(offset)
+
+    def record(locations, name, form):
+        if not name.startswith("_") and len(name.encode()) <= 80:
+            offset = physical_starts[form.start_line - 1] + form.start_column - 1
+            locations.append([name, bisect_right(view_starts, offset)])
+
+    top, methods = [], []
+    try:
+        forms = hy.read_many(text, reader=hy.HyReader(use_current_readers=False))
+        for form in forms:
+            # Finish reading even after the cap so malformed input has no partial index.
+            if len(top) == SOURCE_LOCATION_LIMIT:
+                continue
+            found = declaration(form)
+            if found is None:
+                continue
+            kind, name, body = found
+            record(top, name, form)
+            if kind == "defclass":
+                for child in form[body:]:
+                    if len(methods) == SOURCE_LOCATION_LIMIT:
+                        break
+                    method = declaration(child)
+                    if method is not None and method[0] in functions:
+                        record(methods, method[1], child)
+    except (HyError, SyntaxError, ValueError, EOFError, RecursionError):
+        return []
+    return (top + methods)[:SOURCE_LOCATION_LIMIT]
 
 
 def with_source_locations(index, text, lines, path=""):
     if path.endswith((".hy", ".arti")):
-        locations = source_locations(_hy_location_lines(text))
+        locations = _hy_source_locations(text)
     else:
         locations = _python_source_locations(text) if not path or path.endswith((".py", ".pyi", ".pyw")) else None
         if locations is None:
