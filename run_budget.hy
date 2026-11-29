@@ -135,6 +135,11 @@
     (try (yield child) (finally (.reset active token)))
     (finally (._close-allocation child))))
 
+(defn remaining-seconds []
+  "Observe the active deadline without enforcing it."
+  (setv budget (.get active) left (when budget (.time-left budget)))
+  (when (is-not left None) (max 0 left)))
+
 (defn time-limit [[maximum None]]
   (setv budget (.get active) left (when budget (.time-left budget)))
   (when (is left None) (return maximum))
