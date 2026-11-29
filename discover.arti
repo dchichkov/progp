@@ -3,7 +3,7 @@
                  (map (fn [p] (attempt score p)) (distinct pool)))
         rank (fn [trial] (get trial "result"))
         search (trials search-score (rest (distinct (cons incumbent candidates))))
-        ranked (filter (fn [row] (if (nil? (rank row)) False True)) search)
-        challenger (if (positive? (len ranked)) (get (best ranked rank) "value") incumbent)
+        ranked (top-k search rank 1)
+        challenger (if ranked (get (get ranked 0) "value") incumbent)
         fresh (trials fresh-score [incumbent challenger])]
     [(get (best fresh rank) "value") search fresh]))
