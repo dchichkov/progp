@@ -18,7 +18,7 @@
 (import git_publish [git publish-branch])
 (import inference [meter standard])
 (import contextlib [nullcontext])
-(import project_ci [check-project ci-workers])
+(import project_ci [check-project ci-workers share-baselines shared-baseline])
 (import run_budget [run-budget time-limit])
 (import project_witness)
 (import project_witness [pin-witness run-retry])
@@ -185,6 +185,9 @@
   (ctx.read view (str field) (str member) (int start) (min (int count) 80)))
 
 (defn ask [run stage contract context]
+  (setv context (| (dfor field ["tracked_files" "documents" "sources" "guidelines"]
+                        :if (in field context) field (get context field))
+                   context))
   (setv excerpts [] corrected False
         can-inspect True
         protocol (+ read-syntax
@@ -245,6 +248,20 @@
     (with [db (closing (.connect (get run :invoke)))] (ctx.save db result)))
   result)
 
+(defn _baseline-key [run modules]
+  ;; Only host-pinned snapshots in separate checkouts qualify.
+  (try
+    (setv root (get run :snapshot :root) commit (get run :snapshot :commit))
+    (when (and root (isinstance commit str) (in (len commit) [40 64])
+               (all (gfor c commit (in c "0123456789abcdef")))
+               (= commit (get run :report "base")))
+      (setv root (.resolve (Path root)) checkout (.resolve (Path (get run :checkout))))
+      (when (and (!= root checkout) (.is-dir root) (.is-dir checkout)
+                 (= commit (git checkout "rev-parse" "--verify" "HEAD"))
+                 (not (git checkout "status" "--porcelain" "--untracked-files=all" "--ignored=matching")))
+        #(root commit (tuple modules))))
+    (except [[KeyError TypeError ValueError OSError RuntimeError]] None)))
+
 (defn run-check [run stage modules]
   (record-step run stage)
   (setv invoke (get run :invoke) checkout (get run :checkout))
@@ -275,7 +292,14 @@
       (except [sqlite3.Error] None)))
   (setv start (time.monotonic))
   (try
-    (setv result (check-project checkout modules))
+    (setv result
+      (if (= stage "baseline-ci")
+          (shared-baseline (fn [] (_baseline-key run modules)) modules
+            (fn [] (check-project checkout modules))
+            (fn [kind]
+              (when (and (in :report run) (isinstance (get run :report) dict))
+                (setv (get run :report "baseline_disposition") kind))))
+          (check-project checkout modules)))
     (except [BaseException]
       ;; Preserve the runner's exception even if bookkeeping fails unexpectedly.
       (try (finish None :raised True)
@@ -294,7 +318,7 @@
                                          "text" (.decode (cut data 0 12288) "utf-8" "ignore")
                                          "clipped" (> (len data) 12288)}))
   (setv proposal (ask run "edit"
-          (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. Each attempt starts from the supplied sources. For text replacements, use an exact anchor from source text. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
+          (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. Each attempt starts from the supplied sources. For text replacements, use the shortest unique exact source anchor that identifies the change. Prefer a local form edit where applicable. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
              (source-of `(edits (create "coder.arti" ~coder.agent-form)))
              " Work document edits use zero-based list positions. Examples of individual edits: "
              (source-of list-writes))
@@ -634,6 +658,8 @@
   (.add-argument cli "--run-seconds" :type int :help "wall-clock seconds shared by development and mail review")
   (.add-argument cli "--ci-workers" :type int
                  :help "maximum concurrent sandboxed CI processes across the run; greater than 1 splits multi-module checks (default: serial)")
+  (.add-argument cli "--share-baselines" :action "store_true"
+                 :help "share pinned baseline CI results among coders in this invocation")
   (.add-argument cli "--keep-checkout" :action "store_true" :help "retain the in-progress source under OUT/checkout for review")
   (.add-argument cli "--branch" :help "also publish the tested patch to a local review branch")
   (.add-argument mode "--fixture" :nargs "?" :const "coder" :choices ["coder" "ancestor"]
@@ -654,7 +680,8 @@
   (when (and (is-not args.ci-workers None) (< args.ci-workers 1))
     (.error cli "--ci-workers must be a positive integer."))
   (with [_ (run-budget args.run-tokens args.run-seconds)
-         _ (if (is args.ci-workers None) (nullcontext) (ci-workers args.ci-workers))]
+         _ (if (is args.ci-workers None) (nullcontext) (ci-workers args.ci-workers))
+         _ (if args.share-baselines (share-baselines) (nullcontext))]
     (run-project args cli)))
 
 (defn run-project [args cli]

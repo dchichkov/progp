@@ -275,6 +275,10 @@ def for_stage(protocol, contract, stage, body, base=None):
                 shown[path] = reference(text)
             elif path in documents and text == documents[path]:
                 shown[path] = {"same_as_document": path}
+            elif stage == "plan" and len(text.encode()) > 4096:
+                index = edit_source_index(text)
+                if index["definitions"] and len(encode(index).encode()) < len(encode(text).encode()):
+                    shown[path] = index
             elif stage == "test" and len(text.encode()) > 4096:
                 signatures = [s[:240] for s in text.splitlines()
                               if re.match(r'^\s*(?:\(def(?:n|class|agent|turn) |(?:async )?def |class )', s)][:30]

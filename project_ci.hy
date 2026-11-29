@@ -1,7 +1,9 @@
 (import hy json os signal subprocess sys sysconfig)
-(import concurrent.futures [FIRST_EXCEPTION ThreadPoolExecutor wait])
+(import concurrent.futures [FIRST_EXCEPTION Future ThreadPoolExecutor wait])
 (import contextlib [contextmanager])
 (import contextvars [ContextVar copy-context])
+(import copy [deepcopy])
+(import threading [Lock])
 (import time [monotonic])
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory TemporaryFile])
@@ -48,6 +50,53 @@
   (setv seconds (- deadline (monotonic)))
   (when (<= seconds 0) (raise (_timed-out modules)))
   seconds)
+
+(setv _baseline-scope (ContextVar "articoder_project_baseline_scope" :default None))
+
+(defn [contextmanager] share-baselines []
+  "Share pinned baseline results with forks of this invocation."
+  (setv lock (Lock) scope [lock {}] token (.set _baseline-scope scope))
+  (try (yield)
+       (finally
+         ;; Copied contexts can retain the binding after this scope exits.
+         (with [lock] (setv (get scope 1) None))
+         (.reset _baseline-scope token))))
+
+(defn shared-baseline [make-key modules compute record]
+  (setv scope (.get _baseline-scope))
+  (when (is scope None) (return (compute)))
+  (setv pin (make-key) workers (.get _ci-scope)
+        key (when (is-not pin None) #(pin (when workers (get workers 1))))
+        lock (get scope 0) kind "executed")
+  (with [lock]
+    (setv entries (get scope 1))
+    (when (and (is-not entries None) (is-not key None))
+      (setv future (.get entries key))
+      (if (is future None)
+          (setv future (Future) (get entries key) future)
+          (setv kind (if (.done future) "reused" "joined")))))
+  (when (is entries None) (return (compute)))
+  (when (is key None)
+    (record kind)
+    (return (compute)))
+  (when (!= kind "executed")
+    (record kind)
+    (when (= kind "joined")
+      (setv [done pending] (wait [future] :timeout (time-limit (_stage-timeout modules))))
+      (when pending (raise (_timed-out modules))))
+    (return (deepcopy (.result future))))
+  (try
+    (record kind)
+    (setv result (compute) saved (deepcopy result) green (is (get saved "passed") True))
+    (except [error BaseException]
+      (with [lock]
+        (del (get entries key))
+        (.set-exception future error))
+      (raise)))
+  (with [lock]
+    (when (not green) (del (get entries key)))
+    (.set-result future saved))
+  result)
 
 (defn _check-sandbox [checkout modules [deadline None]]
   "Run candidate code in a fresh interpreter with a read-only checkout and private scratch space."
