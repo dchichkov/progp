@@ -4,13 +4,17 @@
 (import itertools [count])
 (import threading [current-thread])
 (import prog_eval [Suspension start])
+(import run_budget [UsageLedger active process-accounting time-limit])
 
 (setv _ids (count 1))
 
 (defclass _Process []
-  (defn __init__ [self]
+  (defn __init__ [self program]
     (setv self._id (str (next _ids))
           self._owner (current-thread)
+          self._revision (getattr program "revision_id" (getattr program "id" None))
+          self._budget (.get active)
+          self._usage (UsageLedger)
           self._wait None
           self._handling False
           self._evidence []))
@@ -24,7 +28,9 @@
 
 (defn _drive [process run [pending None]]
   (try
-    (setv outcome (run))
+    (with [(process-accounting process._budget process._usage)]
+      (time-limit)
+      (setv outcome (run)))
     (when (and (is-not pending None) pending.pending)
       (raise (RuntimeError "Handler returned without consuming the continuation.")))
     (if (isinstance outcome Suspension)
@@ -44,12 +50,16 @@
 
 (defn launch [program args]
   "Run a checked program until it waits, returns, or fails."
-  (_drive (_Process) (fn [] (start program #* args))))
+  (_drive (_Process program) (fn [] (start program #* args))))
 
 (defn observe [process]
-  "Return the latest state and its chronological evidence as detached data."
-  (deepcopy (dict (get process._evidence -1)
-                  :id process.id :evidence process._evidence)))
+  "Return detached state and evidence, the shared allowance, and process-local usage."
+  (setv view (deepcopy (dict (get process._evidence -1)
+                            :id process.id :evidence process._evidence)))
+  (.update view {"revision" process._revision
+                 "budget" (when (is-not process._budget None) (.snapshot process._budget))
+                 "usage" (.snapshot process._usage)})
+  view)
 
 (defn _lookup-wait [process request-id]
   (setv wait process._wait)
