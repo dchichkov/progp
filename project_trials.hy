@@ -270,6 +270,47 @@ class HeldOut(unittest.TestCase):
   {"rule" "More independent passes, then fewer serial requests over passing runs; otherwise tied. Timing is descriptive."
    "tie" (= (len leaders) 2) "leaders" leaders "strategies" summaries})
 
+(defn paired-results [pairs left right]
+  (setv joint (lfor pair pairs
+                    :if (and (= (get pair left "status") "passed")
+                             (= (get pair right "status") "passed"))
+                    pair))
+  (defn summarize [role]
+    {"independent_failures" (sum (gfor pair pairs (!= (get pair role "status") "passed")))
+     "paired_serial_requests" (sum (gfor pair joint (get pair role "serial_requests")))})
+  #((summarize left) (summarize right) (len joint)))
+
+(defn transfer [rows task-list pins]
+  "Calibrate on other families and evaluate the pinned nominee on the excluded family."
+  (setv families (dfor task task-list (get task "name") (get task "family"))
+        by-family (dfor family (.values families) family {})
+        folds {})
+  (for [row rows]
+    (setv name (get row "task")
+          pair (.setdefault (get by-family (get families name)) #(name (get row "repeat")) {}))
+    (setv (get pair (get row "role")) row))
+  (defn score [summary]
+    #((get summary "independent_failures") (get summary "paired_serial_requests")))
+  (defn outcome [candidate baseline]
+    (setv a (score candidate) b (score baseline))
+    (cond (< a b) "win" (> a b) "loss" True "tie"))
+  (for [[family pairs] (.items by-family)]
+    (setv calibration-families (lfor other by-family :if (!= other family) other)
+          calibration-pairs (lfor other calibration-families pair (.values (get by-family other)) pair)
+          [winner baseline calibration-joint] (paired-results calibration-pairs "winner" "incumbent")
+          calibration-outcome (outcome winner baseline)
+          nominee (if (= calibration-outcome "win") "winner" "incumbent")
+          [candidate control joint] (paired-results (.values pairs) nominee "incumbent")
+          (get folds family)
+            {"calibration_families" calibration-families
+             "calibration" {"winner" winner "incumbent" baseline
+                            "joint_passes" calibration-joint "outcome" calibration-outcome}
+             "nominee" nominee "nominee_revision" (. (get pins nominee) id)
+             "held_out" {"nominee" candidate "incumbent" control}
+             "joint_passes" joint "outcome" (outcome candidate control)}))
+  {"rule" "Count any run without an independent pass as a failure. Prefer fewer failures, then fewer serial requests on jointly passing task/repeat pairs. Keep the incumbent on a calibration tie; if nominated, it is compared with itself on the held-out family."
+   "folds" folds})
+
 (defn study [store out repeats provider-factory]
   (setv [pins sources] (read-strategies store) task-list (tasks) repos {} rows []
         report {"store" (str store) "strategies" sources "repeats" repeats
@@ -284,7 +325,8 @@ class HeldOut(unittest.TestCase):
   (for [task task-list]
     (setv name (get task "name") repo (/ out name) base (seed repo task)
           (get repos name) #(repo base))
-    (.append (get report "tasks") {"name" name "goal" (get task "goal") "base" base}))
+    (.append (get report "tasks") {"name" name "family" (.get task "family" name)
+                                   "goal" (get task "goal") "base" base}))
   ;; Finish all model calls before putting any hidden suite in a checkout.
   (for [task task-list repeat (range 1 (+ repeats 1))
         role (if (% repeat 2) roles (reversed roles))]
@@ -297,6 +339,7 @@ class HeldOut(unittest.TestCase):
     (verify (get repos name 0) (get by-name name) row started)
     (save-report out report))
   (setv (get report "ranking") (rank rows task-list)
+        (get report "transfer") (transfer rows (get report "tasks") pins)
         (get report "seconds") (- (time.monotonic) started))
   (save-report out report)
   report)
