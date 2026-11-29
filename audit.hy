@@ -167,10 +167,12 @@
                 {"at" at "kind" kind "data" (json.loads data)}))
     item))
 
-(defn timing-profile [path]
-  "Read model call and CI durations in their respective journal order."
+(defn timing-profile [path * [include-cache-usage False]]
+  "Read model call and CI timings, optionally aggregating complete cache breakdowns."
   (with [db (closing (open-history path))]
-    (setv calls [])
+    (setv calls []
+          cache-usage {"cached_input_tokens" 0 "uncached_input_tokens" 0
+                       "calls_with_cache_usage" 0})
     (for [row (.execute db "SELECT id,started_at,actor,stage,status,seconds AS elapsed_seconds,response
                             FROM calls ORDER BY rowid")]
       (setv call (dict row)
@@ -179,6 +181,18 @@
             usage (or (.get reply "usage") {})
             (get call "reply_bytes") (if (isinstance source str) (len (.encode source "utf-8")) None)
             (get call "output_tokens") (.get usage "output_tokens"))
+      (when include-cache-usage
+        (setv input-tokens (.get usage "input_tokens")
+              cached (.get usage "cached_input_tokens"))
+        (when (is cached None)
+          (setv details (.get usage "input_tokens_details"))
+          (when (isinstance details dict)
+            (setv cached (.get details "cached_tokens"))))
+        (when (and (is (type input-tokens) int) (is (type cached) int)
+                   (<= 0 cached input-tokens))
+          (+= (get cache-usage "cached_input_tokens") cached)
+          (+= (get cache-usage "uncached_input_tokens") (- input-tokens cached))
+          (+= (get cache-usage "calls_with_cache_usage") 1)))
       (.append calls call))
     (setv columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1)))
           checks (if columns
@@ -188,7 +202,11 @@
                        "SELECT rowid AS id,started_at,stage,NULL AS module_count,NULL AS elapsed_seconds,NULL AS outcome
                         FROM project_checks ORDER BY rowid")) (dict row))
                      []))
-    {"calls" calls "checks" checks}))
+    (setv report {"calls" calls "checks" checks})
+    (when include-cache-usage
+      (setv (get cache-usage "total_calls") (len calls)
+            (get report "cache_usage") cache-usage))
+    report))
 
 (defn main []
   (setv cli (argparse.ArgumentParser :description "Inspect recorded Articoder model traffic."))
@@ -198,7 +216,7 @@
   (.add-argument cli "--timing" :action "store_true" :help "show elapsed seconds for model calls and project CI attempts")
   (setv args (.parse-args cli))
   (when args.timing
-    (print (json.dumps (timing-profile args.database) :indent 2))
+    (print (json.dumps (timing-profile args.database :include-cache-usage True) :indent 2))
     (return))
   (when args.context
     (import coder_context :as ctx)
