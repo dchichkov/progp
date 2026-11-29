@@ -271,6 +271,9 @@ class HeldOut(unittest.TestCase):
         (setv outcome (cond (and (= status "passed") (is (.get h "passed") True)) "passed"
                             (and (= status "holdout-failed") (is (.get h "passed") False)) "failed"
                             True "unverified")))))
+  (when (and (= status "passed") (!= outcome "passed"))
+    (raise (ValueError (.format "Trial {} ({}, repeat {}) claims a pass without matching holdout evidence."
+                               (.get row "task") (.get row "role") (.get row "repeat")))))
   (when (= outcome "passed")
     (setv observed (.get row "valid_observed_at_seconds"))
     (when (not (and (in (type observed) [int float]) (<= 0 observed) (< observed (float "inf"))))
