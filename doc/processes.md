@@ -31,6 +31,12 @@ A checked program can yield anywhere it calls a bound capability that returns `N
 
 `observe` returns detached evidence. `result` returns the actual completed value, which may itself be a program or another process. A request ID identifies one wait. A stale ID leaves the current wait available. Use `(proc.cancel! p request-id)` to discard the current continuation without running it. A checked supervisor can call `proc.cancel!` as a bound capability. The process then reports `cancelled`, and a late reply is rejected. A trusted handler can supply a value or run a checked program on the saved stack. Use `(proc.launch program args :services bindings)` to pin a mapping of service names to stored revisions, then `(proc.serve! p request-id revision-id)` to dispatch to the admitted binding. These processes run in memory on the evaluator's owner thread. Durable recovery currently has a smaller supported subset. [Process API](../proc.hy) · [Checkpoint format and recovery](live-development.md)
 
+## Await a child process
+
+Bind `proc.await-result` in a checked parent program to return a finished child's value or forward a waiting child's requests. Each forwarded request gets a fresh parent ID. Only one parent can forward a given child: a competing await fails without publishing a request. The child's own ID remains visible in `observe`, but `handle!`, `serve!`, `reply!`, and `fail!` reject direct use of that ID while the parent owns the wait. For nested awaits, answer through the outermost parent.
+
+Failing the owning parent retires its forwarded ID and releases, rather than fails, its immediate child. That child is still waiting under its original ID and can be handled directly or awaited by another parent. If the released child itself forwards a request, it still owns that next wait.
+
 ## Repair a failed step in place
 
 Bind `(repairable "repair-score" step ZeroDivisionError)` from `prog_live` as a
