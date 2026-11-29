@@ -7,9 +7,12 @@ The project harness writes `activity.sqlite3` in its output directory. The seria
 ```sh
 hy audit.hy .articoder-runs/first-review/activity.sqlite3
 hy audit.hy .articoder-runs/first-review/activity.sqlite3 --id CALL_ID
+hy audit.hy .articoder-runs/first-review/activity.sqlite3 --timing
 ```
 
 The first command lists attempts in order. The second shows the exact harness input, backend, actor, stage, model settings, UTC times, elapsed time, reply or error, reported token usage and public protocol events. Each attempt is committed to SQLite before inference starts. A retry gets a new ID. A hard stop can leave a call marked `started` with its final outcome unknown.
+
+Use `--timing` to compare elapsed seconds for model calls and project CI checks. The JSON lists each attempt separately, even when a stage repeats. An unfinished attempt or a check from before CI timing has a `null` duration.
 
 The recording rules and inspector live in [audit.hy](../audit.hy). A project agent can inspect that file, propose an edit, and run the [audit tests](../test_activity.hy) through CI. In Hy, `inspect-call` opens an existing journal read-only and returns the call and its ordered events. The earlier `python activity.py` command also works.
 

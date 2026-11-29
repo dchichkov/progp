@@ -1,5 +1,5 @@
 (require coder [defagent])
-(import argparse hashlib json os subprocess time)
+(import argparse hashlib json os sqlite3 subprocess time)
 (import coder_context :as ctx)
 (import plan_submission [interface plan-action read-plan reserve tagged])
 (import agent_forms [source-of])
@@ -246,12 +246,42 @@
 
 (defn run-check [run stage modules]
   (record-step run stage)
-  (setv invoke (get run :invoke))
-  (when (isinstance invoke Journal)
-    (with [db (closing (.connect invoke))]
-      (.execute db "CREATE TABLE IF NOT EXISTS project_checks(started_at TEXT NOT NULL, stage TEXT NOT NULL)")
-      (.execute db "INSERT INTO project_checks VALUES (?,?)" [(now) stage])))
-  (check-project (get run :checkout) modules))
+  (setv invoke (get run :invoke) checkout (get run :checkout))
+  (when (not (isinstance invoke Journal))
+    (return (check-project checkout modules)))
+  (with [db (closing (.connect invoke))]
+    (with [db]
+      (.execute db "BEGIN IMMEDIATE")
+      (.execute db "CREATE TABLE IF NOT EXISTS project_checks(
+        id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, stage TEXT NOT NULL,
+        module_count INTEGER, seconds REAL, outcome TEXT)")
+      (when (not (.fetchone (.execute db "SELECT 1 FROM pragma_table_info('project_checks') WHERE name='seconds'")))
+        (.execute db "ALTER TABLE project_checks ADD COLUMN module_count INTEGER")
+        (.execute db "ALTER TABLE project_checks ADD COLUMN seconds REAL")
+        (.execute db "ALTER TABLE project_checks ADD COLUMN outcome TEXT"))
+      (setv check-id (. (.execute db "INSERT INTO project_checks(started_at,stage,module_count) VALUES (?,?,?)"
+                                 [(now) stage (len modules)]) lastrowid))))
+  (defn finish [result [raised False]]
+    (setv seconds (- (time.monotonic) start)
+          outcome (cond raised "exception"
+                        (get result "passed") "pass"
+                        (.get result "failed") "red"
+                        True "error"))
+    (try
+      (with [db (closing (.connect invoke))]
+        (.execute db "UPDATE project_checks SET seconds=?,outcome=? WHERE rowid=?"
+                  [seconds outcome check-id]))
+      (except [sqlite3.Error] None)))
+  (setv start (time.monotonic))
+  (try
+    (setv result (check-project checkout modules))
+    (except [BaseException]
+      ;; Preserve the runner's exception even if bookkeeping fails unexpectedly.
+      (try (finish None :raised True)
+           (except [BaseException] None))
+      (raise)))
+  (finish result)
+  result)
 
 (defn attempt! [run context name modules]
   (setv root (get run :checkout) selected (get context "sources")

@@ -158,12 +158,31 @@
                 {"at" at "kind" kind "data" (json.loads data)}))
     item))
 
+(defn timing-profile [path]
+  "Read model call and CI durations in their respective journal order."
+  (with [db (closing (open-history path))]
+    (setv calls (lfor row (.execute db "SELECT id,started_at,actor,stage,status,seconds AS elapsed_seconds
+                                       FROM calls ORDER BY rowid") (dict row))
+          columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1)))
+          checks (if columns
+                     (lfor row (.execute db (if (in "seconds" columns)
+                       "SELECT rowid AS id,started_at,stage,module_count,seconds AS elapsed_seconds,outcome
+                        FROM project_checks ORDER BY rowid"
+                       "SELECT rowid AS id,started_at,stage,NULL AS module_count,NULL AS elapsed_seconds,NULL AS outcome
+                        FROM project_checks ORDER BY rowid")) (dict row))
+                     []))
+    {"calls" calls "checks" checks}))
+
 (defn main []
   (setv cli (argparse.ArgumentParser :description "Inspect recorded Articoder model traffic."))
   (.add-argument cli "database" :type Path)
   (.add-argument cli "--id" :help "show the complete input, response and protocol events for this call")
   (.add-argument cli "--context" :action "store_true" :help "profile coder context by stage, or by field with --id")
+  (.add-argument cli "--timing" :action "store_true" :help "show elapsed seconds for model calls and project CI attempts")
   (setv args (.parse-args cli))
+  (when args.timing
+    (print (json.dumps (timing-profile args.database) :indent 2))
+    (return))
   (when args.context
     (import coder_context :as ctx)
     (with [db (closing (open-history args.database))]
