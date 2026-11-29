@@ -114,3 +114,32 @@
     (self.assertNotIn "context_read_error" batched)
     (self.assertEqual (delivered-excerpts batched) (lfor pin [first-pin #* others] (expected-excerpt pin)))
     (self.assertEqual answer (hy.read done))))
+
+(defclass MixedPinnedReads [unittest.TestCase]
+  (defn test_a_batch_retains_the_earlier_excerpt_and_the_confirmed_payload [self]
+    (setv work [] controls [] responses ["(context-read \"sources\" \"a.hy\" 2 1)"
+      "(inspect (context-read \"sources\" \"b.hy\" 1 1) (context-read \"sources\" \"b.hy\" 2 1))" "(done)"]
+      report {"requests" []})
+    (defn invoke [_ prompt]
+      (setv [_ instruction wire] (.split prompt "\n" 2) body (json.loads wire))
+      (if (.startswith instruction "Large context.")
+        (do (.append controls (get body "ref"))
+            {"fixture" True "source" (.format "(confirm {})" (json.dumps (get body "ref")))})
+        (do (.append work body)
+            {"fixture" True "source" (get responses (- (len work) 1))})))
+    (setv answer (ask {:invoke invoke :report report :confirm-tokens 1}
+                      "test" "Return (done)." {"sources" {"a.hy" "alpha\nsecond" "b.hy" "bravo\nlast"}}))
+    (.assertEqual self answer (hy.read "(done)") "Mixed pinned reads must return the final answer after delivering every excerpt.")
+    (.assertEqual self (len work) 3)
+    (setv rows [])
+    (defn gather [v]
+      (cond (isinstance v dict)
+              (if (and (= (.get v "field") "sources") (in "text" v))
+                (.append rows [(.get v "member") (.get v "start") (.get v "text")])
+                (for [child (.values v)] (gather child)))
+            (isinstance v list) (for [child v] (gather child))))
+    (gather (get work -1))
+    (.assertEqual self rows [["a.hy" 2 "second"] ["b.hy" 1 "bravo"] ["b.hy" 2 "last"]]
+                       "A grouped read must retain earlier pinned text in the final prompt.")
+    (.assertEqual self (lfor r (get report "requests") :if (= (.get r "stage") "test")
+                             (get r "context" "confirmed_ref")) controls)))
