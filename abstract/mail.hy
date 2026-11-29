@@ -1,15 +1,61 @@
 (import contextlib [contextmanager])
 (import hy)
-(import hy.models [Sequence])
+(import collections.abc [Mapping])
+(import hy.models [Expression Sequence Symbol])
+
+(defn -hole? [form]
+  (and (isinstance form Expression) (= (len form) 2)
+       (= (get form 0) '?) (isinstance (get form 1) Symbol)))
+
+(defn -options [form]
+  (dfor key form._extra_kwargs key (getattr form key)))
+
+(defn -same-literal? [left right]
+  (if (isinstance left Sequence)
+    (and (is (type left) (type right)) (= (-options left) (-options right))
+         (= (len left) (len right))
+         (all (gfor [a b] (zip left right) (-same-literal? a b))))
+    (= left right)))
+
+(defn -bind! [bindings name value]
+  (-same-literal? (.setdefault bindings name value) value))
+
+(defn -match? [pattern form bindings]
+  (cond
+    (= pattern '_) True
+    (and (is-not bindings None) (-hole? pattern))
+      (-bind! bindings (get pattern 1) form)
+    (isinstance pattern Sequence)
+      (and (is (type pattern) (type form)) (= (len pattern) (len form))
+           (or (is bindings None) (= (-options pattern) (-options form)))
+           (all (gfor [p f] (zip pattern form) (-match? p f bindings))))
+    True (= pattern form)))
 
 (defn matches? [pattern form]
   "The symbol _ matches one form. All other structure is literal."
-  (cond
-    (= pattern '_) True
-    (isinstance pattern Sequence)
-      (and (is (type pattern) (type form)) (= (len pattern) (len form))
-           (all (map matches? pattern form)))
-    True (= pattern form)))
+  (-match? pattern form None))
+
+(defn match-template [pattern form]
+  "Return the (? name) bindings, or None on mismatch."
+  (setv bindings {})
+  (when (-match? pattern form bindings) bindings))
+
+(defn fill-template [pattern assignments]
+  "Fill named holes from a mapping or pairs; inserted forms are literal data."
+  (setv bindings {})
+  (for [[name value] (if (isinstance assignments Mapping) (.items assignments) assignments)]
+    (when (not (-bind! bindings name value))
+      (raise (ValueError (+ "Conflicting assignments for " (str name))))))
+  (defn fill [form]
+    (cond
+      (-hole? form) (get bindings (get form 1))
+      (isinstance form Sequence) (do
+        (setv children (lfor child form (fill child)))
+        (if (all (gfor [old new] (zip form children) (is old new)))
+          form
+          ((type form) children #** (-options form))))
+      True form))
+  (fill pattern))
 
 (defn mailbox [address]
   {:address address :log [] :listeners []})

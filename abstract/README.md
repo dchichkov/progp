@@ -117,6 +117,24 @@ A selection pairs a mailbox with a Lisp pattern. When a message arrives, the sub
 
 [mail.hy](mail.hy) models one in-memory event loop. The host supplies the sender, creates one mailbox per address and gives it to its participants. The [project harness](../doc/communication.md#topics-direct-messages-and-notifications) uses SQLite to deliver a matching notice to a reviewer’s next model turn.
 
+### Review and revise with named holes
+
+Keep the subscription filter `(review-request (revision _))`. Once a notice arrives, `match-template` can name the subtree that `_` admitted. The same operation can take apart the writer from the one-edit example:
+
+```hy
+(import mail [match-template fill-template])
+(import self_edit [writer])
+
+(match-template '(review-request (revision (? rev)))
+                '(review-request (revision "a")))  ; {'rev '"a"}
+(setv template '(fn (? args) (shift form (? step)))
+      parts (match-template template writer)
+      (get parts 'step) '(min gap 2))
+(fill-template template parts)  ; (fn [form gap] (shift form (min gap 2)))
+```
+
+A mismatch returns `None`; a match without names returns `{}`. Repeated names must capture equal forms. Filling requires a value for each name and inserts it without interpreting it. In a `where` filter, `(? rev)` still means that literal expression, not a capture.
+
 Run the examples and tests from this directory with Hy installed.
 
 ```sh
