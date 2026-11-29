@@ -42,6 +42,9 @@
       (.reset _active-usage usage-token)
       (.reset active budget-token))))
 
+(defclass InsufficientTokens [ValueError]
+  "The requested reservation exceeds the available tokens.")
+
 (defclass RunBudget []
   (defn __init__ [self tokens seconds * [parent None]]
     (for [n [tokens seconds]]
@@ -73,7 +76,7 @@
           (raise (ValueError "Run token budget allocation is closed.")))
         (setv scope scope.parent))
       (when (and (is-not self.tokens None) (> (+ n self.held self.charged) self.tokens))
-        (raise (ValueError f"Run token budget cannot reserve {n} tokens ({(- self.tokens self.held self.charged)} available).")))
+        (raise (InsufficientTokens f"Run token budget cannot reserve {n} tokens ({(- self.tokens self.held self.charged)} available).")))
       (+= self.held n)))
 
   (defn _allocation-hold [self]
