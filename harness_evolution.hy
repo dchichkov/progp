@@ -29,7 +29,8 @@
   (setv select `(if (= (goal) ~familiar)
                  (if (contains? files "value.hy") (select! (quote ~(public-plan "value.hy"))) (select!))
                  (select!)))
-  (hy.as-model `(edits (edit-form ~name (template-edit (select!) ~select)))))
+  (import project_forms [select-template-entry])
+  (hy.as-model `(edits ~(select-template-entry name select))))
 
 (defn init-project [folder]
   (.mkdir folder :parents True)

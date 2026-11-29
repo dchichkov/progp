@@ -112,6 +112,26 @@
     (raise (ValueError f"Invalid project edit path: {name}")))
   path)
 
+(defn select-template-entry [name replacement]
+  (hy.as-model `(edit-form ~name (template-edit (select!) ~replacement))))
+
+(defn named-template-guidance [sources]
+  (for [[name text] (.items sources)]
+    (when (and (.endswith name ".arti") (not (.startswith (get (.rsplit name "/" 1) -1) "test_")))
+      (try
+        (setv program (read-prog text))
+        (except [[ValueError SyntaxError]] (continue)))
+      (when (= (get program 0) 'defprog)
+        (setv example (select-template-entry name
+          '(select! (quote (milestone "claim" ["value.hy"] "next goal")))))
+        (try
+          (lower-template-edit program (get example 2))
+          (except [ValueError] (continue)))
+        (return (+ "\nFor a selected defprog with a unique (select!), use a path-free entry such as "
+                   (.removeprefix (hy.repr example) "'")
+                   ". The pattern must match exactly one subtree. Use (? name) to capture a subtree in the pattern and reuse it in the replacement.")))))
+  "")
+
 (defn _prog-source [form]
   (setv source (+ (.removeprefix (hy.repr form) "'") "\n"))
   (read-prog source)
