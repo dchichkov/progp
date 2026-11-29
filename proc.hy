@@ -6,7 +6,8 @@
 (import prog_store [stored-revision?])
 (import itertools [count])
 (import threading [current-thread])
-(import prog_eval [Need RepairNeed Suspension _Closure _start-process])
+(import prog_eval [AuthorizationNeed Need RepairNeed Suspension _Closure
+                   _start-process _with-process-driver])
 (import prog_store [Revision])
 (import run_budget [UsageLedger active process-accounting time-limit])
 
@@ -150,6 +151,8 @@
               request {"id" ident "name" need.name "args" need.args})
         (when (isinstance need RepairNeed)
           (setv (get request "failure") need.failure))
+        (when (isinstance need AuthorizationNeed)
+          (setv (get request "authorization") need.authorization))
         (when (isinstance outcome _ForwardedWait)
           (setv [service-id _] (_request-service process outcome))
           (when (is-not service-id None)
@@ -159,7 +162,8 @@
     (except [error Exception]
       ;; Only an unused continuation can be retried under the same request id.
       (when (and (is-not pending None) pending.pending) (raise))
-      (_publish process {"status" "failed" "error" (str error)})))
+      (_publish process {"status" "failed" "error" (str error)})
+      (when (hasattr process "_error") (setv process._error error))))
   process)
 
 (defn launch [program args [services None]]
@@ -270,6 +274,35 @@
     (_publish process {"status" "failed" "error" (str reason)})
     (finally (setv process._handling False)))
   process)
+
+(defn run-supervised [program args [on-request None] [supervisor None]]
+  "Drive a checked process on this thread, supervising only authorization waits.
+
+  Auto-authorize when no supervisor is supplied. Route other requests to the
+  ordinary suspension handler, and propagate the original execution error."
+  (defn drive []
+    (setv process (_Process program None) process._error None)
+    (try
+      (_drive process (fn [] (_start-process program #* args)))
+      (while (is-not process._wait None)
+        (setv [ident pending] process._wait need pending.request)
+        (cond
+          (isinstance need AuthorizationNeed)
+          (if (is supervisor None)
+            (reply! process ident need.authorization)
+            (do
+              (supervisor process)
+              (when (and (is-not process._wait None) (= ident (get process._wait 0)))
+                (raise (RuntimeError "Supervisor returned without answering the authorization request.")))))
+          (is on-request None)
+          (raise (RuntimeError f"No handler for checked request: {need.name}."))
+          (not pending.pending)
+          (raise (RuntimeError "Handler returned a consumed suspension."))
+          True (handle! process ident on-request)))
+      (when (is-not process._error None) (raise process._error))
+      (result process)
+      (finally (del process._error))))
+  (_with-process-driver drive))
 
 (defn fallback-supervisor []
   "Load the checked supervisor for an ordered list of pinned workers and their arguments."
