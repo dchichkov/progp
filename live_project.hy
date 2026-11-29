@@ -245,7 +245,7 @@
           (get policy "effort") "high" provider None)
     (when args.live
       (import subscription [subscription-client])
-      (setv provider (subscription-client :prompt_limit 98304)))
+      (setv provider (subscription-client :prompt_limit None)))
     (prove out provider)
     (print (/ out "summary.json"))
     (finally

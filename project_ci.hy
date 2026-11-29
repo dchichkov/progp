@@ -1,6 +1,7 @@
 (import hy json os signal subprocess sys sysconfig)
 (import pathlib [Path])
 (import tempfile [TemporaryDirectory TemporaryFile])
+(import run_budget [time-limit])
 
 ;; Run in the candidate directory so imports resolve against the revision under test.
 (setv runner (.removeprefix (hy.repr '(do
@@ -42,10 +43,10 @@
                "HOME" scratch "TMPDIR" scratch "PYTHONDONTWRITEBYTECODE" "1"
                "GIT_CONFIG_NOSYSTEM" "1" "LC_ALL" "C" "PYTHONNOUSERSITE" "1"}
           command ["/usr/bin/sandbox-exec" "-p" profile (str python) "-m" "hy" "-c" runner #* modules])
+    ;; Allow for interpreter startup within the remaining wall-clock allowance.
+    (setv timeout (time-limit (if (= (len modules) 1) 60 (min 600 (max 180 (* 8 (len modules)))))))
     (with [child (subprocess.Popen command :cwd source :env env :stdin subprocess.DEVNULL
                                   :stdout log :stderr subprocess.STDOUT :start-new-session True)]
-      ;; Account for fresh-interpreter costs across a growing regression suite.
-      (setv timeout (if (= (len modules) 1) 60 (min 600 (max 180 (* 8 (len modules))))))
       (try (.wait child :timeout timeout)
            (except [subprocess.TimeoutExpired] (raise (RuntimeError f"Project CI timed out after {timeout}s running {(len modules)} test modules.")))
            (finally

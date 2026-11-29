@@ -2,6 +2,7 @@
 (import argparse json os sqlite3 tempfile time)
 (import contextlib [closing])
 (import contextvars [ContextVar])
+(import run_budget [model-reservation time-limit])
 (import datetime [datetime timezone])
 (import pathlib [Path])
 (import uuid [uuid4])
@@ -102,9 +103,13 @@
 (defn model-call [invoke policy prompt actor stage]
   (setv token (.set request-stage stage))
   (try
-    (if (isinstance invoke Journal)
-        (invoke policy prompt :actor actor :stage stage)
-        (invoke policy prompt))
+    (time-limit)
+    (with [usage (model-reservation invoke policy prompt)]
+      (setv reply (if (isinstance invoke Journal)
+                    (invoke policy prompt :actor actor :stage stage)
+                    (invoke policy prompt)))
+      (.update usage (or (.get reply "usage") {}))
+      reply)
     (finally (.reset request-stage token))))
 
 (defn disposition [invoke reply decision [detail None]]

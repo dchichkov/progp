@@ -313,7 +313,7 @@ class HeldOut(unittest.TestCase):
   (when (< args.repeats 2) (.error cli "--repeats must be at least 2."))
   (when args.live
     (import subscription [subscription-client])
-    (setv factory (fn [] (subscription-client :prompt_limit 98304))))
+    (setv factory (fn [] (subscription-client :prompt_limit None))))
   (setv old-dir (Path.cwd) old-policy (dict policy)
         old-env (dfor key ["XDG_STATE_HOME" "GIT_CONFIG_GLOBAL" "GIT_CONFIG_NOSYSTEM"]
                   key (.get os.environ key)))

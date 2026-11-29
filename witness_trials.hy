@@ -164,7 +164,7 @@
       (when args.live
         (import subscription [subscription-client])
         (setv (get policy "model") "gpt-6.2-sol" (get policy "effort") "high"
-              factory (fn [] (subscription-client :prompt_limit 98304))))
+              factory (fn [] (subscription-client :prompt_limit None))))
       (study out args.repeats factory)
       (finally
         (os.chdir old-dir)

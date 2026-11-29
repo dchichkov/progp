@@ -11,7 +11,7 @@
         (when (and (isinstance value str) (.startswith value project_agent.syntax))
           (.append prompts value)))
       {"source" "(edits (create \"example.hy\" \"None\"))" "subscription" True "input_tokens" 1 "output_tokens" 1})
-    (setv run {:confirm-tokens 32000 :invoke record :report {"requests" []}} contract "Return (edits ...).")
+    (setv run {:confirm-tokens project_agent.default-context-tokens :invoke record :report {"requests" []}} contract "Return (edits ...).")
     (try (project_agent.ask run "edit" contract context)
          (except [error ValueError] (self.fail (+ "Duplicate pinned README should fit: " (str error)))))
     (self.assertEqual (len prompts) 1)
@@ -22,6 +22,12 @@
       (self.assertIn path (get payload section)))
     (for [[key value] (.items edit-context)]
       (self.assertEqual (.get payload key) value))
-    (with [(self.assertRaisesRegex ValueError "96 KiB")]
-      (project_agent.ask run "edit" contract (| context {"sources" {path (* "Distinct source!" 3520)}})))
-    (self.assertEqual (len prompts) 1)))
+    (setv distinct (| context {"sources" {path (* "Distinct source!" 3520)}}))
+    (project_agent.ask run "edit" contract distinct)
+    (self.assertGreater (len (.encode (get prompts 1))) (* 96 1024))
+    (self.assertIn text (get prompts 1))
+    (self.assertIn (get distinct "sources" path) (get prompts 1))
+    (setv (get run :context-tokens) 32768 (get run :confirm-tokens) 32000)
+    (with [(self.assertRaisesRegex project_agent.ProjectContextError "32768 tokens")]
+      (project_agent.ask run "edit" contract distinct))
+    (self.assertEqual (len prompts) 2)))

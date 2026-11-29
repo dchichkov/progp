@@ -17,6 +17,7 @@
 (import git_publish [git publish-branch])
 (import inference [meter standard])
 (import project_ci [check-project])
+(import run_budget [run-budget time-limit])
 (import project_witness)
 (import project_witness [pin-witness run-retry])
 (import project_forms [EditMatchError acceptance context-paths edits literal milestone parts read-response])
@@ -25,7 +26,7 @@
 (import audit [Journal disposition model-call now recent-project-activity])
 
 (setv strategy-route (ContextVar "articoder_project_strategy_route" :default None)
-      prompt-limit (* 96 1024)
+      default-context-tokens 131072
       policy (dict standard :cache_key "articoder-project-v1")
       default-goal "Choose one small, missing, testable capability from the project documents."
       syntax "Return one bare Lisp form. Use double-quoted strings, escaping embedded quotes and newlines."
@@ -77,10 +78,12 @@
 
 (defn notify-progress [observer report]
   (when (is-not observer None)
-    (observer (dfor key ["step" "status" "identity"] :if (in key report) key (get report key)))))
+    (observer (dfor key ["step" "status" "identity" "cost"] :if (in key report) key (get report key)))))
 
 (defn record-step [run stage]
-  (setv report (get run :report) (get report "step") stage (get report "budget") (budget-summary run))
+  (time-limit)
+  (setv report (get run :report) (get report "step") stage
+        (get report "budget") (budget-summary run) (get report "cost") (cost-summary run))
   (when (and (.get run ':out) (= (.get report "status") "running")) (save-report (get run :out) report))
   (notify-progress (.get run ':progress-observer) report))
 
@@ -115,7 +118,7 @@
 
 (defn prepare-context [run stage view]
   (setv threshold (.get run ':confirm-tokens 16000)
-        ceiling (.get run ':context-tokens 32768)
+        ceiling (.get run ':context-tokens default-context-tokens)
         confirmation None)
   (setv present (set (gfor f view.fields f.name))
         fields ["previous_attempts" "activity" "tracked_files"])
@@ -124,17 +127,16 @@
                  (+ ["documents"] fields))
         :if (and (in "milestone" present) (in field present))]
     (setv info (context-profile run view))
-    (when (and (<= (get info "bytes") prompt-limit)
-               (<= (+ (get info "estimated_input_tokens") (get info "output_reserve")) ceiling))
+    (when (<= (+ (get info "estimated_input_tokens") (get info "output_reserve")) ceiling)
       (break))
     (setv smaller (ctx.compact view field (if (= field "sources") "edit-index" "reference")))
     (when (< (len (.encode (ctx.render smaller))) (get info "bytes")) (setv view smaller)))
   (for [round (range 2)]
     (setv info (context-profile run view) size (get info "bytes")
           projected (+ (get info "estimated_input_tokens") (get info "output_reserve")))
-    (when (or (> size prompt-limit) (> projected ceiling))
+    (when (> projected ceiling)
       (setv largest (get (max (get info "fields") :key (fn [f] (get f "bytes"))) "field"))
-      (raise (ProjectContextError f"{stage} request was not sent: {size} bytes, {projected} estimated tokens including output reserve (limits: 96 KiB, {ceiling} tokens); largest field: {largest}.")))
+      (raise (ProjectContextError f"{stage} request was not sent: {size} bytes, {projected} estimated tokens including output reserve (limit: {ceiling} tokens); largest field: {largest}.")))
     (when (< projected threshold) (break))
     (setv invoke (get run :invoke))
     (when (isinstance invoke Journal)
@@ -464,10 +466,10 @@
   (.write-text pending (+ (json.dumps report :indent 2) "\n"))
   (.replace pending (/ out "report.json")))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens 32768] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None]]
   "Run on a pinned project tree. Only the host may supply an already verified witness to a child run."
   (.mkdir out :parents True :exist_ok False)
-  (setv report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
+  (setv started (time.monotonic) report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
   (try
     (setv prior (if after (json.loads (.read-text after)) {})
@@ -518,6 +520,7 @@
                                   :confirm-tokens confirm-tokens :context-tokens context-tokens
                                   :progress-observer progress-observer :skills skills
                                   :witness witness :witness-source pin.source :retry-source pin.retry :witness-route (fn [] pin)} goal))
+      (time-limit)
       (.write-bytes (/ out "change.patch") (.encode patch))
       (setv (get report "patch_sha256") (digest patch))
       (when branch
@@ -528,7 +531,10 @@
       (setv (get report "error") (str error)))
     (finally
       (when (= (get report "status") "running") (setv (get report "status") "failed"))
-      (setv (get report "estimated_usd") (get (cost-summary {:report report}) "estimated-usd"))
+      (setv (get report "cost") (cost-summary {:report report})
+            (get report "estimated_usd") (get report "cost" "estimated-usd")
+            (get report "seconds") (round (- (time.monotonic) started) 3)
+            (get report "budget") (budget-summary {:report report}))
       (save-report out report)
       (notify-progress progress-observer report)))
   report)
@@ -557,7 +563,9 @@
   (.add-argument cli "--out" :required True :type Path
                  :help "new milestone directory, or the mailbox directory to create or resume with --review-run")
   (.add-argument cli "--confirm-tokens" :type int :default 16000 :help "ask the model to confirm projected tokens at this threshold")
-  (.add-argument cli "--context-tokens" :type int :default 32768 :help "maximum estimated input plus reserved output per project request")
+  (.add-argument cli "--context-tokens" :type int :default default-context-tokens :help "maximum estimated input plus reserved output per project request")
+  (.add-argument cli "--run-tokens" :type int :help "total input plus output tokens shared by all workers")
+  (.add-argument cli "--run-seconds" :type int :help "wall-clock seconds shared by development and mail review")
   (.add-argument cli "--keep-checkout" :action "store_true" :help "retain the in-progress source under OUT/checkout for review")
   (.add-argument cli "--branch" :help "also publish the tested patch to a local review branch")
   (.add-argument mode "--fixture" :nargs "?" :const "coder" :choices ["coder" "ancestor"]
@@ -573,10 +581,16 @@
     (.error cli "--strategy-store cannot be used with --review-run."))
   (when (and args.review_run (or args.witness-from args.witness-store))
     (.error cli "--witness-from and --witness-store cannot be used with --review-run."))
+  (when (any (gfor n [args.run-tokens args.run-seconds] (and (is-not n None) (< n 1))))
+    (.error cli "Run budgets must be positive integers."))
+  (with [_ (run-budget args.run-tokens args.run-seconds)]
+    (run-project args cli)))
+
+(defn run-project [args cli]
   (if args.fixture
       (do (import project_fixture [coder-fixture fixture])
           (setv backend "fixture" invoke (if (= args.fixture "ancestor") fixture coder-fixture)))
-      (try (setv [backend invoke] (live-client args :prompt_limit prompt-limit :output_limit 4096))
+      (try (setv [backend invoke] (live-client args :prompt_limit None :output_limit 4096))
            (except [error RuntimeError] (.error cli (str error)))))
   (print f"Project harness using {backend}" :flush True)
   (when (not args.review_run)
@@ -592,6 +606,7 @@
       (finally
         (when (is-not token None) (.reset strategy-route token))))
     (print (get report "status") (+ "— " (or (.get report "error") (.get (.get report "milestone" {}) "claim") "")))
+    (print (source-of (observe '(cost) {:report report})))
     (print (/ (.resolve args.out) "report.json"))
     (when (!= (get report "status") "passed") (raise (SystemExit 1))))
   (when (or args.mail_review args.review_run)

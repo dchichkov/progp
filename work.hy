@@ -1,5 +1,7 @@
 "Lisp views of the current work. Keep the repository, evaluator and accounting as the sources of truth."
 (import re)
+(import run_budget [active :as run-allowance])
+(import coder_context [usage :as observed-usage])
 (import contextvars [ContextVar])
 (import hy.models [Expression Integer])
 (import repo_files [read-file])
@@ -76,6 +78,7 @@
 
 (defn budget-summary [repo]
   (setv report (.get repo ':report {}) data (dict (.get report "budget" {})))
+  (when (.get run-allowance) (.update data (.snapshot (.get run-allowance))))
   (for [key [:context-tokens :confirm-tokens] :if (in key repo)]
     (setv (get data key.name) (get repo key)))
   (when (and (in :history repo) (in :base-index repo))
@@ -85,7 +88,8 @@
     (setv (get data (+ "plan-" kind "-left")) (.remaining counter)))
   data)
 
-(setv cost-fields ["calls" "input-tokens" "output-tokens" "estimated-usd"])
+(setv cost-fields ["calls" "input-tokens" "output-tokens" "cached-input-tokens"
+                   "uncached-input-tokens" "total-tokens" "estimated-usd"])
 
 (defn known-sum [values]
   (when (not (in None values)) (sum values)))
@@ -94,12 +98,22 @@
   (setv report (.get repo ':report {}) calls (.get report "requests" (.get repo ':calls)))
   (when (is calls None)
     (return (| (dict.fromkeys cost-fields) {"estimated-usd" (.get report "estimated_usd")})))
-  (defn tokens [field] (known-sum (lfor c calls (.get (or (.get c "usage") {}) field))))
-  (setv local {"calls" (len calls) "input-tokens" (tokens "input_tokens") "output-tokens" (tokens "output_tokens")
+  (setv usages (lfor c calls (observed-usage c)))
+  (defn tokens [field] (known-sum (lfor usage usages (get usage field))))
+  (setv input (tokens "input") output (tokens "output") cached (tokens "cached_input")
+        local {"calls" (len calls) "input-tokens" input "output-tokens" output
+               "cached-input-tokens" cached
+               "uncached-input-tokens" (when (not (in None [input cached])) (- input cached))
+               "total-tokens" (known-sum [input output])
                "estimated-usd" (when (!= (.get report "backend" (.get repo ':backend)) "subscription")
                                  (known-sum (lfor c calls (.get c "estimated_usd" (.get c "usd")))))}
         children (lfor c (.get report "children" []) (.get c "cost" {"estimated-usd" (.get c "estimated_usd")})))
-  (dfor k cost-fields k (known-sum [(get local k) #* (gfor c children (.get c k))])))
+  ;; Each stored child summary already includes its descendants.
+  (defn child-value [child field]
+    (if (and (= field "total-tokens") (not (in field child)))
+        (known-sum [(.get child "input-tokens") (.get child "output-tokens")])
+        (.get child field)))
+  (dfor k cost-fields k (known-sum [(get local k) #* (gfor c children (child-value c k))])))
 
 (defn progress-fields [actor goal status step]
   #(`(actor ~actor) `(goal ~(goal-description goal)) `(status ~status) `(step ~step)))

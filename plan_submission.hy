@@ -7,6 +7,7 @@
 (import agent_forms [checked-source])
 (import project_forms [literal parts read-response])
 (import inference [CallBudget])
+(import run_budget [time-limit])
 
 (setv search-forks 128
       plan-action (re.compile r"^\s*\(\s*run-plan(?=[\s)])")
@@ -131,6 +132,7 @@
   (validate-plan form))
 
 (defn reserve [kind]
+  (time-limit)
   (when (is-not (.get limits) None)
     (try (.reserve (get (.get limits) kind))
          (except [err RuntimeError] (raise (ValueError f"Project plan exhausted its {kind} limit.") :from err)))))

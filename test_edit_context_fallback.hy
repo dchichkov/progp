@@ -17,7 +17,6 @@
       (setv [protocol contract payload] (.split prompt "\n" 2)
             body (json.loads payload)
             info (pa.context-profile run (pa.ctx.context protocol contract body)))
-      (self.assertLess (len (.encode prompt)) pa.prompt-limit)
       (self.assertLess (+ (get info "estimated_input_tokens") (get info "output_reserve")) hard)
       (.append calls body)
       (setv index (get body "sources" "pinned.hy"))

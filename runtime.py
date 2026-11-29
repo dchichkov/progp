@@ -21,9 +21,12 @@ def sol_client(key, *, prompt_limit=4096, output_limit=1024):
     instructions = "Emit exactly one Articoder expression in the supplied grammar. Return bare Lisp source."
 
     def invoke(policy, prompt):
-        limit = 98304 if policy.get("document_context") else prompt_limit
-        if len(prompt.encode()) > limit:
-            raise RuntimeError(f"Prompt exceeds the experiment's {limit}-byte limit.")
+        from run_budget import time_limit
+
+        if prompt_limit is not None:
+            limit = 98304 if policy.get("document_context") else prompt_limit
+            if len(prompt.encode()) > limit:
+                raise RuntimeError(f"Prompt exceeds the experiment's {limit}-byte limit.")
         payload = {
             "instructions": instructions,
             "tools": [], "tool_choice": "none", "text": {"format": {"type": "text"}},
@@ -38,7 +41,7 @@ def sol_client(key, *, prompt_limit=4096, output_limit=1024):
         )
         record_api_request(payload)
         try:
-            with urlopen(request, timeout=90) as response:
+            with urlopen(request, timeout=time_limit(90)) as response:
                 transport_event("api.http", status=getattr(response, "status", None),
                                 request_id=getattr(response, "headers", {}).get("x-request-id"))
                 result = json.load(response)

@@ -70,7 +70,9 @@
       (.assertIn self '(step "review") seen)
       (.assertIn self '(goal "Review the backlog.") seen)
       (.assertIn self '(plan-calls-left 31) (get seen 6))
-      (.assertEqual self (get seen 7) '(cost (calls 1) (input-tokens 21) (output-tokens 7) (estimated-usd None)))))
+      (.assertEqual self (get seen 7)
+        '(cost (calls 1) (input-tokens 21) (output-tokens 7) (cached-input-tokens None)
+               (uncached-input-tokens None) (total-tokens 28) (estimated-usd None)))))
 
   (defn test-work-is-independent-of-source-excerpts [self]
     (setv prompts [] replies (iter ["(todo)" "(context-read \"goal\" \"\" 1 1)" "(review \"ok\" 8)"]))
@@ -80,12 +82,41 @@
     (.assertIn self "(work (todo))" (get prompts 1))
     (.assertIn self "requested_excerpt" (get prompts 2)))
 
+  (defn test-cost-keeps-zero-and-missing-usage-distinct [self]
+    (setv zero {"usage" {"input_tokens" 0 "output_tokens" 0 "input_tokens_details" {"cached_tokens" 0}}
+                "estimated_usd" 0.0}
+          partial {"usage" {"output_tokens" 2} "estimated_usd" 0.125}
+          subscription {"usage" {"input_tokens" 5 "output_tokens" 0 "cached_input_tokens" 5}})
+    (.assertEqual self (cost-summary {:calls [zero]})
+                  {"calls" 1 "input-tokens" 0 "output-tokens" 0 "cached-input-tokens" 0
+                   "uncached-input-tokens" 0 "total-tokens" 0 "estimated-usd" 0.0})
+    (.assertEqual self (cost-summary {:calls [zero partial]})
+                  {"calls" 2 "input-tokens" None "output-tokens" 2 "cached-input-tokens" None
+                   "uncached-input-tokens" None "total-tokens" None "estimated-usd" 0.125})
+    (.assertEqual self (cost-summary {:calls [subscription] :backend "subscription"})
+                  {"calls" 1 "input-tokens" 5 "output-tokens" 0 "cached-input-tokens" 5
+                   "uncached-input-tokens" 0 "total-tokens" 5 "estimated-usd" None}))
+
+  (defn test-cost-counts-nested-children-once [self]
+    (defn receipt [input cached output usd]
+      {"usage" {"input_tokens" input "output_tokens" output "input_tokens_details" {"cached_tokens" cached}}
+       "usd" usd})
+    (setv leaf {"cost" (cost-summary {:calls [(receipt 4 4 1 0.125)]})}
+          child-report {"requests" [(receipt 8 0 2 0.25)] "children" [leaf]}
+          child {"cost" (cost-summary {:report child-report}) "children" [leaf]}
+          sibling {"cost" (cost-summary {:calls [(receipt 6 2 0 0.125)]})}
+          report {"requests" [(receipt 10 3 3 0.5)] "children" [child sibling]})
+    (.assertEqual self (cost-summary {:report report})
+                  {"calls" 4 "input-tokens" 28 "output-tokens" 6 "cached-input-tokens" 9
+                   "uncached-input-tokens" 19 "total-tokens" 34 "estimated-usd" 1.0}))
+
   (defn test-cost-and-limit-scope [self]
     (setv receipt {"usage" {"input_tokens" 8 "output_tokens" 2} "estimated_usd" 0.25}
-          child (cost-summary {:calls [receipt]})
+          child {"calls" 1 "input-tokens" 8 "output-tokens" 2 "estimated-usd" 0.25}
           report {"requests" [receipt] "children" [{"cost" child}]})
     (.assertEqual self (cost-summary {:report report})
-                  {"calls" 2 "input-tokens" 16 "output-tokens" 4 "estimated-usd" 0.5})
+                  {"calls" 2 "input-tokens" 16 "output-tokens" 4 "cached-input-tokens" None
+                   "uncached-input-tokens" None "total-tokens" 20 "estimated-usd" 0.5})
     (.assertEqual self (get (cost-summary {:calls [] :backend "subscription"}) "estimated-usd") None)
     (.assertEqual self (get (cost-summary {:calls []}) "estimated-usd") 0)
     (.assertEqual self (get (cost-summary {:calls [{"usd" 0.0}]}) "input-tokens") None)

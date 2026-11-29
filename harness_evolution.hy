@@ -161,7 +161,7 @@
   (setv args (.parse-args cli) out (.resolve args.out) old (.get os.environ "XDG_STATE_HOME") old-effort (get policy "effort"))
   (try
     (setv (get os.environ "XDG_STATE_HOME") (str (/ out "state")) (get policy "effort") "high" provider None)
-    (when args.live (import subscription [subscription-client]) (setv provider (subscription-client :prompt_limit 98304)))
+    (when args.live (import subscription [subscription-client]) (setv provider (subscription-client :prompt_limit None)))
     (setv report (study out provider))
     (print "Deployed" (get report "winner") "and verified" (get report "next" "report"))
     (finally

@@ -20,16 +20,16 @@
            api (patch "runtime.sol_client")
            _ (patch.dict os.environ {"OPENAI_API_KEY" "test-key"})]
       (for [flags [[] ["--subscription"]]]
-        (setv [backend _] (live-client (.parse-args cli flags) :prompt_limit 98304))
+        (setv [backend _] (live-client (.parse-args cli flags) :prompt_limit None))
         (.assertEqual self backend "subscription")
-        (.assert_called_with plan :prompt_limit 98304))
+        (.assert_called_with plan :prompt_limit None))
       (setv plan.side_effect (RuntimeError "Sign in"))
       (with [(.assertRaisesRegex self RuntimeError "Sign in")]
         (live-client (.parse-args cli [])))
       (.assert_not_called api)
-      (setv [backend _] (live-client (.parse-args cli ["--api-key"]) :prompt_limit 98304 :output_limit 4096))
+      (setv [backend _] (live-client (.parse-args cli ["--api-key"]) :prompt_limit None :output_limit 4096))
       (.assertEqual self backend "api")
-      (.assert_called_once_with api "test-key" :prompt_limit 98304 :output_limit 4096)
+      (.assert_called_once_with api "test-key" :prompt_limit None :output_limit 4096)
       (with [folder (TemporaryDirectory)]
         (setv key (/ (Path folder) "example-key"))
         (.write-text key "test-file-key")
@@ -129,7 +129,7 @@
       (.assertLessEqual self (len (.encode prompt)) 98304)
       (.append prompts (json.loads (get (.split prompt "\n" 2) 2)))
       {"fixture" True "source" (next responses)})
-    (setv run {:checkout self.root :report {"requests" []} :invoke propose})
+    (setv run {:checkout self.root :report {"requests" []} :invoke propose :context-tokens 32768})
     (with [(patch "project_agent.check_project"
                   :side_effect [{"failed" False "log" diagnostic} {"failed" True "log" "Missing post"}])]
       (prove-gap! run context))
@@ -147,7 +147,7 @@
     (setv run {:checkout self.root :report {"requests" []}
                :invoke (fn [#* args] (.fail self "Unexpected model call"))})
     (with [(.assertRaisesRegex self ValueError "test request was not sent")]
-      (prove-gap! run {"milestone" {"claim" "Publish a post"} "sources" {"board.hy" (* "é" 50000)}}))
+      (prove-gap! run {"milestone" {"claim" "Publish a post"} "sources" {"board.hy" (* "é" 210000)}}))
     (.assertNotIn self "rejected_tests" (get run :report)))
 
   (defn test-missing-edit-anchor-shows-original-source-and-never-runs-ci [self]

@@ -51,7 +51,7 @@
   (setv allowance (CallBudget limit) goal (get task "goal"))
   (if live
     (do (import subscription [subscription-client])
-        (setv delegate (subscription-client :prompt_limit 98304)))
+        (setv delegate (subscription-client :prompt_limit None)))
     (setv delegate (fixture-model (| task {"before" defect}))))
   (defn invoke [request-policy prompt]
     (.reserve allowance)

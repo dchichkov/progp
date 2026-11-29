@@ -22,13 +22,15 @@ def codex_events(output):
 
 
 def subscription_client(*, prompt_limit=4096):
+    from run_budget import time_limit
+
     env = os.environ.copy()
     for key in ("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN",
                 "OPENAI_BASE_URL", "OPENAI_API_BASE"):
         env.pop(key, None)
     try:
         status = subprocess.run(["codex", "login", "status"], env=env, capture_output=True,
-                                text=True, timeout=10)
+                                text=True, timeout=time_limit(10))
     except (OSError, subprocess.TimeoutExpired) as error:
         raise RuntimeError(f"Cannot check Codex sign-in: {error}") from error
     if status.returncode or "logged in using chatgpt" not in (status.stdout + status.stderr).lower():
@@ -37,9 +39,10 @@ def subscription_client(*, prompt_limit=4096):
     instructions = Path(__file__).resolve().with_name("proposal-instructions.txt")
 
     def invoke(policy, prompt):
-        limit = 98304 if policy.get("document_context") else prompt_limit
-        if len(prompt.encode()) > limit:
-            raise RuntimeError(f"Prompt exceeds the experiment's {limit}-byte limit.")
+        if prompt_limit is not None:
+            limit = 98304 if policy.get("document_context") else prompt_limit
+            if len(prompt.encode()) > limit:
+                raise RuntimeError(f"Prompt exceeds the experiment's {limit}-byte limit.")
         args = ["codex", "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
                 "--sandbox", "read-only", "--disable", "shell_tool", "--json",
                 "--disable", "apps", "--disable", "plugins", "-c", "skills.bundled.enabled=false",
@@ -52,7 +55,7 @@ def subscription_client(*, prompt_limit=4096):
             with tempfile.TemporaryDirectory(prefix="articoder-proposal-") as workdir:
                 transport_event("codex.request", args=args, instructions=instructions.read_text())
                 run = subprocess.run(args, cwd=workdir, env=env, input=prompt,
-                                     capture_output=True, text=True, timeout=timeout)
+                                     capture_output=True, text=True, timeout=time_limit(timeout))
         except subprocess.TimeoutExpired as error:
             codex_events(error.stdout or "")
             transport_event("codex.timeout", seconds=error.timeout)
