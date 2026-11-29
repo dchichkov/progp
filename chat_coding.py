@@ -19,7 +19,7 @@ from repo_views import pin_work, revision_id
 
 ROOT = Path(project_root)
 DRIVER = ROOT / "project_agent.hy"
-ACTION = re.compile(r"^\s*\(\s*(?:code|code-status|run-plan)(?=[\s)])")
+ACTION = re.compile(plan_action.pattern + r"|^\s*\(\s*(?:code|code-status)(?=[\s)])")
 STATUS_ACTION = re.compile(r"^\s*\(\s*code-status(?=[\s)])")
 
 
