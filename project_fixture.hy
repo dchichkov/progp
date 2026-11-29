@@ -1,6 +1,24 @@
 (import agent_forms [source-of])
 (import json)
 
+(defn check-fixture [checkout modules]
+  "Run real unittest cases in the enclosing sandbox. Inject only for trusted test fixtures."
+  (import subprocess sysconfig)
+  (import pathlib [Path])
+  (import project_ci [runner])
+  (setv python (/ (Path (sysconfig.get-path "scripts")) "python3")
+        child (subprocess.run
+          [python "-B" "-c" "import sys, hy; hy.eval(hy.read(sys.argv.pop(1)), globals())"
+           runner #* modules]
+          :cwd checkout :stdout subprocess.PIPE :stderr subprocess.STDOUT
+          :encoding "utf-8" :errors "replace" :timeout 30)
+        [log marker payload] (.rpartition child.stdout "\nARTICODER-RESULT "))
+  (when (or (not marker) (not (in child.returncode [0 1])))
+    (return {"tests" 0 "passed" False "failed" False "log" child.stdout}))
+  (setv summary (json.loads (get (.split payload "\n" 1) 0)))
+  {"tests" (get summary "tests") "passed" (get summary "passed")
+   "failed" (get summary "failed") "log" log})
+
 (setv claim "Find the nearest common ancestor of two stored revisions."
       next-goal "Expose the shared ancestor through the revision inspection language."
       sample-test "(import unittest)

@@ -462,7 +462,8 @@
     (require-stage (and (is-not plan None) (not (submitted?)) (is gap None)) "prove-gap!")
     (setv (get report "milestone") plan
           sources (dfor path (get plan "files") path (read-file run path))
-          gap (prove-gap! run (| intent {"milestone" plan "sources" sources}))))
+          gap (prove-gap! run (| intent {"milestone" plan "sources" sources
+            "fixture_testing" "When an acceptance test runs a trusted inner project fixture, use (import project_fixture [check-fixture]) and wrap the inner experiment with (patch \"project_agent.check_project\" :side-effect check-fixture) from unittest.mock. This opt-in checker runs real unittest cases inside the enclosing sandbox and reports case counts and diagnostics. Keep production CI unchanged."}))))
 
   (defn repair []
     (nonlocal issued)

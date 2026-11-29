@@ -28,6 +28,12 @@ The review below records the historical baseline. The simulator now demonstrates
 
 The in-memory process proof now covers stored-program application, addressed waits, review decisions, and child token allocations. A waiting review retains its pinned code while a successor serves new work. General durable process recovery and CPU/GPU accounting remain open. [Run the proof and inspect its evidence](doc/processes.md)
 
+A checked Git plan can ask `(remaining-tokens)` and reserve a worker’s share with `(with-tokens 40 (fn [] (worker repo goal)))`. The worker’s spend is charged to its parent and unused tokens return. At the Hy boundary, `(allocate n :seconds s)` can shorten a child’s deadline. [Checked token scope](test_checked_plan_tokens.hy) · [Child deadline](test_child_wall_clock_budget.hy)
+
+A stored program can name a checked callee with `(stored-revision "revision-id")`. Two callers retain their different results after a route change, a SQLite reopen and closing the connection. Host functions still come from the capability bindings supplied at load time. [Dependency pinning](test_prog_stored_revision.hy)
+
+The same checked branch-search form now edits two Git forks or two stored revisions, keeps the base and returns the first passing fork on a tie. Git workers can run concurrently. SQLite edits run in input order on the owner thread with a separate context per branch. One Git fixture runs the declared acceptance module at each edited root through the opt-in `project_fixture.check-fixture` helper. [Git test and shared form](test_project_prog.hy) · [Stored-program test](test_cross_backend_branch_search.hy) · [Fixture result counts](test_fixture_checker.hy)
+
 <a id="first-architectural-review"></a>
 
 - [ ] **Address issues in this Articoder architectural and implementation review**
