@@ -301,7 +301,10 @@
           True (handle! process ident on-request)))
       (when (is-not process._error None) (raise process._error))
       (result process)
-      (finally (del process._error))))
+      (finally
+        (when (is-not process._wait None)
+          (cancel! process (get process._wait 0)))
+        (del process._error))))
   (_with-process-driver drive))
 
 (defn fallback-supervisor []
