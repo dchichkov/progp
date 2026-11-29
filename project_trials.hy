@@ -227,6 +227,64 @@ class HeldOut(unittest.TestCase):
         (get row "seconds") (get row "public_seconds"))
   row)
 
+(defn receipt-total [row]
+  "Return a trial total only when every provider call has a billing receipt."
+  (import math)
+  (setv calls (get row "serial_requests") receipts (.get row "provider_receipts" []))
+  (when (and (> calls 0) (= calls (len receipts)))
+    (setv total 0)
+    (for [[call receipt] (enumerate receipts 1)]
+      (setv amount (.get receipt "actual_usd" (.get receipt "billed_usd")))
+      (when (not (and (= (.get receipt "call") call) (in (type amount) [int float])
+                      (math.isfinite amount) (>= amount 0)))
+        (return None))
+      (+= total amount))
+    total))
+
+(defn study-summary [report]
+  (setv families (dfor task (get report "tasks") (get task "name") (get task "family")) groups {})
+  (for [row (get report "trials")]
+    (setv pin (get report "strategies" (get row "role") "id"))
+    (when (!= pin (get row "revision")) (raise (ValueError "Trial does not match its pinned revision.")))
+    (setv key #((get families (get row "task")) pin)
+          counts (.setdefault groups key {"passed" 0 "failed" 0 "unverified" 0 "cost" 0})
+          h (or (.get row "holdout") {}) status (get row "status")
+          outcome (cond (!= (.get h "tests") 2) "unverified"
+                        (and (= status "passed") (is (.get h "passed") True)) "passed"
+                        (and (= status "holdout-failed") (is (.get h "passed") False)) "failed"
+                        True "unverified")
+          cost (receipt-total row))
+    (+= (get counts outcome) 1)
+    (when (is-not (get counts "cost") None)
+      (setv (get counts "cost") (when (is-not cost None) (+ (get counts "cost") cost)))))
+  (setv entries [])
+  (for [[[family pin] counts] (sorted (.items groups))]
+    (setv cost (get counts "cost"))
+    (.append entries `(group ~family ~pin (passed ~(get counts "passed")) (failed ~(get counts "failed"))
+                             (unverified ~(get counts "unverified")) (actual-usd ~(if (is cost None) 'unknown cost)))))
+  `(study-review ~@entries))
+
+(defn publish-review [report-path board actor topic grant]
+  "Publish an allowlisted summary of one host-granted completed study."
+  (import hashlib)
+  (import agent_forms [source-of])
+  (import mail_store [member? send!])
+  (import prog_library [library])
+  (setv path (.resolve (Path report-path)) route (source-of topic))
+  (defn authorize []
+    (when (not (and (isinstance topic hy.models.Expression) (= grant #((str path) actor route))
+                    (= path (.resolve (Path report-path))) (member? board actor route)))
+      (raise (PermissionError "Study review requires a matching grant and topic membership."))))
+  (authorize)
+  (setv summary (study-summary (json.loads (.read-text path :encoding "utf-8")))
+        event (+ "study-review:" (.hexdigest (hashlib.sha256 (.encode (json.dumps grant))))))
+  (defn post [body]
+    (with [board]
+      (authorize)
+      (when (!= body summary) (raise (ValueError "Expected the granted study summary.")))
+      (send! board event actor topic summary)))
+  ((library "study-review" {"read-study-summary" (fn [] summary) "post-study-summary!" post})))
+
 (defn verify [repo task row started]
   (when (!= (get row "status") "published") (return))
   (setv begin (time.monotonic) (get row "status") "holdout-failed")

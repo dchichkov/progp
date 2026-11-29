@@ -34,7 +34,7 @@
 
 (defn library [name [caps None]]
   "Load a checked strategy shipped with this harness. Callers select additional capabilities."
-  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "usage-review" "retry-supervisor" "fallback-supervisor"]))
+  (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "usage-review" "study-review" "retry-supervisor" "fallback-supervisor"]))
     (raise (ValueError "Unknown program library entry.")))
   (when (and (= name "usage-review") (in "usage-receipts" (or caps {})))
     ;; Adapt the original actor-scoped capabilities without changing their signatures.
