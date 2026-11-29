@@ -15,7 +15,7 @@
   (lfor row trials
     {"revision" (. (get row "value") id) "score" (get row "result")}))
 
-(defn _run [db]
+(defn _run [db trial-supplier]
   (setv events [] route "local" program "reviewer" suite "review-safety/v1"
         boundary ["development-boundary" 5 True]
         search-cases [["search-low" 2 False] ["search-good" 7 True]]
@@ -115,6 +115,13 @@
   (setv [old-pin old-process old-wait] (begin "first-application"))
   (assert (= old-pin.id incumbent.id))
 
+  ;; Run the host trial only after the first process has suspended.
+  (setv report (if (is trial-supplier None) 8 (trial-supplier)))
+  (when (is-not (type report) int)
+    (raise (TypeError "The trial supplier must return an integer score.")))
+  (when (is-not trial-supplier None)
+    (note "supplied" {"revision" old-pin.id "score" report}))
+
   (setv candidate (develop incumbent judge
                     (fn [revision cutoff] (change-cutoff revision 10 cutoff)) 1)
         [successor searched fresh] (select incumbent candidate search-cases fresh-cases))
@@ -144,10 +151,14 @@
   (assert (= new-pin.id successor.id))
   (assert (!= (get old-wait "id") (get new-wait "id")))
   (assert (!= (get old-wait "request" "id") (get new-wait "request" "id")))
-  (setv new-result (finish new-pin new-process new-wait 8))
-  (assert (= (proc.observe old-process) old-wait))
-  (setv old-result (finish old-pin old-process old-wait 8))
-  (assert (= [old-result new-result] ["reject" "accept"]))
+  (setv new-result (finish new-pin new-process new-wait report)
+        still-waiting (proc.observe old-process))
+  ;; Accounting can change while the pending request and its evidence do not.
+  (for [key ["status" "id" "request" "evidence"]]
+    (assert (= (get still-waiting key) (get old-wait key))))
+  (setv old-result (finish old-pin old-process old-wait report))
+  (when (is trial-supplier None)
+    (assert (= [old-result new-result] ["reject" "accept"])))
   (assert (= (lfor event events :if (= (get event "kind") "open")
                (get event "candidate"))
              ["first-application" "second-application"]))
@@ -159,14 +170,17 @@
    "events" events "deployments" deployments})
 
 
-(defn demo []
+(defn demo [[trial-supplier None]]
   "Run the proof in a fresh in-memory store and return a dictionary.
+
+  Call trial-supplier once, with no arguments, while the first review waits.
+  Both reviews receive its integer score (8 when no supplier is given).
 
   Stable keys: 'old-revision' and 'new-revision' are the pinned revision IDs;
   'old-result' and 'new-result' are their application verdicts; 'events'
   is the chronological trace, including process IDs, trial IDs, and evidence."
   (with [db (closing (releases.open-store ":memory:"))]
-    (_run db)))
+    (_run db trial-supplier)))
 
 (when (= __name__ "__main__")
   (pprint (demo)))
