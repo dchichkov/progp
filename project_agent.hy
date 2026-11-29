@@ -645,16 +645,19 @@
         [review decide-review] ((library "project-review") (get bindings "reviewed")
                                 obtain-review decision review-recorder))
 
-  ;; The checked adapter waits on the strategy's own stack. The reply
-  ;; only authorizes the host call; its input remains the pinned file list.
-  (setv guarded-baseline (compile-prog
-          '(defprog baseline-step [files]
-             (authorize "baseline-ci")
-             (run-baseline files))
-          {"authorize" AuthorizationNeed "run-baseline" baseline})
-        capabilities {#** bindings "goal" (fn [] goal) "=" (fn [a b] (= a b))
-                      "contains?" (fn [items value] (in value items)) "baseline!" guarded-baseline "select!" select-plan "submitted-plan?" submitted?
-                      "prove-gap!" reproduce "verified-patch!" repair
+  (setv waits (frozenset ["baseline-ci" #* (or (.get run ':supervise-operations) [])]))
+  (defn guarded [stage params operation]
+    (compile-prog
+      `(defprog guarded-step ~params
+         (let [name (requested-stage)] (if name (authorize name) "run"))
+         (perform ~@params))
+      {"requested-stage" (fn [] (when (in stage waits) stage))
+       "authorize" AuthorizationNeed "perform" operation}))
+
+  (setv capabilities {#** bindings "goal" (fn [] goal) "=" (fn [a b] (= a b))
+                      "contains?" (fn [items value] (in value items)) "baseline!" (guarded "baseline-ci" '[files] baseline) "select!" select-plan "submitted-plan?" submitted?
+                      "prove-gap!" (guarded "prove-gap!" '[] reproduce)
+                      "verified-patch!" (guarded "verified-patch!" '[] repair)
                       "execute-plan" execute "review!" review
                       "obtain-review!" obtain-review "decide-review!" decide-review})
   (setv skills (.get run ':skills) on-request (.get run ':on-request))
@@ -705,7 +708,7 @@
   (.write-text pending (+ (json.dumps report :indent 2) "\n"))
   (.replace pending (/ out "report.json")))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None] [on-request None] [supervisor None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None] [on-request None] [supervisor None] [supervise-operations None]]
   "Run on a pinned project tree. Only the host may supply an already verified witness to a child run.
 
   The operator may set the review-policy ContextVar to a compiled checked program
@@ -719,7 +722,11 @@
   It must consume it once and return the next state, e.g. (pending.resume value).
   If omitted, skills resolves ordinary requests when supplied.
   For authorization waits, supervisor receives the process on its owner thread
-  and answers via proc.reply!. If omitted, the driver replies 'run'."
+  and answers via proc.reply!. If omitted, the driver replies 'run'. Baseline CI always waits.
+  Pass :supervise-operations [\"prove-gap!\" \"verified-patch!\"] to also wait
+  before test authoring and repair. Each guarded capability evaluates
+  (let [name (requested-stage)] (if name (authorize name) \"run\")) before
+  calling its host operation with the original arguments, not the reply."
   (.mkdir out :parents True :exist_ok False)
   (setv started (time.monotonic) report {"goal" goal "policy" policy "requests" [] "attempts" [] "status" "running"})
   (when backend (setv (get report "backend") backend))
@@ -775,6 +782,7 @@
                                   :snapshot tree :checkout checkout :invoke audited :report report
                                   :confirm-tokens confirm-tokens :context-tokens context-tokens
                                   :progress-observer progress-observer :skills skills :on-request on-request :supervisor supervisor
+                                  :supervise-operations supervise-operations
                                   :witness witness :witness-source pin.source :retry-source pin.retry :witness-route (fn [] pin)} goal))
       (time-limit)
       (.write-bytes (/ out "change.patch") (.encode patch))
