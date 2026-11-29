@@ -1,6 +1,9 @@
 """Immutable context views for Articoder project calls. The Hy API imports this module as ctx."""
 from dataclasses import dataclass, replace
+import ast
+from bisect import bisect_right
 import hashlib
+from itertools import chain
 import json
 import re
 
@@ -123,7 +126,154 @@ def put_work(ctx, replies):
     return project(put(ctx, "work", original), "work", visible, "extract")
 
 
-def edit_source_index(text):
+_SOURCE_DECLARATION = re.compile(
+    r"(\(def(?:n(?:/a)?|class|agent|turn|macro|prog))\s+([^\s()\[\]{};\"']+)"
+    r"|(class|(?:async\s+)?def)\s+(\w+)"
+)
+SOURCE_LOCATION_LIMIT = 24
+
+
+def source_locations(lines):
+    top, methods, parents = [], [], []
+    for number, line in enumerate(lines, 1):
+        body = line.lstrip()
+        if not body or body.startswith((";", "#", ")", "]", "}")):
+            continue
+        indent = len(line) - len(body)
+        while parents and parents[-1][0] >= indent:
+            parents.pop()
+        declaration = _SOURCE_DECLARATION.match(body)
+        is_class = False
+        if declaration:
+            lisp, symbol, python, identifier = declaration.groups()
+            name = symbol or identifier
+            is_class = (lisp or python) in ("(defclass", "class")
+            if not name.startswith("_") and len(name.encode()) <= 80:
+                if indent == 0:
+                    top.append([name, number])
+                    if len(top) == SOURCE_LOCATION_LIMIT:
+                        break
+                elif (len(parents) == 1 and parents[0] == (0, True)
+                      and not is_class and len(methods) < SOURCE_LOCATION_LIMIT):
+                    methods.append([name, number])
+        parents.append((indent, is_class))
+    return (top + methods)[:SOURCE_LOCATION_LIMIT]
+
+
+def _python_source_locations(text):
+    try:
+        module = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None  # Incomplete source can still use the capped indentation scan.
+
+    view_starts = None
+    if re.search(r"[\v\f\x1c-\x1e\x85\u2028\u2029]", text):
+        # AST columns count UTF-8 bytes on physical lines; readers use splitlines().
+        physical_starts, view_starts = [0], []
+        offset = 0
+        for line in text.splitlines(keepends=True):
+            view_starts.append(offset)
+            offset += len(line.encode("utf-8"))
+            if line.endswith(("\r", "\n")):
+                physical_starts.append(offset)
+
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    top = (node for node in module.body if isinstance(node, (ast.ClassDef, *functions)))
+    methods = (method for node in module.body if isinstance(node, ast.ClassDef)
+               for method in node.body if isinstance(method, functions))
+    locations = []
+    for node in chain(top, methods):
+        if not node.name.startswith("_") and len(node.name.encode()) <= 80:
+            line = node.lineno
+            if view_starts is not None:
+                line = bisect_right(view_starts, physical_starts[line - 1] + node.col_offset)
+            locations.append([node.name, line])
+            if len(locations) == SOURCE_LOCATION_LIMIT:
+                break
+    return locations
+
+
+def _hy_source_locations(text):
+    import hy
+    from hy.errors import HyError
+    from hy.models import Expression, List, Symbol
+
+    functions = {"defn", "defn/a"}
+    decorated = functions | {"defclass"}
+    declarations = decorated | {"defagent", "defturn", "defmacro", "defprog"}
+
+    def declaration(form):
+        if not (isinstance(form, Expression) and len(form) > 1 and isinstance(form[0], Symbol)):
+            return None
+        kind = str(form[0])
+        if kind not in declarations:
+            return None
+        index = 2 if kind in decorated and isinstance(form[1], List) else 1
+        if index == len(form):
+            return None
+        name = form[index]
+        if kind in functions and isinstance(name, Expression) and len(name) == 3 and name[0] == Symbol("annotate"):
+            name = name[1]
+        if isinstance(name, Symbol):
+            return kind, str(name), index + 1
+        return None
+
+    # Hy counts LF-delimited lines and character columns. Context reads count
+    # splitlines() boundaries, which also include bare CR and Unicode separators.
+    physical_starts, view_starts = [0], []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        view_starts.append(offset)
+        offset += len(line)
+        if line.endswith("\n"):
+            physical_starts.append(offset)
+
+    def record(locations, name, form):
+        if not name.startswith("_") and len(name.encode()) <= 80:
+            offset = physical_starts[form.start_line - 1] + form.start_column - 1
+            locations.append([name, bisect_right(view_starts, offset)])
+
+    top, methods = [], []
+    try:
+        forms = hy.read_many(text, reader=hy.HyReader(use_current_readers=False))
+        for form in forms:
+            # Finish reading even after the cap so malformed input has no partial index.
+            if len(top) == SOURCE_LOCATION_LIMIT:
+                continue
+            found = declaration(form)
+            if found is None:
+                continue
+            kind, name, body = found
+            record(top, name, form)
+            if kind == "defclass":
+                for child in form[body:]:
+                    if len(methods) == SOURCE_LOCATION_LIMIT:
+                        break
+                    method = declaration(child)
+                    if method is not None and method[0] in functions:
+                        record(methods, method[1], child)
+    except (HyError, SyntaxError, ValueError, EOFError, RecursionError):
+        return []
+    return (top + methods)[:SOURCE_LOCATION_LIMIT]
+
+
+def with_source_locations(index, text, lines, path=""):
+    if path.endswith((".hy", ".arti")):
+        locations = _hy_source_locations(text)
+    else:
+        locations = _python_source_locations(text) if not path or path.endswith((".py", ".pyi", ".pyw")) else None
+        if locations is None:
+            locations = source_locations(lines)
+    if locations:
+        # Optional coordinates must not turn a compact view into a larger payload
+        # or change the planner's existing character-count fallback.
+        original, enriched = encode(text), encode(dict(index, locations=locations))
+        if len(enriched) < len(original) and len(enriched.encode()) < len(original.encode()):
+            return dict(index, locations=locations)
+    return index
+
+
+def edit_source_index(text, path=""):
     lines = text.splitlines()
     definitions = []
     for n, line in enumerate(lines, 1):
@@ -132,7 +282,9 @@ def edit_source_index(text):
                 definitions.append([n, line])
             if len(definitions) == 24:
                 break
-    return dict(reference(text), total_lines=len(lines), definitions=definitions)
+    return with_source_locations(
+        dict(reference(text), total_lines=len(lines), definitions=definitions), text, lines, path
+    )
 
 
 def compact(ctx, name, method="reference"):
@@ -143,7 +295,7 @@ def compact(ctx, name, method="reference"):
         view = diagnostic(value)
     elif method == "edit-index" and field.name == "sources":
         view = {
-            k: edit_source_index(v) if isinstance(v, str) else v
+            k: edit_source_index(v, k) if isinstance(v, str) else v
             for k, v in value.items()
         }
     elif method == "reference":
@@ -300,20 +452,23 @@ def for_stage(protocol, contract, stage, body, base=None):
         retry = body.get("retry_source", {})
         for path, text in sources.items():
             if stage == "edit" and retry.get("path") == path:
-                shown[path] = edit_source_index(text) if retry["clipped"] else {"same_as_retry_source": path}
+                shown[path] = edit_source_index(text, path) if retry["clipped"] else {"same_as_retry_source": path}
             elif body.get("previous_test"):
                 shown[path] = reference(text)
             elif path in documents and text == documents[path]:
                 shown[path] = {"same_as_document": path}
             elif stage == "plan" and len(text.encode()) > 4096:
-                index = edit_source_index(text)
+                index = edit_source_index(text, path)
                 if index["definitions"] and len(encode(index).encode()) < len(encode(text).encode()):
                     shown[path] = index
             elif stage == "test" and len(text.encode()) > 4096:
-                signatures = [s[:240] for s in text.splitlines()
+                lines = text.splitlines()
+                signatures = [s[:240] for s in lines
                               if re.match(r'^\s*(?:\(def(?:n|class|agent|turn) |(?:async )?def |class )', s)][:30]
                 if signatures:
-                    shown[path] = dict(reference(text), definitions=signatures)
+                    shown[path] = with_source_locations(
+                        dict(reference(text), definitions=signatures), text, lines, path
+                    )
         if shown != sources:
             ctx = project(ctx, "sources", shown, "extract")
     for name in ("test_error", "failure"):
