@@ -119,10 +119,15 @@
   (disposition invoke reply "parsed")
   form)
 
-(defn prepare-context [run stage view]
+(defn prepare-context [run stage view [read-allowance None]]
   (setv actor (.get run ':principal))
   (when (isinstance actor Principal)
     (setv view (ctx.put view "mail" (lfor msg (private-mail actor) (source-of msg)))))
+  (when (is-not read-allowance None)
+    ;; Keep changing stage state after the selected evidence and refreshed mail.
+    (setv view (dataclasses.replace view :fields
+                 (tuple (gfor field view.fields :if (!= field.name "read_allowance") field)))
+          view (ctx.put view "read_allowance" read-allowance)))
   (setv threshold (.get run ':confirm-tokens 16000)
         ceiling (.get run ':context-tokens default-context-tokens)
         confirmation None)
@@ -193,7 +198,7 @@
   (setv context (| (dfor field ["tracked_files" "documents" "sources" "guidelines"]
                         :if (in field context) field (get context field))
                    context))
-  (setv excerpts [] corrected False
+  (setv excerpt-limit 4 excerpts [] corrected False
         can-inspect True
         protocol (+ read-syntax
                     " You may inspect work once on this turn, individually or together: "
@@ -203,7 +208,10 @@
   (defn query [q] (or (is-work-query q) (is-list-query q)))
   (defn read [q] (observe q run :step stage))
   (while True
-    (setv [view info] (prepare-context run stage view)
+    (setv remaining (- excerpt-limit (len excerpts))
+          allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"
+                       (if (= remaining 0) " No pinned excerpts remain; return the stage reply." ""))
+          [view info] (prepare-context run stage view allowance)
           result (invoke-context run stage view info))
     (setv work (cond (query result) [result]
                      (and (tagged result 'inspect) (> (len result) 1) (all (map query (cut result 1 None))))
@@ -218,11 +226,11 @@
           reads (cond batch? (cut result 1 None)
                       (tagged result 'context-read) [result]))
     (when (not reads) (return result))
-    (when (>= (len excerpts) 4) (raise (ProjectContextError "This stage already read four source excerpts.")))
+    (when (= remaining 0) (raise (ProjectContextError "This stage already read four source excerpts.")))
     ;; Validate the whole group before spending any reads or changing the view.
     (setv pending [])
     (try
-      (when (> (+ (len excerpts) (len reads)) 4)
+      (when (> (len reads) remaining)
         (raise (ValueError "The batch exceeds this stage's remaining source excerpts.")))
       (for [request reads]
         (setv excerpt (read-excerpt view request))
@@ -239,7 +247,7 @@
     (.extend excerpts pending)
     ;; Put the newest excerpt after the history, even if a prior reply installed it first.
     (setv records (lfor [index excerpt] (enumerate excerpts)
-                        (| excerpt {"remaining_reads" (- 3 index)}))
+                        (| excerpt {"remaining_reads" (- excerpt-limit index 1)}))
           view (dataclasses.replace view :fields
                  (tuple (gfor field view.fields
                          :if (not (in field.name ["requested_excerpt" "context_read_error"])) field))))
