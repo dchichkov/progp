@@ -1,5 +1,6 @@
 "General data operations used by checked program-processing strategies."
 (import operator)
+(import functools [cache])
 (import pathlib [Path])
 (import hy.models [Expression List Symbol])
 (import prog_eval [compile-prog read-form read-prog])
@@ -36,6 +37,10 @@
   (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "retry-supervisor" "fallback-supervisor"]))
     (raise (ValueError "Unknown program library entry.")))
   (compile-prog (read-prog (.read-text (/ root (+ name ".arti")))) (| data (or caps {}))))
+
+(defn [cache] default-develop []
+  "Share the default checked developer without changing library's caller bindings."
+  (library "develop"))
 
 (defn milestone-bindings []
   "Supply checked recall, its inert data, and reviewed to the project strategy."

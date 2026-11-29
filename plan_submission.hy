@@ -24,6 +24,7 @@
         (reply ~example)
         (search-reply ~search-example)
         (search "A checked defprog can call bound workers and lexical functions. (fork repo) returns one project; (fork repo n) returns n independent projects. (pmap fn projects) preserves input order. (best projects score) returns the first highest-scoring project. (tie-break score cost) returns a rank function: None rejects a candidate, otherwise higher scores win and lower costs break ties. (changed-files base candidate) lists paths that differ between the pinned Git trees, including mode and type changes. Return one project, not the list or its score. (version repo) returns the pinned Git commit ID. (history repo) returns the pinned commit and every ancestor reachable through any parent, each commit ID once. Both are read-only and independent of the current checkout. (remaining-tokens) returns the current scope's unspent, unreserved token count, or None if there is no token limit. (used-tokens) returns settled token charges in the current scope, including descendant charges but excluding outstanding reservations, or None outside a run budget. Use (= a b) to compare two values. (with-tokens n (fn [] ...)) reserves a positive integer number of tokens from the active scope, runs the zero-argument function under that child limit, returns its result, and refunds unused tokens on exit. An optional third argument, (fn [] ...), runs instead in the caller's scope only if the child reservation is denied for insufficient tokens. Errors from an admitted body still propagate. (with-budget tokens seconds thunk) runs the same kind of zero-argument function under a child token allowance and a deadline no later than its parent's. Use a positive integer number of seconds to shorten the deadline or None to inherit it. Unused tokens are refunded on exit. This operation takes no fallback. The host checks acceptance and regressions again before publishing.")
+        (development "(develop program judge edit fuel) returns the program only when (judge program) returns None. Every other result is evidence for (edit program evidence) if edit fuel remains. The last candidate is still judged; rejection with no edits left raises Edit budget exhausted. To use a goal-checking worker as edit, return None from judge on success and the goal on failure.")
         (use "Emit the reply directly. The host binds repo. Supply the other parameters in order. Each goal names a new top-level acceptance module. (supervisor) gives the immediate calling checked agent's effective address, or None outside a nested checked call.")
         (checked-effects "A checked defprog can call (identity) for its own address and (supervisor) for its immediate caller's address. Use (send! recipient body) to send private mail, quoting structured bodies. (mail) reads the actor's own mail; (mail 'pattern) keeps only notices whose bodies match. (revise! repo goal evidence) revises the project using public Lisp data as evidence. Return the repository after the effects.")
         (bindings (worker coder (defagent reviewer [repo goal] (coder repo goal) repo)
@@ -50,7 +51,7 @@
 (defn tagged [form tag] (and (isinstance form Expression) form (= (get form 0) tag)))
 
 (defn project-caps [[require-project (fn [repo] repo)]]
-  (import prog_library [library])
+  (import prog_library [default-develop library])
   (import prog_search [best pmap])
   (import programs [satisfies?])
   (defn fork [repo #* counts]
@@ -107,7 +108,7 @@
   (defn revise-project! [repo goal evidence]
     (revise-with-evidence! (require-project repo) goal
       (fn [_] (data-evidence evidence))))
-  {"fork" fork "pmap" pmap "best" best
+  {"fork" fork "pmap" pmap "best" best "develop" (default-develop)
    "identity" actor-address "supervisor" supervisor-address
    "send!" actor-send! "mail" actor-mail "revise!" revise-project!
    "remaining-tokens" remaining-tokens "used-tokens" used-tokens "with-tokens" with-tokens "with-budget" with-budget
