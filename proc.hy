@@ -3,12 +3,16 @@
 (import copy [deepcopy])
 (import itertools [count])
 (import prog_eval [Suspension start])
+(import run_budget [UsageLedger active process-accounting time-limit])
 
 (setv _ids (count 1))
 
 (defclass _Process []
-  (defn __init__ [self]
+  (defn __init__ [self program]
     (setv self._id (str (next _ids))
+          self._revision (getattr program "revision_id" (getattr program "id" None))
+          self._budget (.get active)
+          self._usage (UsageLedger)
           self._wait None
           self._evidence []))
 
@@ -21,7 +25,10 @@
 
 (defn _drive [process run #* args]
   (try
-    (setv outcome (run #* args))
+    (with [(process-accounting process._budget process._usage)]
+      ;; Elapsed host waits count against the original deadline, not token usage.
+      (time-limit)
+      (setv outcome (run #* args)))
     (if (isinstance outcome Suspension)
       (do
         (setv need outcome.request
@@ -37,12 +44,16 @@
 
 (defn launch [program args]
   "Run a checked program until it waits, returns, or fails."
-  (_drive (_Process) (fn [] (start program #* args))))
+  (_drive (_Process program) (fn [] (start program #* args))))
 
 (defn observe [process]
-  "Return the latest state and its chronological evidence as detached data."
-  (deepcopy (dict (get process._evidence -1)
-                  :id process.id :evidence process._evidence)))
+  "Return detached state and evidence, the shared allowance, and process-local usage."
+  (setv view (deepcopy (dict (get process._evidence -1)
+                            :id process.id :evidence process._evidence)))
+  (.update view {"revision" process._revision
+                 "budget" (when (is-not process._budget None) (.snapshot process._budget))
+                 "usage" (.snapshot process._usage)})
+  view)
 
 (defn _claim [process request-id]
   (setv wait process._wait)

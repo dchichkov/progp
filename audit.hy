@@ -104,7 +104,7 @@
   (setv token (.set request-stage stage))
   (try
     (time-limit)
-    (with [usage (model-reservation invoke policy prompt)]
+    (with [usage (model-reservation invoke policy prompt stage)]
       (setv reply (if (isinstance invoke Journal)
                     (invoke policy prompt :actor actor :stage stage)
                     (invoke policy prompt)))

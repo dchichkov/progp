@@ -3,9 +3,44 @@
 (import contextlib [contextmanager])
 (import contextvars [ContextVar])
 (import threading [Lock])
-(import coder_context [estimate])
+(import coder_context [estimate usage :as provider-usage])
 
-(setv active (ContextVar "articoder_run_budget" :default None))
+(setv active (ContextVar "articoder_run_budget" :default None)
+      _active-usage (ContextVar "articoder_process_usage" :default None))
+
+(defn _actual-charge [usage]
+  (setv inputs (.get usage "input_tokens") outputs (.get usage "output_tokens"))
+  (when (and (is (type inputs) int) (is (type outputs) int)) (+ inputs outputs)))
+
+(defclass UsageLedger []
+  "One process's provider usage, grouped by audit request stage."
+  (defn __init__ [self]
+    (setv self.stages {} self.lock (Lock))
+    None)
+
+  (defn record [self stage usage projected]
+    (setv delta (dfor [name value] (.items (provider-usage {"usage" usage}))
+                      :if (is (type value) int) (+ name "_tokens") value))
+    ;; A partial receipt still reports its known counts, but settles at the estimate.
+    (when (is (_actual-charge delta) None)
+      (setv (get delta "estimated_tokens") projected))
+    (with [self.lock]
+      (setv totals (.setdefault self.stages stage {}))
+      (for [[key value] (.items delta)]
+        (setv (get totals key) (+ (.get totals key 0) value)))))
+
+  (defn snapshot [self]
+    (with [self.lock]
+      (dfor [stage totals] (.items self.stages) stage (dict totals)))))
+
+(defn [contextmanager] process-accounting [budget ledger]
+  "Bind the process's own ledger and its captured, possibly absent allowance."
+  (setv budget-token (.set active budget)
+        usage-token (.set _active-usage ledger))
+  (try (yield)
+    (finally
+      (.reset _active-usage usage-token)
+      (.reset active budget-token))))
 
 (defclass RunBudget []
   (defn __init__ [self tokens seconds]
@@ -27,8 +62,7 @@
       (+= self.held n)))
 
   (defn settle [self n usage]
-    (setv inputs (.get usage "input_tokens") outputs (.get usage "output_tokens")
-          actual (when (and (is (type inputs) int) (is (type outputs) int)) (+ inputs outputs)))
+    (setv actual (_actual-charge usage))
     (with [self.lock]
       (-= self.held n)
       (+= self.charged (if (is actual None) n actual))))
@@ -54,12 +88,16 @@
   (when (<= left 0) (raise (ValueError "Run wall-clock budget exhausted.")))
   (if (is maximum None) left (min left maximum)))
 
-(defn [contextmanager] model-reservation [invoke policy prompt]
-  (setv budget (.get active))
-  (when (or (is budget None) (is budget.tokens None)) (yield {}) (return))
+(defn [contextmanager] model-reservation [invoke policy prompt [stage None]]
+  (setv budget (.get active) ledger (.get _active-usage)
+        metered (and (is-not budget None) (is-not budget.tokens None)))
+  (when (and (not metered) (is ledger None)) (yield {}) (return))
   (setv instructions (getattr (getattr invoke "invoke" invoke) "context_instructions" "")
         projected (+ (estimate (+ (len (.encode prompt)) (len (.encode instructions))))
                      (.get policy "output_limit" 4096))
         usage {})
-  (.reserve budget projected)
-  (try (yield usage) (finally (.settle budget projected usage))))
+  (when metered (.reserve budget projected))
+  (try (yield usage)
+    (finally
+      (when metered (.settle budget projected usage))
+      (when (is-not ledger None) (.record ledger stage usage projected)))))
