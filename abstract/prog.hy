@@ -28,12 +28,21 @@
 (defn prog-waiting [form judge edit fuel]
   "Like prog, but judge and edit return states. Exhaustion fails with the last evidence."
   (check-fuel fuel)
+  (setv ready (object))  ; Private state for a candidate ready to judge.
   (defn attempt [candidate remaining]
     (defn judged [evidence]
       (cond
         (is evidence None) #("done" candidate)
         (= remaining 0) #("failed" evidence)
         True (then-state (edit candidate evidence)
-               (fn [revised] (attempt revised (- remaining 1))))))
+               (fn [revised] #(ready revised (- remaining 1))))))
     (then-state (judge candidate) judged))
-  (attempt form fuel))
+  (defn drive [state]
+    (while True
+      (match state
+        [tag candidate remaining] :if (is tag ready)
+          (setv state (attempt candidate remaining))
+        ["waiting" request resume]
+          (return #("waiting" request (fn [reply] (drive (resume reply)))))
+        _ (return state))))
+  (drive #(ready form fuel)))
