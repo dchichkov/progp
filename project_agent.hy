@@ -309,22 +309,26 @@
   (finish result)
   result)
 
-(defn attempt! [run context name modules]
+(defn attempt! [run context name modules [retry None]]
   (setv root (get run :checkout) selected (get context "sources")
         report (get run :report) attempts (get report "attempts")
-        evidence (| context {"previous_attempts" attempts}))
+        evidence (| context {"previous_attempts" attempts})
+        prior (when (is-not retry None) (.pop retry "candidate" None)))
   (when (and attempts (.get (get attempts -1) "path"))
     (setv path (get attempts -1 "path") data (.encode (get selected path))
           (get evidence "retry_source") {"path" path "reason" (get attempts -1 "rejected") "start" 1
                                          "text" (.decode (cut data 0 12288) "utf-8" "ignore")
                                          "clipped" (> (len data) 12288)}))
   (setv proposal (ask run "edit"
-          (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. Each attempt starts from the supplied sources. For text replacements, use the shortest unique exact source anchor that identifies the change. Prefer a local form edit where applicable. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
+          (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. An (edits ...) reply starts from the supplied sources. For text replacements, use the shortest unique exact source anchor that identifies the change. Prefer a local form edit where applicable. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
+             (if (is-not prior None)
+                 "To keep the preceding CI-failed candidate, return (amend (replace ...) ...). Send only follow-up changes and match anchors against the candidate after the edits shown in previous_attempts. "
+                 "")
              (source-of `(edits (create "coder.arti" ~coder.agent-form)))
              " Work document edits use zero-based list positions. Examples of individual edits: "
              (source-of list-writes))
           evidence)
-        changes (edits proposal root selected name)
+        changes (edits proposal root selected name :prior prior)
         attempt {"files" (list changes) "edits" (get report "requests" -1 "source")})
   (.append attempts attempt)
   (for [[path value] (.items changes)] (.write-bytes (/ root path) (.encode value)))
@@ -337,6 +341,8 @@
     (if (in path selected)
         (.write-bytes (/ root path) (.encode (get selected path)))
         (.unlink (/ root path))))
+  (when (is-not retry None)
+    (setv (get retry "candidate") proposal))
   None)
 
 (defn choose-milestone [run intent files]
@@ -381,13 +387,13 @@
   modules)
 
 (defn verified-patch! [run context name modules]
-  (setv report (get run :report) root (get run :checkout) remaining 2 issued None)
+  (setv report (get run :report) root (get run :checkout) remaining 2 issued None retry {})
   (defn attempt-patch []
     (nonlocal remaining issued)
     (when (or (= remaining 0) (is-not issued None))
       (raise (ValueError "No further edit attempts are available.")))
     (-= remaining 1)
-    (try (setv changed (attempt! run context name modules))
+    (try (setv changed (attempt! run context name modules retry))
          (except [error ProjectContextError] (raise))
          (except [error EditMatchError]
            (.append (get report "attempts") {"rejected" (str error) "path" error.path})

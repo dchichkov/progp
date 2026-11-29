@@ -19,7 +19,8 @@
 
 (defn _read-checked-edits [text]
   (setv form (read-form text))
-  (when (and (_tagged form 'edits) (any (map _checked-edit-entry (cut form 1 None))))
+  (when (and (or (_tagged form 'edits) (_tagged form 'amend))
+             (any (map _checked-edit-entry (cut form 1 None))))
     form))
 
 (defn read-response [text [mail False] [agents False] [lists False] [project-edits False]]
@@ -137,11 +138,18 @@
   (setv (get pending name) result)
   name)
 
-(defn edits [form root selected test-name * [allow-tests False]]
-  (when (not (and (isinstance form Expression) (<= 2 (len form) 13) (= (get form 0) 'edits)))
-    (raise (ValueError "Expected (edits change ...) with one to twelve changes.")))
-  (setv pending {} structural (set))
-  (for [change (cut form 1 None)]
+(defn edits [form root selected test-name * [allow-tests False] [prior None]]
+  (setv amend? (_tagged form 'amend))
+  (when (and amend? (not (_tagged prior 'edits)))
+    (raise (ValueError "An amendment requires a preceding CI-failed edit.")))
+  (when (not (and (isinstance form Expression) (<= 2 (len form) 13)
+                  (or amend? (= (get form 0) 'edits))))
+    (raise (ValueError (if amend? "Expected (amend change ...) with one to twelve changes."
+                                 "Expected (edits change ...) with one to twelve changes."))))
+  ;; Replay the prior edit from the restored base so both sets of changes use the same validation.
+  (setv pending {} structural (set) entries (cut form 1 None))
+  (when amend? (setv entries [#* (cut prior 1 None) #* entries]))
+  (for [change entries]
     (when (_tagged change 'edit-form)
       (.add structural (_edit-form change root selected pending test-name))
       (continue))
