@@ -3,7 +3,7 @@
 (import contextlib [closing])
 (import pathlib [Path])
 (import agent_forms [source-of])
-(import mail_store [fields member? notice send!])
+(import mail_store [fields member? notice send! subscription-snapshot])
 
 (setv board '(topic "patches@progp.test" review)
       desktop-reader "articoder@progp.test")
@@ -20,15 +20,21 @@
 (defn board-identity [backend] (+ "articoder-review-board-v1/" backend))
 
 (defn desktop-notice [row]
-  (setv [ident sender destination body parent] row)
-  (if (<= (len (.encode body)) 900)
-    (hy.read (notice row))
-    `(notice ~ident :from ~sender :to ~board :in-reply-to ~parent
-       :body-excerpt ~(.decode (cut (.encode body) 0 800) "utf-8" "ignore"))))
+  (hy.read (notice row :excerpt True)))
 
 (defn board-identity? [db backend]
   (= (.fetchone (.execute db "SELECT identity FROM run WHERE singleton=1"))
      #((board-identity backend))))
+
+(defn board-subscription-snapshot [root backend actor]
+  "Read the actor's subscriptions from the active repository and backend board."
+  (try
+    (setv path (board-file root backend :create False))
+    (when (not (.is-file path)) (return []))
+    (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=ro") :uri True :timeout 1))]
+      (.execute db "BEGIN")
+      (if (board-identity? db backend) (subscription-snapshot db actor) []))
+    (except [[ValueError OSError subprocess.SubprocessError sqlite3.Error]] [])))
 
 (defn board-reply-context [root backend actor]
   "Return a public notice and a writer bound to the host's review topic and actor."

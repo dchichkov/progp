@@ -53,10 +53,14 @@
   (.executemany db "INSERT INTO inbox(actor,message) VALUES (?,?)" (gfor actor recipients #(actor ident)))
   ident)
 
-(defn notice [row]
-  (setv [ident sender destination body parent] row)
-  (source-of (hy.as-model `(notice ~ident :from ~sender :to ~(hy.read destination)
-                                   :in-reply-to ~parent :body ~(hy.read body)))))
+(defn notice [row [excerpt False]]
+  (setv [ident sender destination body parent] row
+        encoded (if excerpt (.encode body "utf-8") b"")
+        shortened (> (len encoded) 900))
+  (source-of (hy.as-model
+    `(notice ~ident :from ~sender :to ~(hy.read destination) :in-reply-to ~parent
+       ~(if shortened :body-excerpt :body)
+       ~(if shortened (.decode (cut encoded 0 800) "utf-8" "ignore") (hy.read body))))))
 
 (setv fields "m.id,m.sender,m.destination,m.body,m.parent")
 
@@ -73,6 +77,30 @@
                              [#* args cursor])))
   [(lfor row rows :if (matches? pattern (hy.read (get row 3))) (notice row))
    (if rows (get rows -1 0) cursor)])
+
+(defn subscription-snapshot [db actor]
+  "Read a bounded newest-first snapshot under the actor's current public subscriptions."
+  (import json)
+  ;; Keep messages outermost so SQLite can stream the descending message IDs.
+  (setv rows (.execute db (+ f"SELECT {fields},s.pattern FROM messages m "
+                            "CROSS JOIN subscriptions s ON s.topic=m.destination "
+                            "CROSS JOIN members a ON a.topic=s.topic AND a.actor=s.actor "
+                            "WHERE s.actor=? ORDER BY m.id DESC") [actor])
+        notices [] last-id None remaining (- 4096 2))
+  (for [row rows]
+    (setv ident (get row 0))
+    (when (and (!= ident last-id)
+               (isinstance (hy.read (get row 2)) hy.models.Expression)
+               (matches? (hy.read (get row 5)) (hy.read (get row 3))))
+      (setv rendered (notice (cut row 0 5) :excerpt True)
+            ;; Budget the JSON string and separator, not just the Lisp source.
+            size (+ (len (json.dumps rendered :ensure-ascii True)) (if notices 2 0)))
+      (when (> size remaining) (break))
+      (.append notices rendered)
+      (setv last-id ident)
+      (-= remaining size)
+      (when (= (len notices) 8) (break))))
+  notices)
 
 (defn topic-event [db actor topic event]
   "Read the caller's own committed event in an authorized topic."
