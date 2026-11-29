@@ -24,6 +24,8 @@ The review below records the historical baseline. The simulator now demonstrates
 
 **Further progress on the architectural review.** The default developer now recalls milestones from Lisp data. A separately versioned witness policy decides how to establish a failing acceptance test, shares its retry program with patching, and passes its pin to forked coders. The native coder also added revision history to stored programs; submitted Git plans can use the same expression. The paired benchmark and third-task deployment exercise these changes. Broader transfer across goals, uniform editing across repository backends, and physical effects remain open. [Working proof](doc/acceptance-witness.md)
 
+The in-memory process proof now covers stored-program application, addressed waits, review decisions, and child token allocations. A waiting review retains its pinned code while a successor serves new work. General durable process recovery and CPU/GPU accounting remain open. [Run the proof and inspect its evidence](doc/processes.md)
+
 - [ ] **Address issues in this Articoder architectural and implementation review**
 
 I inspected [dchichkov/progp](https://github.com/dchichkov/progp?utm_source=chatgpt.com) through GitHub, using the `main` revision [`cbc6f1e`](https://github.com/dchichkov/progp/commit/cbc6f1e3c2325b1f3a66ab26605f7e978d1c9725?utm_source=chatgpt.com) from November 28, 2026.

@@ -1,0 +1,32 @@
+# Developing a reviewer while it is running
+
+This is the complete checked review combinator.
+
+```lisp
+(defprog reviewed [candidate reviewer decide]
+  (decide candidate (reviewer candidate)))
+```
+
+Run `hy review_world.hy` from the repository root. It starts two applications with the same trial score. The first pins a reviewer that accepts scores of 10 or more and suspends at `(trial candidate)`. While that request waits, `develop` edits the threshold and `discover` measures the resulting program on fresh cases. An independent suite admits the successor through the program store's expected-revision check. The second application uses the new threshold of 5 and accepts 8. The first resumes on its original revision and rejects 8. The trace contains both request IDs, their opening effects and the deployment history. It also exercises a rejected candidate, a tie and a stale deployment. [Review program](../reviewed.arti) · [Executable experiment](../review_world.hy)
+
+## Advance one request
+
+A checked program can yield anywhere it calls a bound capability that returns `Need`. Here the host binds `ask` to `Need`. A reply supplies the value of that call and the evaluator continues in the same lexical frame.
+
+```clojure
+(import proc)
+(import prog_eval [Need compile-prog read-prog])
+
+(setv program (compile-prog (read-prog "(defprog ask-score [x] (ask \"score\" x))")
+                            {"ask" Need})
+      p (proc.launch program [7])
+      request (get (proc.observe p) "request"))
+(proc.reply! p (get request "id") 8)
+(proc.result p)  ; 8
+```
+
+`observe` returns detached evidence. `result` returns the actual completed value, which may itself be a program or another process. A request ID identifies one wait. A stale ID leaves the current wait available. A trusted handler can supply a value or run a checked program on the saved stack. Use `(proc.launch program args :services bindings)` to pin a mapping of service names to stored revisions, then `(proc.serve! p request-id revision-id)` to dispatch to the admitted binding. These processes run in memory on the evaluator's owner thread. Durable recovery currently has a smaller supported subset. [Process API](../proc.hy) · [Checkpoint format and recovery](live-development.md)
+
+## Account for a process
+
+The process captures its active allowance at launch and uses it when a later reply resumes it. Its observation carries the shared budget and its own model usage by operation. Two processes may therefore see the same remaining balance and different usage. The host can reserve a smaller child allowance with Hy's `(with [child (allocate tokens)] ...)`; the child inherits the absolute deadline. Unused tokens return on exit, and missing provider usage keeps the estimate charged. Evaluator fuel counts checked instructions separately. [Budget implementation](../run_budget.hy) · [Project command options](project-coder.md#project-coder-context)

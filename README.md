@@ -52,6 +52,8 @@ Run `hy evolve_coder.hy --fixture` for two generations. The driver uses `evolve-
 
 The full researcher confirms the strongest challenger against its parent on fresh tasks. Run `hy researcher.hy --fixture` to reproduce a tie that keeps the parent. In a recorded live run, a coder that sent only the first failure solved both fresh tasks with 46 fewer input tokens. [Coder experiments](doc/experiments.md#a-researcher-revises-the-coder)
 
+**A reviewer can improve while a review is waiting.** Both calls receive the same trial score. The first finishes on its pinned reviewer, while the second uses the tested successor. [Run the process experiment](doc/processes.md)
+
 **A running program can release its successor.** This excerpt from the median example runs inside the active revision. The current call finishes on its pinned code. The next call uses the child that passed CI.
 
 ```lisp
