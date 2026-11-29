@@ -113,6 +113,8 @@
           paths (.join " " (gfor path roots (+ "(subpath " (json.dumps path) ")")))
           profile (+ "(version 1)(deny default)(import \"system.sb\")"
                      "(allow process-fork process-exec sysctl-read file-read-metadata)"
+                     ;; Subprocess can enumerate its open descriptors before exec.
+                     "(allow file-read-data (literal \"/dev/fd\"))"
                      "(allow file-map-executable " paths ")"
                      "(allow signal (target self))(allow file-read* " paths ")"
                      "(allow file-write* (subpath " (json.dumps scratch) ") (literal \"/dev/null\"))")
