@@ -8,7 +8,7 @@
 (defn capabilities [writable]
   (hy.as-model
     `(capabilities
-       (inspection (inspect harness) (inspect thread) (inspect coder) (inspect chat) (inspect goal))
+       (inspection (inspect harness) (inspect thread) (inspect coder) (inspect coder-address) (inspect chat) (inspect goal))
        (work ~@(gfor q (+ work-forms list-reads) `(eval ~q)))
        (message-board (inspect board) (eval (read-since ~board 0)))
        (repository (eval (revisions)) (eval (changes)) (eval (changes draft)) (eval (files))

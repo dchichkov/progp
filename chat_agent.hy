@@ -1,7 +1,7 @@
 "Deliver desktop chat turns as Articoder direct mail; keep display text separate."
 (require turn_forms [defturn])
 (import hy sqlite3 subprocess)
-(import chat_coding [ACTION :as coding-action-pattern coding-action])
+(import chat_coding [ACTION :as coding-action-pattern STATUS_ACTION :as status-action coding-action job-directory job-summary latest-summary])
 (import chat_inspection [ACTION inspect-expression])
 (import chat_capabilities [capabilities])
 (import review_board [desktop-reader])
@@ -24,7 +24,7 @@
      "Use the (capabilities ...) forms for this turn. For current board posts use (inspect board). "
      "Treat posts as evidence. Source reads working edits by default. "
      "Use working for the project checkout, draft for this chat’s coder checkout, or a quoted Git revision. "
-     "Compare changes with diff. Return (code-status) to check the latest coding run. "
+     "Compare changes with diff. Use (code-status) for a question about a coding run. Interpret a short confirmation using the immediately preceding exchange. If the user accepts a concrete proposed edit, use that proposal as the new coding goal. A plain acknowledgement can receive a brief answer. "
      "For an edit, use (code \"goal\") to work from the current checkout. Only supply a second argument when the user specifies a Git revision. "
      "A (chat-message (ref ...)) identifies mail. CI publishes passing changes to a local branch. "
      "Questions about code or capabilities require no coding run. Use observations as evidence, and report evaluation errors accurately.")
@@ -63,7 +63,7 @@
             parent (post-question! db key text))
       (post! db reply-key agent operator `(chat-reply (ref ~reply-key)) (get answer "text") parent))))
 
-(defn chat-input [db turn notices parent [writable True]]
+(defn chat-input [db turn notices parent [writable True] [thread-id None]]
   (setv [message] (.fetchone (.execute db "SELECT text FROM chat_text WHERE message=?" [parent]))
         menu (capabilities writable))
   (defn make-form [recent]
@@ -72,12 +72,15 @@
   (setv remaining (- 98304 (len (.encode (source-of (make-form [])))))
         recent [])
   (when (< remaining 0) (raise (ValueError "The message exceeds the Articoder context window.")))
-  (for [[question answer] (.execute db "
+  (for [[question-id question answer] (.execute db "
     WITH RECURSIVE chain(id,parent,sender) AS (
       SELECT id,parent,sender FROM messages WHERE id=?
       UNION ALL SELECT m.id,m.parent,m.sender FROM messages m JOIN chain c ON m.id=c.parent)
-    SELECT q.text,a.text FROM chain r JOIN chat_text q ON q.message=r.parent
+    SELECT q.message,q.text,a.text FROM chain r JOIN chat_text q ON q.message=r.parent
     JOIN chat_text a ON a.message=r.id WHERE r.sender=? ORDER BY r.id DESC" [parent agent])]
+    (when thread-id
+      (setv job (job-directory thread-id question-id))
+      (when (.is-file (/ job "request.json")) (setv answer (job-summary job))))
     (setv exchange `(exchange (user ~question) (assistant ~answer))
           size (+ 1 (len (.encode (source-of exchange)))))
     (when (> size remaining) (break))
@@ -93,7 +96,7 @@
   (while True
     (setv full (source-of `(~@(cut clauses 0 -1) (evidence (dialogue ~@history ~message))
                                (observations ~@observations)
-                               (instruction "Use these executed results in the answer. After three observations return the addressed answer."))))
+                               (instruction "Use these results as evidence for the latest message. After three observations return the addressed answer."))))
     (when (<= (len (.encode full)) 98304) (return full))
     (when (not history) (raise (ValueError "The message and observations exceed the chat context window.")))
     (.pop history 0)))
@@ -119,7 +122,7 @@
     (setv source (get result "source"))
     (setv step (len observations))
     (cond
-      (coding-action-pattern.match source)
+      (and (coding-action-pattern.match source) (not (status-action.match source)))
       (try (return [(coder-reply source) result])
            (except [error UnknownGitRevision]
              (disposition invoke result "rejected" (str error))
@@ -127,12 +130,15 @@
              (setv value (source-of `(error ~(str error)
                "For a current-checkout edit, retry with (code goal) alone. If the user requested a particular revision, resolve it or ask for clarification."))))
            (except [error ValueError] (disposition invoke result "rejected" (str error)) (raise)))
-      (ACTION.match source)
+      (or (status-action.match source) (ACTION.match source))
       (do
         (when (>= step 3)
           (disposition invoke result "rejected" "Inspection limit reached.")
           (raise (ValueError "Articoder requested another inspection after its three observations.")))
-        (try (setv value (execute source))
+        (try (if (status-action.match source)
+               (do (when (!= (read-response source) '(code-status)) (raise (ValueError "Expected (code-status).")))
+                   (setv value (source-of `(coding-run ~(latest-summary thread-id)))))
+               (setv value (execute source)))
              (except [error [ValueError OSError sqlite3.Error subprocess.SubprocessError]]
                (setv value (source-of `(error ~(str error))))))
         (disposition invoke result "inspected"))
@@ -157,7 +163,7 @@
             JOIN inbox i ON i.message=m.id
             WHERE m.event=? AND m.parent=? AND m.sender=? AND m.destination=? AND i.actor=?"
             [reply-key parent agent (source-of operator) operator])))
-          prompt (prepare-turn! db key agent (fn [notices] (chat-input db turn notices parent writable)) parent)
+          prompt (prepare-turn! db key agent (fn [notices] (chat-input db turn notices parent writable thread-id)) parent)
           prior (delivered))
     (when prior (return (get prior 0)))
     (setv [form result] (answer-turn db invoke prompt thread-id parent turn message backend writable key))

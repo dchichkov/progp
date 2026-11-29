@@ -6,6 +6,12 @@ import sqlite3
 import uuid
 
 
+def user_content(parts):
+    """Every text item on the wire carries a list of UI spans, including plain text."""
+    return [dict(part, text_elements=[]) if part.get("type") == "text"
+            and part.get("text_elements") is None else part for part in parts]
+
+
 def page(rows, params, *, key=lambda row: row["id"]):
     limit = params.get("limit")
     if limit is not None and (type(limit) is not int or limit < 1):
@@ -70,10 +76,17 @@ class DesktopHistory:
                 for item in turn["items"]:
                     if item["type"] == "userMessage":
                         # Preserve rich input metadata for a cached UI item.
-                        if not item["content"] or "\n".join(p.get("text", "") for p in item["content"]) != question:
+                        content = item["content"]
+                        original = "\n".join(p.get("text", "") for p in content)
+                        if not content or (original != question and original.strip() != question):
                             item["content"] = [{"type": "text", "text": question}]
                     elif item["type"] == "agentMessage":
                         item["text"] = answer
+        if turns:
+            for turn in thread["turns"]:
+                for item in turn["items"]:
+                    if item.get("type") == "userMessage":
+                        item["content"] = user_content(item["content"])
         return self.coding_status(thread)
 
     def coding_status(self, thread):

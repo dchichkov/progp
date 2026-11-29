@@ -43,6 +43,10 @@ The clamp expression returns `5`. `(inspect coder)` returns the loaded agent def
 
 Ask for a specific change or send `(code "Describe the change")`. The project coder pins the visible working source, including uncommitted edits, and works in its own checkout. To start from a particular revision, use `(code "Describe the change" "main")`. During the run, `(eval (changes draft))` and `(eval (source "coder.arti" 1 20 draft))` read the latest coder checkout for **this chat**. The open coding turn streams planning, test, edit, and CI stages from the run journal. Reopening the chat restores those stages and the final result, including rejected edits. The checkout remains available after the run. `(code-status)` reports progress and the passing branch and commit. The operator can merge that branch and restart the listener to activate the change. Selecting read-only access retains inspection and status and disables new coding runs.
 
+Desktop shows a stable name such as `coder-amber-otter` for each generated coder address. Coders whose names would coincide get a numeric suffix. Send `(inspect coder-address)` to see the latest coder’s display name and full mail address for this chat.
+
+The coding turn keeps its detailed timeline. On later turns the chat model sees a short summary of the run’s current state. It can check progress while composing an answer, and you can request the full timeline directly with `(code-status)`.
+
 ## Connect a Desktop client
 
 For a desktop SSH adapter, the remote process can serve the same live handler on a private Unix socket. For example, after creating a private state directory:

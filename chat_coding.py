@@ -19,6 +19,7 @@ from repo_views import pin_work, revision_id
 ROOT = Path(project_root)
 DRIVER = ROOT / "project_agent.hy"
 ACTION = re.compile(r"^\s*\(\s*(?:code|code-status|run-plan)(?=[\s)])")
+STATUS_ACTION = re.compile(r"^\s*\(\s*code-status(?=[\s)])")
 
 
 def coding_action(source, thread_id, parent, backend, writable=True, event=None):
@@ -136,13 +137,71 @@ def run_report(job):
         return report
 
 
+_COLORS = "amber ash blue bronze coral cream gold gray green indigo jade lilac lime olive pearl plum red rose ruby sage sand teal violet white".split()
+_ANIMALS = "auk badger bear bison crane dove fawn finch fox gecko hare heron ibis jay koala lynx mink moth newt otter owl puma seal wren".split()
+
+
+def coder_name(actor):
+    match = re.fullmatch(r"coder-([0-9a-f]{32})@progp\.test", actor)
+    if not match:
+        return actor
+    number = int(match[1], 16)
+    base = f"coder-{_COLORS[number % len(_COLORS)]}-{_ANIMALS[number // len(_COLORS) % len(_ANIMALS)]}"
+    registry = ROOT / ".articoder-runs" / "chats" / "coder-names.sqlite3"
+    registry.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(sqlite3.connect(registry, timeout=15)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS names(actor TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL)")
+        row = db.execute("SELECT name FROM names WHERE actor=?", (actor,)).fetchone()
+        if row:
+            return row[0]
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT name FROM names WHERE actor=?", (actor,)).fetchone()
+        if row:
+            return row[0]
+        name = base
+        suffix = 1
+        while db.execute("SELECT 1 FROM names WHERE name=?", (name,)).fetchone():
+            suffix += 1
+            name = f"{base}-{suffix}"
+        db.execute("INSERT INTO names VALUES (?,?)", (actor, name))
+        return name
+
+
+def job_summary(job):
+    request = json.loads((job / "request.json").read_text())
+    report = run_report(job)
+    lines = [f"Project coder {report['status']}. Goal: {request['goal'][:500]}"]
+    if actor := report.get("identity") or request.get("identity"):
+        lines.append("Coder: " + coder_name(actor))
+    for key in ("branch", "commit", "error"):
+        if report.get(key):
+            lines.append(f"{key}: {str(report[key])[:400]}")
+    return "\n".join(lines)
+
+
+def latest_summary(thread_id):
+    job = latest_job(thread_id)
+    return job_summary(job) if job else "This chat has no project coding runs."
+
+
+def coder_address(thread_id):
+    job = latest_job(thread_id)
+    if job is None:
+        raise ValueError("This chat has no project coding runs.")
+    request = json.loads((job / "request.json").read_text())
+    actor = request.get("identity") or run_report(job).get("identity")
+    if not actor:
+        raise ValueError("This run has no recorded coder identity.")
+    return coder_name(actor), actor
+
+
 def progress(job, report):
     """Render the run's recorded stages and final result."""
     request = json.loads((job / "request.json").read_text())
     report_file = job / "run" / "report.json"
     lines = [f"Project coder started on {request['base'][:12]}. Goal: {request['goal']}"]
     if actor := report.get("identity") or request.get("identity"):
-        lines.append(f"Coder identity: {actor}")
+        lines.append("Coder: " + coder_name(actor))
     journal = job / "run" / "activity.sqlite3"
     if journal.exists():
         with closing(sqlite3.connect(journal.resolve().as_uri() + "?mode=ro", uri=True)) as db:

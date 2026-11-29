@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 
-from desktop_history import DesktopHistory
+from desktop_history import DesktopHistory, user_content
 from desktop_workspace import DesktopWorkspace
 from operator_bridge import operator_turn
 from chat_agent import respond
@@ -178,7 +178,7 @@ def serve_session(socket, session_dir, subscription, mail_dir, *, desktop=False)
         thread["status"] = {"type": "active", "activeFlags": []}
         notify("thread/status/changed", threadId=thread_id, status=thread["status"])
         notify("turn/started", threadId=thread_id, turn=turn)
-        user = dict(type="userMessage", id=new_id(), content=params["input"],
+        user = dict(type="userMessage", id=new_id(), content=user_content(params["input"]),
                     clientId=params.get("clientUserMessageId"))
         agent = dict(type="agentMessage", id=new_id(), text="", phase="final_answer",
                      memoryCitation=None, moderation=None, delivery=None, questions=None)

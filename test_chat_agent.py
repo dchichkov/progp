@@ -84,6 +84,64 @@ class ChatTurnTest(unittest.TestCase):
                 self.assertEqual(respond(None, Path(tmp), "own-thread", "two", "(code-status)", []), "passed")
                 status.assert_called_once_with("own-thread")
 
+    def test_confirmation_after_finished_job_uses_latest_proposal(self):
+        import chat_coding
+        tid = "nickname-chat"
+        actor = "coder-3cddb0140c14b5f1d07ddb305c4eb4a8@progp.test"
+        proposal = "Give coders short display names"
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.ROOT", Path(tmp)):
+            mail = Path(tmp) / "mail"
+            with patch("chat_coding.start_coding", return_value="Project coder is running."):
+                respond(None, mail, tid, "reader", '(code "Raise the reader limit")', [])
+            job = chat_coding.job_directory(tid, 1)
+            (job / "run").mkdir(parents=True)
+            (job / "request.json").write_text(json.dumps(dict(base="abc", goal="Raise the reader limit", identity=actor)))
+            (job / "run/report.json").write_text(json.dumps(dict(status="passed", branch="reader-limit", commit="def")))
+            def advise(policy, prompt):
+                self.assertIn("Project coder passed", prompt)
+                self.assertNotIn("Project coder is running.", prompt)
+                pattern, = turn_field(hy.read(prompt), hy.models.Symbol("reply-with"))
+                return {"source": source_of(pattern).replace("(text answer)", json.dumps(proposal))}
+            self.assertEqual(respond(advise, mail, tid, "suggest", "Could we shorten coder names?", []), proposal)
+
+            prompts = []
+            def accept(policy, prompt):
+                prompts.append(prompt)
+                if len(prompts) == 1:
+                    return {"source": "(code-status)"}
+                return {"source": f'(code "{proposal}")'}
+            with patch("chat_coding.start_coding", return_value="Nickname job started") as launch:
+                args = mail, tid, "accept", "sounds good", []
+                self.assertEqual(respond(accept, *args), "Nickname job started")
+                self.assertEqual(respond(None, *args), "Nickname job started")
+                launch.assert_called_once_with(tid, "5", proposal, "subscription", event="accept")
+            self.assertEqual(len(prompts), 2)
+            self.assertIn('(assistant "' + proposal + '")', prompts[0])
+            self.assertIn("(coding-run ", prompts[1])
+            self.assertIn("Project coder passed", prompts[1])
+            self.assertNotIn("change.patch", prompts[1])
+            self.assertNotIn(actor, prompts[1])
+            status = respond(None, mail, tid, "status", "(code-status)", [])
+            self.assertIn("change.patch", status)
+            name = chat_coding.coder_name(actor)
+            self.assertIn(name, status)
+            self.assertNotIn(actor, status)
+            lookup = respond(None, mail, tid, "identity", "(inspect coder-address)", [])
+            self.assertIn(name, lookup)
+            self.assertIn(actor, lookup)
+
+    def test_colliding_coder_names_keep_their_assigned_suffix(self):
+        import chat_coding
+        with tempfile.TemporaryDirectory() as tmp, patch("chat_coding.ROOT", Path(tmp)):
+            first = "coder-" + "0" * 32 + "@progp.test"
+            period = len(chat_coding._COLORS) * len(chat_coding._ANIMALS)
+            second = f"coder-{period:032x}@progp.test"
+            name = chat_coding.coder_name(first)
+            self.assertEqual(chat_coding.coder_name(second), name + "-2")
+            self.assertEqual(chat_coding.coder_name(second), name + "-2")
+            self.assertEqual(chat_coding.coder_name(first), name)
+            self.assertEqual(chat_coding.coder_name("editor@progp.test"), "editor@progp.test")
+
     def test_model_can_submit_the_advertised_plan_and_replay_its_receipt(self):
         from plan_submission import example, interface
         plan = source_of(example)

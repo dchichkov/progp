@@ -14,7 +14,7 @@ from coder import coder
 from programs import clamp_goal, compile_form, operators
 from repo_files import project_root, snapshot
 from repo_views import repo_expression
-from chat_coding import draft_checkout, latest_job
+from chat_coding import coder_address, draft_checkout, latest_job
 from list_forms import arities, list_call
 from work import observe, is_work_query
 
@@ -95,6 +95,9 @@ def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writa
             if target == "thread":
                 count, = db.execute("SELECT count(*) FROM messages WHERE id<=?", (parent,)).fetchone()
                 return form("thread", form("id", thread_id), form("message", parent), form("messages", count))
+            if target == "coder-address":
+                name, address = coder_address(thread_id)
+                return form("coder-address", name, address)
             if target == "coder":
                 return coder.agent_form
             if target == "chat":
