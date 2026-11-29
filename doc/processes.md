@@ -9,6 +9,8 @@ This is the complete checked review combinator.
 
 Run `hy review_world.hy` from the repository root. It starts two applications with the same trial score. The first pins a reviewer that accepts scores of 10 or more and suspends at `(trial candidate)`. While that request waits, `develop` edits the threshold and `discover` measures the resulting program on fresh cases. An independent suite admits the successor through the program store's expected-revision check. The second application uses the new threshold of 5 and accepts 8. The first resumes on its original revision and rejects 8. The trace contains both request IDs, their opening effects and the deployment history. It also exercises a rejected candidate, a tie and a stale deployment. [Review program](../reviewed.arti) · [Executable experiment](../review_world.hy)
 
+For a Git-backed trial, run `hy project_review_trial.hy OUT` with a fresh output directory. While the first review waits, the project coder repairs a small integer program using recorded fixture responses. It publishes a candidate branch, then an independent checkout tests that commit. Both reviewers receive the score from the published patch. The fixture replays against the same base and a changed goal produces a replay miss. The receipt in `OUT/receipt.json` links the commit, patch digest, reviewer revisions, decision order and child token charge. Fixture responses have estimated usage. [Git trial](../project_review_trial.hy)
+
 ## Advance one request
 
 A checked program can yield anywhere it calls a bound capability that returns `Need`. Here the host binds `ask` to `Need`. A reply supplies the value of that call and the evaluator continues in the same lexical frame.
