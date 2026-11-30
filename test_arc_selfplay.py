@@ -1,11 +1,12 @@
 import json
+from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from contextlib import closing
 
 from arc_sdk import observation
-from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, STORE, TRAIN, Trainer, evaluate_saved, program
+from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
 from prog_eval import read_prog
 from releases import open_store
 from run_budget import InsufficientTokens
@@ -207,6 +208,41 @@ class ArcSelfPlayTests(TestCase):
         self.assertFalse(better([more_workers, second], incumbent))
         self.assertFalse(better([more_workers, more_levels | {"verified": False}], incumbent))
         self.assertFalse(better([first | {"quality": [0, 0, 0, 0, 0]}, more_levels], incumbent))
+
+    def test_training_pairs_equal_worker_requests_and_confirmation_draws_fresh_replies(self):
+        calls = count(1)
+
+        def work(view, role, objective, evidence):
+            return {"source": f"(defprog arc-worker [view memory] {next(calls)})"}
+
+        jobs = '[["visual" "identify the target" 0] ["visual" "identify the target" 0]]'
+        extra_job = '["visual" "identify the target" 1]'
+        source = f'(defprog arc-policy [view memory] (let [workers (delegate {jobs})] [[6 3 0] memory]))'
+        candidate = source.replace(jobs, jobs[:-1] + " " + extra_job + "]").replace("[6 3 0]", "[6 1 0]")
+        # Using the same scenario for both stages makes a cache leak observable.
+        suite = [("seen", 0)]
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4, work, 3), suite, suite, lambda *args: candidate)
+            seed = trainer.bootstrap()
+            base = trainer.space.commit(source, seed)
+            trainer.space.authorize(ROUTE, base.program, "test-incumbent", lambda revision: True)
+            trainer.space.activate(ROUTE, base, seed.id)
+            result = trainer.run(1)
+            receipts = [
+                json.loads(row[0])["workers"]
+                for row in db.execute("SELECT receipt FROM arc_trials WHERE stage != 'bootstrap' ORDER BY id")
+            ]
+
+        self.assertNotEqual(result["active_revision"], base.id)
+        self.assertEqual(next(calls), 7)
+        for baseline, challenger in (receipts[:2], receipts[2:]):
+            sources = [worker["source"] for worker in baseline]
+            self.assertEqual(len(set(sources)), 2)
+            self.assertEqual([worker["source"] for worker in challenger[:2]], sources)
+            self.assertEqual([worker.get("paired_reply", False) for worker in challenger], [True, True, False])
+        self.assertTrue({worker["source"] for worker in receipts[0]}.isdisjoint(
+            worker["source"] for worker in receipts[2]
+        ))
 
     def test_confirmation_failure_returns_the_full_candidate_source_to_articoder(self):
         failing = f'''(defprog arc-policy [view memory]

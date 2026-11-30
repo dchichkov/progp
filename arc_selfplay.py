@@ -282,7 +282,7 @@ class Player:
         self.fuel = fuel
         self.play = program("arc-play", {"need": need, "fuel-left": fuel_left}, fuel=fuel)
 
-    def trial(self, revision, task):
+    def trial(self, revision, task, worker_replies=None):
         session = self.worlds(task)
         frame = session.reset()
         initial = fingerprint(frame)
@@ -292,6 +292,7 @@ class Player:
         peak_decision = None
         progress = {}
         worker_calls = []
+        request_counts = {}
         worker_receipts = {}
         running_workers = set()
         probe_steps = 0
@@ -321,11 +322,24 @@ class Player:
             assigned = tasks[:allowed]
             view = compact_view(frame)
 
-            def do_work(task):
-                return attempt(lambda work: self.worker(view, *work), task)
+            def reply_slot(task):
+                if worker_replies is None:
+                    return None
+                request = json.dumps([view, task], separators=(",", ":"))
+                # Duplicate requests still draw independent replies within an episode.
+                index = request_counts.get(request, 0)
+                request_counts[request] = index + 1
+                return request, index
+
+            def do_work(assignment):
+                slot, task = assignment
+                if slot is not None and slot in worker_replies:
+                    return worker_replies[slot], True
+                return attempt(lambda work: self.worker(view, *work), task), False
 
             programs = []
-            for result in pmap(do_work, assigned):
+            slots = [reply_slot(task) for task in assigned]
+            for slot, (result, reused) in zip(slots, pmap(do_work, zip(slots, assigned))):
                 role, objective, _ = result["value"]
                 receipt = {"step": len(trace), "role": role, "task": objective}
                 worker_calls.append(receipt)
@@ -333,10 +347,14 @@ class Player:
                     if result["error"] is not None:
                         raise ValueError(result["error"])
                     reply = result["result"]
-                    receipt["usage"] = reply.get("usage", {})
+                    receipt["usage"] = {} if reused else reply.get("usage", {})
+                    if reused:
+                        receipt["paired_reply"] = True
                     if "error" in reply:
                         raise ValueError(reply["error"])
                     receipt["source"] = reply["source"]
+                    if slot is not None and not reused:
+                        worker_replies[slot] = result
                     form = read_prog(reply["source"])
                     if str(form[1]) != "arc-worker" or tuple(map(str, form[2])) != POLICY_SIGNATURE:
                         raise ValueError("Expected (defprog arc-worker [view memory] ...)")
@@ -491,10 +509,11 @@ class Trainer:
                 "id INTEGER PRIMARY KEY, incumbent TEXT NOT NULL, revision TEXT, source TEXT, error TEXT)"
             )
 
-    def evaluate(self, revision, tasks, stage):
+    def evaluate(self, revision, tasks, stage, comparison=None):
         trials = []
         for task in tasks:
-            trial = self.player.trial(revision, task)
+            replies = None if comparison is None else comparison.setdefault(tuple(task), {})
+            trial = self.player.trial(revision, task, replies)
             with self.db:
                 self.db.execute(
                     "INSERT INTO arc_trials(stage,revision,receipt) VALUES (?,?,?)",
@@ -517,12 +536,13 @@ class Trainer:
         return seed
 
     def publish(self, incumbent, challenger, tasks):
-        baseline = self.evaluate(incumbent, tasks, "confirmation")
+        comparison = {}
+        baseline = self.evaluate(incumbent, tasks, "confirmation", comparison)
         passed = False
 
         def approve(revision):
             nonlocal passed
-            result = self.evaluate(revision, tasks, "confirmation")
+            result = self.evaluate(revision, tasks, "confirmation", comparison)
             passed = self.better(result, baseline)
             return passed
 
@@ -535,10 +555,10 @@ class Trainer:
             return incumbent
         return challenger
 
-    def effect(self, pending):
+    def effect(self, pending, comparison=None):
         request = pending.request
         if request.name == "evaluate":
-            return pending.resume(self.evaluate(*request.args))
+            return pending.resume(self.evaluate(*request.args, comparison=comparison))
         if request.name == "promote":
             return pending.resume(self.publish(*request.args))
         if request.name != "propose":
@@ -615,7 +635,9 @@ class Trainer:
             previous = active.id
             stopped = None
             try:
-                active = run_requests(self.evolve, [active, self.training, self.confirmation], self.effect)
+                comparison = {}
+                active = run_requests(self.evolve, [active, self.training, self.confirmation],
+                                      lambda pending: self.effect(pending, comparison))
             except InsufficientTokens as error:
                 stopped = str(error)
                 active = self.space.active(ROUTE, POLICY)
@@ -649,6 +671,8 @@ def live_proposer(path, budget):
             "You are Articoder. Evolve yourself into a specialized ARC-AGI-3 harness, using only your "
             "training episodes for development and selection. An independent evaluator will run your saved "
             "harness revisions on a held-out set of games. Your feedback contains only training evidence. "
+            "Policies in the same training comparison share replies for identical worker requests. "
+            "Confirmation draws a fresh set of worker replies. "
             f"This evolution round has {remaining['input']['tokens-left']} input and {remaining['output']['tokens-left']} "
             "output tokens left for both evolution and delegated work across the training games. "
             "Develop a harness that transfers to unfamiliar games through its own observation and adaptation. "
