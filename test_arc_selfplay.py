@@ -5,7 +5,7 @@ from unittest import TestCase
 from contextlib import closing
 
 from arc_sdk import observation
-from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, STORE, TRAIN, Trainer, evaluate_saved
+from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, STORE, TRAIN, Trainer, evaluate_saved, program
 from releases import open_store
 from run_budget import InsufficientTokens
 from subscription import SubscriptionTimeout
@@ -162,6 +162,18 @@ class ArcSelfPlayTests(TestCase):
                 self.assertTrue(trainer.better(policies, worse))
                 self.assertFalse(trainer.better(policies, policies))
                 self.assertFalse(trainer.better([worse[0], policies[1]], policies))
+
+    def test_verified_level_gain_can_justify_a_worker_tradeoff(self):
+        better = program("arc-better")
+        first = {"task": ["first", 0], "verified": True, "quality": [0, 1, -15, -194, -3]}
+        second = {"task": ["second", 0], "verified": True, "quality": [0, 1, -4, -90, -3]}
+        incumbent = [first, second]
+        more_workers = first | {"quality": [0, 1, -15, -194, -4]}
+        more_levels = second | {"quality": [0, 3, -25, -395, -4]}
+        self.assertTrue(better([more_workers, more_levels], incumbent))
+        self.assertFalse(better([more_workers, second], incumbent))
+        self.assertFalse(better([more_workers, more_levels | {"verified": False}], incumbent))
+        self.assertFalse(better([first | {"quality": [0, 0, 0, 0, 0]}, more_levels], incumbent))
 
     def test_confirmation_failure_returns_the_full_candidate_source_to_articoder(self):
         failing = f'''(defprog arc-policy [view memory]

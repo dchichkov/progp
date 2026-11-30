@@ -1,14 +1,27 @@
 (defprog arc-better [candidate incumbent]
   (if (= (len candidate) (len incumbent))
     (let [pairs (zip candidate incumbent)
+          progress (fn [trial]
+            (let [quality (get trial "quality")]
+              [(get quality 0) (get quality 1)]))
           safe (fn [pair]
             (let [new (get pair 0) old (get pair 1)]
               (if (= (get new "task") (get old "task"))
                 (if (get new "verified")
-                  (>= (get new "quality") (get old "quality"))
+                  (let [new-progress (progress new) old-progress (progress old)]
+                    (all [(>= (get new-progress 0) (get old-progress 0))
+                          (>= (get new-progress 1) (get old-progress 1))]))
                   False)
                 False)))
-          gain (fn [pair]
+          progress-gain (fn [pair]
+            (> (progress (get pair 0)) (progress (get pair 1))))
+          efficiency-safe (fn [pair]
+            (>= (get (get pair 0) "quality") (get (get pair 1) "quality")))
+          efficiency-gain (fn [pair]
             (> (get (get pair 0) "quality") (get (get pair 1) "quality")))]
-      (if (all (map safe pairs)) (any (map gain pairs)) False))
+      (if (all (map safe pairs))
+        (if (any (map progress-gain pairs))
+          True
+          (if (all (map efficiency-safe pairs)) (any (map efficiency-gain pairs)) False))
+        False))
     False))
