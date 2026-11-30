@@ -1,0 +1,10 @@
+(defprog arc-play [policy view memory remaining]
+  (if (> remaining 0)
+    (if (= (get view "state") "NOT_FINISHED")
+      (if (> (len (get view "actions")) 0)
+        (let [decision (policy view memory)
+              next (need "step" decision)]
+          (arc-play policy next (get decision 1) (- remaining 1)))
+        view)
+      view)
+    view))

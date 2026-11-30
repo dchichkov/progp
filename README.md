@@ -138,6 +138,7 @@ The fixtures run offline. The first bootstrapping experiment is to express a cod
 | Parallel search, self-editing, and researcher benchmarks | [Experiments](doc/experiments.md) |
 | SQLite history, runtime CI, activation, rollback, and Git branches | [Revisions and releases](doc/revisions.md) |
 | Developing a milestone from project documents and inspecting its context | [Project coder](doc/project-coder.md) |
+| Native ARC-AGI-3 play, policy evolution, and held-out replay | [ARC-AGI-3 practice](doc/arc-agi-3-practice.md) |
 | Inspecting working revisions and following a coding job in chat | [Desktop and terminal](doc/desktop.md) |
 | Board topics, notifications, owners, and direct messages | [Communication](doc/communication.md) |
 | Inspecting prompts, replies, token counts, and costs | [Model activity](doc/activity.md) |

@@ -1,0 +1,14 @@
+(defprog arc-better [candidate incumbent]
+  (if (= (len candidate) (len incumbent))
+    (let [pairs (zip candidate incumbent)
+          safe (fn [pair]
+            (let [new (get pair 0) old (get pair 1)]
+              (if (= (get new "task") (get old "task"))
+                (if (get new "verified")
+                  (>= (get new "quality") (get old "quality"))
+                  False)
+                False)))
+          gain (fn [pair]
+            (> (get (get pair 0) "quality") (get (get pair 1) "quality")))]
+      (if (all (map safe pairs)) (any (map gain pairs)) False))
+    False))

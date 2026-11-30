@@ -1,0 +1,9 @@
+(defprog arc-policy [view memory]
+  (let [turn (lookup memory "turn" 0)
+        actions (get view "actions")
+        action (get actions (% turn (len actions)))
+        width (get view "width")
+        height (get view "height")
+        index (% (+ 31 (* turn 103)) (* width height))
+        move (if (= action 6) [6 (% index width) (// index width)] [action])]
+    [move (put memory "turn" (+ turn 1))]))
