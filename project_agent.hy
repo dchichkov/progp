@@ -226,7 +226,7 @@
   (ctx.read view (str field) (str member)
     (if (isinstance start Integer) (int start) (str start)) (min (int count) 80)))
 
-(defn ask [run stage contract context]
+(defn ask [run stage contract context * [plan-phase "initial"]]
   (when (in stage ["test" "edit" "amend"])
     (setv plan (.get context "milestone"))
     (when (and (isinstance plan dict) (.get plan "needs_edit"))
@@ -255,7 +255,6 @@
           context (| context {"topic_parent" (source-of public-notice)})))
   (setv planning-board (and (= stage "plan") root backend (isinstance actor Principal))
         board-limit 4 board-used 0
-        board-turn (len (.get report "requests" []))
         board-run (.get run ':out))
   (when planning-board
     (import review_board [board-subscription-snapshot])
@@ -317,19 +316,28 @@
       (when (= board-used board-limit)
         (raise (ProjectContextError "No board actions remain for this planning turn.")))
       (time-limit)
-      ;; Retrying a slot in the same run uses the same key. A later planning ask
-      ;; starts after additional model requests and receives a distinct slot.
-      (setv event (when (and board-run (tagged result 'signal!))
-                    (+ "project-signal/" (digest (source-of (hy.as-model
-                      [(str board-run) actor.address board-turn board-used])))))
-            tally (try
-                    (board-action root backend actor.address result event)
+      ;; The SQLite event key is stable even if the write outlives its report receipt.
+      (setv event (+ "project-signal/" (digest (source-of (hy.as-model
+                    [(str board-run) actor.address plan-phase board-used]))))
+            action (source-of result)
+            receipts (.setdefault report "board_actions" [])
+            prior (next (gfor receipt receipts :if (= (.get receipt "event") event) receipt) None))
+      (when (and (is-not prior None) (!= (get prior "action") action))
+        (raise (ProjectContextError "This planning slot already accepted a different board action.")))
+      (setv tally (try
+                    (if (is prior None)
+                        (source-of (board-action root backend actor.address result (when board-run event)))
+                        (do
+                          ;; Recheck current visibility without writing or changing the saved tally.
+                          (board-action root backend actor.address `(tally ~(get result 1)) None)
+                          (get prior "tally")))
                     (except [error [ValueError sqlite3.Error]]
-                      (raise (ProjectContextError (str error)) :from error)))
-            receipt {"actor" actor.address "event" event "action" (source-of result) "tally" (source-of tally)})
+                      (raise (ProjectContextError (str error)) :from error))))
+      (when (is prior None)
+        (.append receipts {"actor" actor.address "event" event "action" action "tally" tally})
+        (when board-run (save-report board-run report)))
       (+= board-used 1)
-      (.append (.setdefault report "board_actions" []) receipt)
-      (setv view (ctx.put view "board_action" {"tally" (get receipt "tally")
+      (setv view (ctx.put view "board_action" {"tally" tally
                                               "remaining_actions" (- board-limit board-used)}))
       (continue))
     (setv work (cond (query result) [result]
@@ -567,13 +575,13 @@
           paths (context-paths selection files)
           (get run :report "inspected") paths
           context (| context {"sources" (selected-sources run paths (.get context "documents" {}))})
-          form (ask run "plan" contract context))
+          form (ask run "plan" contract context :plan-phase "source-inspection"))
 
     (and (isinstance form Expression) form (= (get form 0) 'inspect-activity))
     (do
       (parts form 'inspect-activity 0)
       (setv context (| context {"activity" (recent-project-activity (get run :invoke) (.get (get run :report) "identity" "project-coder"))})
-            form (ask run "plan" contract context))))
+            form (ask run "plan" contract context :plan-phase "activity-inspection"))))
   (when (tagged form 'run-plan) (return form))
   (try
     (milestone form files)
@@ -581,7 +589,8 @@
       (setv rejection (source-of `(milestone-rejected (unknown-context-files [~@error.paths]) ~form)))
       (milestone (ask run "plan"
                      (+ milestone-contract " Correct the rejected milestone using only files tracked in the pinned tree. This is the only correction opportunity.")
-                     (| context {"milestone_rejection" rejection}))
+                     (| context {"milestone_rejection" rejection})
+                     :plan-phase "corrected-milestone")
                  files))))
 
 (defn prove-gap! [run context]
