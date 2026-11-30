@@ -173,6 +173,85 @@ class VC33Search:
                 prefix = (*prefix, xy)
 
 
+def search_vc33_third(current, advance, remaining):
+    """Use the visible paired gates to bring the floating bars to their marks."""
+    _, pixels = current()
+    gates = []
+    for y, row in enumerate(pixels[1:], 1):
+        for x in range(len(row) - 6):
+            band = row[x:x + 6]
+            if band == (9, 9, 5, 5, 9, 9) and pixels[y - 1][x:x + 6] != band:
+                gates.append(((x, y), (x + 4, y)))
+    gates.sort()
+    if len(gates) != 4:
+        return
+
+    def runs(board, color, length):
+        for y, row in enumerate(board[1:], 1):
+            for x in range(len(row) - length + 1):
+                if (row[x:x + length] == (color,) * length
+                        and (x == 0 or row[x - 1] != color)
+                        and (x + length == len(row) or row[x + length] != color)):
+                    yield x, y
+
+    bars = []
+    for color in (14, 15, 11):
+        floats = list(runs(pixels, color, 3))
+        marks = list(runs(pixels, color, 2))
+        if len(floats) != 1 or len(marks) != 1:
+            return
+        x, y = floats[0]
+        bars.append((x, color, y, marks[0][1]))
+    bars.sort()
+
+    # Each left button draws from the chamber to its right; the paired
+    # button sends water back. Work downstream first, so a full intermediate
+    # chamber gets space before we try to feed it again.
+    tried = defaultdict(set)
+    while remaining():
+        frame, pixels = current()
+        if frame.levels_completed != 2 or frame.state.name != 'NOT_FINISHED' or 6 not in frame.available_actions:
+            return
+        if pixels[0].count(7) <= 2:
+            return
+        heights = []
+        for x, color, initial, goal in bars:
+            rows = [y for px, y in runs(pixels, color, 3) if px == x]
+            if rows:
+                heights.append(rows[0] - goal)
+            else:
+                # The bar can be obscured when drained. Its water surface
+                # still gives a direction in which to move it.
+                surface = next((y for y, row in enumerate(pixels[1:], 1)
+                                if row[x] == 0), gates[0][0][1] + 2)
+                heights.append(surface - 1 - goal)
+        left, middle, right = heights
+        choices = []
+        if left > 0:
+            choices.extend((gates[0][0], gates[1][0], gates[2][0]))
+        elif left < 0:
+            choices.append(gates[0][1])
+        if right < 0 or (middle > 0 and right <= 0):
+            choices.append(gates[3][0])
+        if right > 0:
+            if middle > 0:
+                choices.append(gates[2][1])
+            choices.append(gates[3][1])
+        if middle < 0:
+            choices.append(gates[2][0])
+        elif middle > 0:
+            choices.append(gates[2][1])
+        if not any(heights):
+            choices.extend((x + 1, goal) for x, _, _, goal in bars)
+        board = pixels[1:]
+        point = next((point for point in choices if point not in tried[board]), None)
+        if point is None:
+            return
+        tried[board].add(point)
+        x, y = point
+        advance(6, {'x': x, 'y': y})
+
+
 def outcome(frame, steps):
     return dict(game_id=frame.game_id, levels_completed=frame.levels_completed,
                 win_levels=frame.win_levels, state=frame.state.name, step_count=steps)
@@ -210,7 +289,18 @@ def explore(env, action_type, limit):
         observations.append(dict(event=len(events) - 1, **evidence(pixels)))
 
     if frame.game_id.startswith('vc33-') and len(pixels) == len(pixels[0]) == 64:
-        VC33Search().run(lambda: (frame, pixels), advance, restart, lambda: limit - steps)
+        current = lambda: (frame, pixels)
+        remaining = lambda: limit - steps
+        VC33Search().run(current, advance, restart, remaining)
+        if frame.levels_completed == 2:
+            search_vc33_third(current, advance, remaining)
+            return dict(**outcome(frame, steps), events=events, visible_changes=changed,
+                        observations=observations if observations[-1]['event'] == len(events) - 1 else
+                        [*observations, dict(event=len(events) - 1, **evidence(pixels))],
+                        stop_reason=('terminal' if frame.state.name != 'NOT_FINISHED' else
+                                     'step budget exhausted' if steps == limit else
+                                     'third level cleared' if frame.levels_completed >= 3 else
+                                     'third-level search stopped'))
     while steps < limit and frame.state.name == 'NOT_FINISHED' and frame.available_actions:
         advance(*explorer.choose(frame, pixels))
     if observations[-1]['event'] != len(events) - 1:
