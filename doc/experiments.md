@@ -4,7 +4,7 @@ Run these experiments from the repository root. The measurements below come from
 
 ## Optimizing a stored program
 
-In the multilingual sort experiment, `optimize` is an ordinary Lisp program built from the existing [develop](../develop.arti) and [discover](../discover.arti) forms. The experiment supplies the editor, the checks and the scoring functions.
+In the multilingual sort experiment, `optimize` is an ordinary Lisp program built from the existing [develop](../develop.arti) and [discover](../discover.arti) forms. The experiment supplies the editor, the checks and the scoring functions. The caller supplies a flat list of entries such as `[["fr" "quatre-vingts"] ["en" "eighty"] ["decimal" "80"]]`. The recorded harness groups three entries into each decoding job.
 
 ```lisp
 (defprog optimize [program]

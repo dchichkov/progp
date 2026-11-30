@@ -1,19 +1,21 @@
 # Articoder Programming Program
 
-**Non mare coquimus; saxa liquefacimus.**
+**Lisp is for processing lists. Articoder is for programming programs. Non mare coquimus; saxa liquefacimus.**
 
-*Lisp is for processing lists. Articoder is for programming programs.*
-
-Articoder is a Lisp-inspired language for systems that revise their own code as they run.
-
-Consider a program that sorts numbers written as French words, English words, or decimal numerals. It has to recognize that `quatre-vingts`, `eighty`, and `80` are equal. A naive quicksort version gives that job to 1,000 agents. They make 1,060 model calls to read 3,000 entries.
+Articoder is a Lisp-inspired language for systems that revise their own code as they run.  Consider a program that sorts numbers written as French words, English words, or decimal numerals. It has to recognize that `quatre-vingts`, `eighty`, and `80` are equal. The input, `numbers`, is a list, the naive version executes quicksort, dividing the computation among agents. They make 1,060 model calls to read 3,000 entries.
 
 ```lisp
-(quicksort jobs)
-((optimize quicksort) jobs)
+(quicksort numbers)
+((optimize quicksort) numbers)
 ```
 
-In `(optimize quicksort)`, the argument is a stored revision of the sorting program. The experiment asks a coder to edit that revision, then tests whether the child produces the same stable ordering with fewer jobs delegated to model workers. The outer call runs the winning revision on `jobs`.
+In `(optimize quicksort)`, the argument is a stored revision of the sorting program. That alternate implementation optimizes that revision, then tests whether the child produces the same stable ordering with fewer jobs delegated to model workers. The outer call runs the winning revision on the same numbers.
+
+| Phase | Model or compute | API calls | Input tokens | Cache reads | Cache writes | Output tokens |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Run the naive sort | Luna Flex, reasoning `none` | 1,060 | 1,745,236 | 1,710,720 | 31,336 | 15,896 |
+| Optimize the program | Luna Flex, reasoning `low` | 3 | 819 | 0 | 0 | 1,742 |
+| Run the optimized revision | Local CPU | 0 | 0 | 0 | 0 | 0 |
 
 `optimize` is a Lisp program built from the existing [develop](develop.arti) and [discover](discover.arti) forms:
 
@@ -26,7 +28,8 @@ In `(optimize quicksort)`, the argument is a stored revision of the sorting prog
         result (discover program [candidate] trial fresh)]
     (nth 0 result)))
 ```
-See [How the optimizer selects a revision](doc/experiments.md#optimizing-a-stored-program).
+
+See: [How the optimizer selects a revision](doc/experiments.md#optimizing-a-stored-program)
 
 
 ## Articoder — a first glimpse
