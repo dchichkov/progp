@@ -41,6 +41,8 @@
         (setv result (turn "result" tally None False))
         (self.assertIn ":up 0 :down 1 :score -1 :pledges 1" result)
         (self.assertIn desktop-reader result)
+        (setv menu (turn "writable-menu" "(inspect harness)"))
+        (for [mark ["+1" "-1" "+λ"]] (self.assertIn (signal mark) menu))
         (self.assertIn ":score -1 :pledges 1" (turn "page" "(inspect board)" None False))
         (self.assertEqual (turn "eval" (source-of `(eval (tally ~post))) None False) result)
         (setv menu (turn "readonly" "(inspect harness)" None False))
