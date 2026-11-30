@@ -222,6 +222,13 @@
     (if (isinstance start Integer) (int start) (str start)) (min (int count) 80)))
 
 (defn ask [run stage contract context]
+  (when (in stage ["test" "edit" "amend"])
+    (setv plan (.get context "milestone"))
+    (when (and (isinstance plan dict) (.get plan "needs_edit"))
+      (setv scope (.intersection (set (get plan "files")) (.get context "sources" {}))
+            missing (lfor path (get plan "needs_edit") :if (not (in path scope)) path))
+      (when missing
+        (raise (ProjectContextError (+ "Missing from pinned edit scope: " (.join ", " missing)))))))
   (when (in stage ["edit" "amend"])
     (import project_forms [named-template-guidance])
     (+= contract (named-template-guidance (.get context "sources" {}))))
@@ -516,7 +523,7 @@
 
 (defn choose-milestone [run intent files]
   (import project_forms [UnknownContextFiles])
-  (setv milestone-contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files. You can select (todo) and (guidelines) by name. Include the implementations of interfaces the acceptance test will call."
+  (setv milestone-contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files. You can select (todo) and (guidelines) by name. Include the implementations of interfaces the acceptance test will call. Optionally add (needs-edit \"path.hy\" ...) as the milestone's fourth argument to declare required tracked edit paths. This checks the selection without expanding it."
         contract (+ milestone-contract " You may instead emit the following plan reply. " (source-of interface))
         context (| intent {"tracked_files" files})
         form (ask run "plan" (+ contract " Before deciding, you may make one optional inspection: return (inspect [\"path.hy\" ...]) for source or (inspect-activity) for recent project-coder activity.") context))

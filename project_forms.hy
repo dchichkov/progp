@@ -58,6 +58,9 @@
 (defn context-paths [paths entries]
   (when (not (and (isinstance paths List) (<= 1 (len paths) 6)))
     (raise (ValueError "Select one to six tracked context files.")))
+  (_tracked-paths paths entries))
+
+(defn _tracked-paths [paths entries]
   (setv paths (list (dict.fromkeys (map literal paths)))
         tracked (set entries)
         unknown (lfor path paths :if (not (in path tracked)) path))
@@ -65,10 +68,19 @@
   paths)
 
 (defn milestone [form entries]
-  (setv [claim paths followup] (parts form 'milestone 3))
+  (setv extended (and (_tagged form 'milestone) (= (len form) 5))
+        [claim paths followup #* options] (parts form 'milestone (if extended 4 3)))
+  (when extended
+    (setv declaration (get options 0))
+    (when (not (and (_tagged declaration 'needs-edit) (> (len declaration) 1)))
+      (raise (ValueError "Expected (needs-edit path ...) with at least one tracked path.")))
+    (setv entries (set entries)))
   (when (isinstance paths List)
     (setv paths (List (gfor p paths (if (in p '((todo) (guidelines))) (String (get documents (get p 0))) p)))))
-  {"claim" (literal claim) "files" (context-paths paths entries) "next_goal" (literal followup)})
+  (setv plan {"claim" (literal claim) "files" (context-paths paths entries) "next_goal" (literal followup)})
+  (when extended
+    (setv (get plan "needs_edit") (_tracked-paths (cut declaration 1 None) entries)))
+  plan)
 
 (defn acceptance [form root]
   (setv [name source] (map literal (parts form 'acceptance 2)))
