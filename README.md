@@ -2,11 +2,32 @@
 
 **Non mare coquimus; saxa liquefacimus.**
 
-**Articoder is a Lisp-inspired program-processing program for continuously self-programming systems.** Programs, agents, repositories, executions, and development processes are first-class values in the language design.
+*Lisp is for processing lists. Articoder is for programming programs.*
 
-*Lisp is for processing lists. Articoder is for processing programs.*
+Articoder is a Lisp-inspired language for systems that revise their own code as they run.
 
-Artificial programmers are themselves programmable objects. The same coder that repairs a function can take another coder’s definition as its subject, change how it repairs functions, and test the result.
+Consider a program that sorts numbers written as French words, English words, or decimal numerals. It has to recognize that `quatre-vingts`, `eighty`, and `80` are equal. A naive quicksort version gives that job to 1,000 agents. They make 1,060 model calls to read 3,000 entries.
+
+```lisp
+(quicksort jobs)
+((optimize quicksort) jobs)
+```
+
+In `(optimize quicksort)`, the argument is a stored revision of the sorting program. The experiment asks a coder to edit that revision, then tests whether the child produces the same stable ordering with fewer jobs delegated to model workers. The outer call runs the winning revision on `jobs`.
+
+`optimize` is a Lisp program built from the existing [develop](develop.arti) and [discover](discover.arti) forms:
+
+```lisp
+(defprog optimize [program]
+  (let [candidate (develop program
+                           (fn [revision] (check-improvement program revision))
+                           (fn [revision reason] (propose-child program revision reason))
+                           3)
+        result (discover program [candidate] trial fresh)]
+    (nth 0 result)))
+```
+See [How the optimizer selects a revision](doc/experiments.md#optimizing-a-stored-program).
+
 
 ## Articoder — a first glimpse
 

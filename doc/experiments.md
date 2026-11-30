@@ -2,6 +2,26 @@
 
 Run these experiments from the repository root. The measurements below come from recorded runs. Use the fixtures to exercise selection offline.
 
+## Optimizing a stored program
+
+In the multilingual sort experiment, `optimize` is an ordinary Lisp program built from the existing [develop](../develop.arti) and [discover](../discover.arti) forms. The experiment supplies the editor, the checks and the scoring functions.
+
+```lisp
+(defprog optimize [program]
+  (let [candidate (develop program
+                           (fn [revision] (check-improvement program revision))
+                           (fn [revision reason] (propose-child program revision reason))
+                           3)
+        result (discover program [candidate] trial fresh)]
+    (nth 0 result)))
+```
+
+`develop` starts with the original revision. On 20 trial jobs, `check-improvement` checks the numeric keys, original spellings, multiplicities and order of ties. A candidate must also delegate fewer decoding jobs than its parent. When the check asks for another edit, `propose-child` receives the current source and the reason, and stores a checked child revision. The final `3` gives the loop up to three edits.
+
+`discover` compares the challenger with the original on 31 fresh jobs. An exact tie keeps the original. `(nth 0 result)` returns the winning revision, which the caller can invoke immediately or reload later.
+
+The model proposed calling the host’s `parse-integer` with the language tag and spelling of each row. The selected proposal needed one closing parenthesis before testing. On the fresh jobs the original delegated 31 decoding jobs and the child delegated zero. Reloaded from the program store, the child preserved the stable ordering of all 3,000 entries.
+
 ## Fork, evaluate and select
 
 **A massively parallel coding harness** runs that same coder on independent forks and selects the result that best meets the goal.
