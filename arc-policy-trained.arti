@@ -1,0 +1,1153 @@
+;; Active Articoder policy at the round 20 stop
+;; Stored revision 1b231cc153e2b93c5dc4e55c3437bef2a9aaff70aeeba893b413e0c82a53cf89
+(defprog arc-policy [view memory]
+  (let [g (get view "grid")
+        w (get view "width")
+        h (get view "height")
+        lev (get view "levels")
+        fresh (!= lev (lookup memory "level" -1))
+        t (if fresh 0 (lookup memory "turn" 0))
+        acts (get view "actions")
+        click (contains acts 6)
+        simple (map (fn [a] [a]) (filter (fn [a] (!= a 6)) acts))
+        clickonly (if click (not simple) False)
+        axis [[1] [2] [3] [4]]
+        axes (all (fn [a] (contains acts a)) [1 2 3 4])
+        last (if fresh [] (lookup memory "last" []))
+        prev (if fresh g (lookup memory "grid" g))
+        older (if fresh g (lookup memory "older" g))
+        at (fn [x y] (get (get g y) x))
+        inside
+          (fn
+            [p]
+            (all [(> (get p 0) 0) (< (get p 0) (- w 1)) (> (get p 1) 0) (< (get p 1) (- h 1))]))
+        changed (fn [a b] (any inside (pixel-changes a b)))
+        idle (if fresh 0 (if (changed prev g) 0 (+ 1 (lookup memory "idle" 0))))
+        brief
+          (fn
+            [a b]
+            (let [ds (pixel-changes a b)]
+              (filter inside (map (fn [i] (get ds i)) (range (min [40 (len ds)]))))))
+        box
+          (fn
+            [ps]
+            (let [xs (map (fn [p] (get p 0)) ps)
+                  ys (map (fn [p] (get p 1)) ps)]
+              [(min xs) (min ys) (max xs) (max ys)]))
+        budget (get view "probe_steps_left")
+        advanced (fn [v] (if (> (get v "levels") lev) True (= (get v "state") "WIN")))
+        offsets [[-1 -1] [0 -1] [1 -1] [-1 0] [1 0] [-1 1] [0 1] [1 1]]
+        site (fn [p q] [(+ (get p 0) (* 8 (get q 0))) (+ (get p 1) (* 8 (get q 1)))])
+        color (fn [p] (at (get p 0) (get p 1)))
+        key (fn [p q] (at (+ (get p 0) (* 2 (get q 0))) (+ (get p 1) (* 2 (get q 1)))))
+        cell (fn [p] [6 (+ 1 (get p 0)) (+ 1 (get p 1))])
+        panel-at
+          (fn
+            [p]
+            (let [x (get p 0)
+                  y (get p 1)]
+              (if
+                (all [(>= x 10) (>= y 10) (< (+ x 10) w) (< (+ y 10) h)])
+                (let [c (at x y)]
+                  (if
+                    (all
+                      [(contains [8 12] c)
+                       (= (at (+ x 1) y) c)
+                       (= (at x (+ y 1)) c)
+                       (= (at (+ x 1) (+ y 1)) c)
+                       (contains [0 2] (at (- x 1) y))
+                       (contains [0 2] (at (+ x 2) y))
+                       (contains [0 2] (at x (- y 1)))
+                       (= (at (- x 4) y) 4)
+                       (= (at (+ x 4) y) 4)
+                       (= (at x (- y 4)) 4)
+                       (= (at x (+ y 4)) 4)])
+                    (all
+                      (fn
+                        [q]
+                        (all
+                          [(contains [0 2] (key p q)) (contains [8 9 12] (color (site p q)))]))
+                      offsets)
+                    False))
+                False)))
+        findpanels
+          (fn [c] (let [ps (points g c)] (if (<= (len ps) 1800) (filter panel-at ps) [])))
+        savedpanels (if fresh [] (lookup memory "panels" []))
+        panels
+          (if
+            clickonly
+            (if
+              savedpanels
+              (filter panel-at savedpanels)
+              (if
+                (all [(< t 2) (> (fuel-left) 350000)])
+                (let [a (findpanels 8)
+                      b (findpanels 12)
+                      n (len a)]
+                  (map (fn [i] (if (< i n) (get a i) (get b (- i n)))) (range (+ n (len b)))))
+                []))
+            [])
+        dual
+          (if
+            panels
+            (if
+              (lookup (if fresh (put memory "dual" False) memory) "dual" False)
+              True
+              (any
+                (fn [p] (any (fn [q] (= (color (site p q)) (- 20 (color p)))) offsets))
+                panels))
+            False)
+        edits
+          (fn
+            [p]
+            (map
+              (fn [q] (cell (site p q)))
+              (filter
+                (fn
+                  [q]
+                  (let [s (site p q)
+                        c (color s)
+                        want (if (= (key p q) 0) (color p) (if dual (- 20 (color p)) 9))]
+                    (if
+                      (contains panels s)
+                      False
+                      (if
+                        dual
+                        (if
+                          (contains [8 12] c)
+                          (if
+                            (!= c want)
+                            (all
+                              (fn
+                                [b]
+                                (let [dx (- (get s 0) (get b 0))
+                                      dy (- (get s 1) (get b 1))]
+                                  (if
+                                    (all
+                                      [(<= (abs dx) 8)
+                                       (<= (abs dy) 8)
+                                       (= (% dx 8) 0)
+                                       (= (% dy 8) 0)])
+                                    (=
+                                      want
+                                      (if
+                                        (= (key b [(// dx 8) (// dy 8)]) 0)
+                                        (color b)
+                                        (- 20 (color b))))
+                                    True)))
+                              panels)
+                            False)
+                          False)
+                        (!= c want)))))
+                offsets)))
+        pending (if (<= (len panels) 10) (filter (fn [ms] ms) (map edits panels)) [])
+        panelmove
+          (if
+            panels
+            (if
+              (< idle 3)
+              (if
+                pending
+                (let [ms (get pending 0)] (get ms (% idle (len ms))))
+                (if dual [] (cell (get panels (% (+ t idle) (len panels))))))
+              [])
+            [])
+        caps (if axes (if click [] (points g 12)) [])
+        cap (if (= (len caps) 10) (box caps) [])
+        body
+          (if
+            cap
+            (let [x (get cap 0)
+                  y (get cap 1)]
+              (if
+                (all [(= (- (get cap 2) x) 4) (= (- (get cap 3) y) 1) (< (+ y 4) h)])
+                (if
+                  (all (fn [i] (= (at (+ x (% i 5)) (+ (+ y 2) (// i 5))) 9)) (range 15))
+                  [x y]
+                  [])
+                []))
+            [])
+        tokenraw (if body (points g 0) [])
+        token
+          (let [visible (if (<= (len tokenraw) 12) (filter inside tokenraw) [])
+                committed
+                  (if
+                    fresh
+                    False
+                    (if (= (lookup memory "route-stage" 0) 2) (lookup memory "route" []) False))]
+            (if committed [] visible))
+        stage (if token 1 2)
+        oldstage (if fresh 0 (lookup memory "route-stage" 0))
+        oldroute (if fresh [] (lookup memory "route" []))
+        build (if body (all [(!= stage oldstage) (> (fuel-left) 800000)]) False)
+        route
+          (if
+            build
+            (let [sx (get body 0)
+                  sy (get body 1)
+                  ox (% sx 5)
+                  oy (% sy 5)
+                  nx (// (- w ox) 5)
+                  ny (// (- (- h 4) oy) 5)
+                  ids (range (* nx ny))
+                  tx (fn [i] (+ ox (* 5 (% i nx))))
+                  ty (fn [i] (+ oy (* 5 (// i nx))))
+                  start (+ (// sx 5) (* nx (// sy 5)))
+                  ink
+                    (if
+                      token
+                      []
+                      (filter
+                        (fn [p] (if (>= (get p 0) 5) (< (get p 1) (- h 12)) False))
+                        (points g 9)))
+                  top (if ink (min (map (fn [p] (get p 1)) ink)) -10)
+                  motif (filter (fn [p] (< (get p 1) (+ top 4))) ink)
+                  goal
+                    (if token (box token) (if motif (if (<= (len motif) 16) (box motif) []) []))
+                  targets
+                    (if
+                      goal
+                      (filter
+                        (fn
+                          [i]
+                          (let [x (tx i)
+                                y (ty i)]
+                            (all
+                              [(>= (get goal 0) x)
+                               (< (get goal 2) (+ x 5))
+                               (>= (get goal 1) y)
+                               (< (get goal 3) (+ y 5))])))
+                        ids)
+                      [])]
+              (if
+                (= (len targets) 1)
+                (let [end (get targets 0)
+                      ex (tx end)
+                      ey (ty end)
+                      open
+                        (map
+                          (fn
+                            [i]
+                            (let [x (tx i)
+                                  y (ty i)]
+                              (if
+                                (= i start)
+                                True
+                                (if
+                                  (> x 3)
+                                  (all
+                                    (fn
+                                      [j]
+                                      (let [a (+ x (% j 5))
+                                            b (+ y (// j 5))
+                                            c (at a b)]
+                                        (if
+                                          (contains [0 1 3] c)
+                                          True
+                                          (if
+                                            token
+                                            False
+                                            (if
+                                              (contains [5 9] c)
+                                              (all
+                                                [(>= a (- ex 2))
+                                                 (<= a (+ ex 6))
+                                                 (>= b (- ey 2))
+                                                 (<= b (+ ey 6))])
+                                              False)))))
+                                    (range 25))
+                                  False))))
+                          ids)
+                      ns
+                        (map
+                          (fn
+                            [i]
+                            (if
+                              (get open i)
+                              (filter
+                                (fn
+                                  [j]
+                                  (if
+                                    (all [(>= j 0) (< j (len ids))])
+                                    (if (<= (abs (- (% i nx) (% j nx))) 1) (get open j) False)
+                                    False))
+                                [(- i nx) (+ i nx) (- i 1) (+ i 1)])
+                              []))
+                          ids)
+                      seed (map (fn [i] (if (= i end) 0 999)) ids)
+                      relax
+                        (fn
+                          [ds]
+                          (map
+                            (fn
+                              [i]
+                              (let [d (get ds i)
+                                    js (get ns i)]
+                                (if
+                                  (< d 999)
+                                  d
+                                  (if
+                                    js
+                                    (min [999 (+ 1 (min (map (fn [j] (get ds j)) js)))])
+                                    999))))
+                            ids))
+                      twice (fn [ds] (relax (relax ds)))
+                      four (fn [ds] (twice (twice ds)))
+                      eight (fn [ds] (four (four ds)))
+                      ds (eight (eight (eight seed)))]
+                  (if (contains ids start) (if (< (get ds start) 999) [ox oy nx ds] []) []))
+                []))
+            oldroute)
+        mazemove
+          (if
+            route
+            (if
+              body
+              (if
+                (< idle 2)
+                (let [x (get body 0)
+                      y (get body 1)
+                      nx (get route 2)
+                      ds (get route 3)
+                      i (+ (// x 5) (* nx (// y 5)))
+                      ns [(- i nx) (+ i nx) (- i 1) (+ i 1)]
+                      opts
+                        (if
+                          (all
+                            [(= (% x 5) (get route 0)) (= (% y 5) (get route 1)) (< i (len ds))])
+                          (filter
+                            (fn
+                              [k]
+                              (let [j (get ns k)]
+                                (if
+                                  (all
+                                    [(>= j 0) (< j (len ds)) (<= (abs (- (% i nx) (% j nx))) 1)])
+                                  (if
+                                    (< (get ds j) (get ds i))
+                                    (if (> idle 0) (!= last (get axis k)) True)
+                                    False)
+                                  False)))
+                            (range 4))
+                          [])]
+                  (if opts (get axis (get opts 0)) []))
+                [])
+              [])
+            [])
+        shape-for
+          (fn [gg c n] (let [ps (points gg c)] (if (<= (len ps) n) (filter inside ps) [])))
+        shape (if axes (if mazemove [] (shape-for g 4 180)) [])
+        oldgoal (if fresh [] (lookup memory "goal" []))
+        target (if oldgoal [] (if (>= (len shape) 9) (shape-for g 11 250) []))
+        sb (if shape (box shape) [])
+        goal
+          (if
+            oldgoal
+            oldgoal
+            (if
+              (all [(>= (len shape) 9) (= (len shape) (len target))])
+              (let [b (box target)
+                    dx (- (get b 0) (get sb 0))
+                    dy (- (get b 1) (get sb 1))]
+                (if
+                  (all [(= (+ dx (get sb 2)) (get b 2)) (= (+ dy (get sb 3)) (get b 3))])
+                  (if (all (fn [p] (= (at (+ dx (get p 0)) (+ dy (get p 1))) 11)) shape) b [])
+                  []))
+              []))
+        match (if goal (if sb True False) False)
+        oldcal (if fresh [] (lookup memory "cal" []))
+        calibrate
+          (if match (if oldcal False (all [(>= budget 4) (> (fuel-left) 100000)])) False)
+        cal
+          (if
+            calibrate
+            (map-checked
+              (fn
+                [m]
+                (let [r (probe [m])
+                      v (if r (get r 0) view)
+                      qs (shape-for (get v "grid") 4 180)]
+                  (if
+                    (advanced v)
+                    [0 0 True]
+                    (if
+                      (= (len qs) (len shape))
+                      (let [b (box qs)]
+                        [(- (get b 0) (get sb 0)) (- (get b 1) (get sb 1)) False])
+                      [0 0 False]))))
+              axis)
+            oldcal)
+        dx (if match (- (get goal 0) (get sb 0)) 0)
+        dy (if match (- (get goal 1) (get sb 1)) 0)
+        dist (+ (abs dx) (abs dy))
+        ranks
+          (if
+            match
+            (sort
+              (map
+                (fn
+                  [i]
+                  (let [c (get cal i)
+                        cost (+ (abs (- dx (get c 0))) (abs (- dy (get c 1))))]
+                    [(if
+                       (get c 2)
+                       -1
+                       (if (if (> idle 0) (= last (get axis i)) False) dist cost))
+                     i]))
+                (range (len cal))))
+            [])
+        align
+          (if ranks (let [p (get ranks 0)] (if (< (get p 0) dist) (get axis (get p 1)) [])) [])
+        direct
+          (let [palette-side (fn [x] (all [(= (at x 0) 9) (= (at x 4) 8) (= (at x 8) 12)]))
+                palette-board
+                  (if
+                    clickonly
+                    (if
+                      (all [(>= w 20) (>= h 20) (> (fuel-left) 230000)])
+                      (if (palette-side (- w 1)) True (palette-side 0))
+                      False)
+                    False)
+                constraint-move
+                  (if
+                    palette-board
+                    (let [zeros (points g 0)
+                          twos (points g 2)
+                          clue-at
+                            (fn
+                              [p]
+                              (let [x (get p 0)
+                                    y (get p 1)]
+                                (if
+                                  (all [(>= x 8) (>= y 8) (< (+ x 9) w) (< (+ y 9) h)])
+                                  (let [c (color p)]
+                                    (if
+                                      (all
+                                        [(contains [9 8 12] c)
+                                         (= c (at (+ x 1) y))
+                                         (= c (at x (+ y 1)))
+                                         (= c (at (+ x 1) (+ y 1)))
+                                         (= (at (- x 4) y) 4)
+                                         (= (at (+ x 4) y) 4)
+                                         (= (at x (- y 4)) 4)
+                                         (= (at x (+ y 4)) 4)])
+                                      (all
+                                        (fn
+                                          [q]
+                                          (let [a (+ x (* 2 (get q 0)))
+                                                b (+ y (* 2 (get q 1)))
+                                                k (at a b)]
+                                            (all
+                                              [(contains [0 2] k)
+                                               (= k (at (+ a 1) b))
+                                               (= k (at a (+ b 1)))
+                                               (= k (at (+ a 1) (+ b 1)))
+                                               (contains [9 8 12] (color (site p q)))])))
+                                        offsets)
+                                      False))
+                                  False)))
+                          nz (len zeros)
+                          count-keys (+ nz (len twos))
+                          clues
+                            (if
+                              (<= count-keys 300)
+                              (filter
+                                clue-at
+                                (map
+                                  (fn
+                                    [i]
+                                    (let [q (if (< i nz) (get zeros i) (get twos (- i nz)))]
+                                      [(+ (get q 0) 2) (get q 1)]))
+                                  (range count-keys)))
+                              [])
+                          count-clues (len clues)]
+                      (if
+                        (all [(> count-clues 0) (<= count-clues 7)])
+                        (let [fits
+                                (fn
+                                  [s c]
+                                  (all
+                                    (fn
+                                      [p]
+                                      (let [a (- (get s 0) (get p 0))
+                                            b (- (get s 1) (get p 1))]
+                                        (if
+                                          (all
+                                            [(<= (abs a) 8)
+                                             (<= (abs b) 8)
+                                             (= (% a 8) 0)
+                                             (= (% b 8) 0)])
+                                          (if
+                                            (= (key p [(// a 8) (// b 8)]) 0)
+                                            (= c (color p))
+                                            (!= c (color p)))
+                                          True)))
+                                    clues))
+                              sites
+                                (map
+                                  (fn [i] (site (get clues (// i 8)) (get offsets (% i 8))))
+                                  (range (* 8 count-clues)))
+                              repairs
+                                (filter
+                                  (fn
+                                    [s]
+                                    (if
+                                      (contains clues s)
+                                      False
+                                      (if
+                                        (fits s (color s))
+                                        False
+                                        (any (fn [c] (fits s c)) [9 8 12]))))
+                                  sites)]
+                          (if
+                            repairs
+                            (if (< idle 3) (cell (get repairs (% idle (len repairs)))) [])
+                            []))
+                        []))
+                    [])]
+            (if
+              constraint-move
+              constraint-move
+              (if
+                panelmove
+                panelmove
+                (if
+                  mazemove
+                  mazemove
+                  (if
+                    align
+                    align
+                    (let [binary-move
+                            (if
+                              clickonly
+                              (if
+                                (all [(< idle 3) (> (fuel-left) 250000)])
+                                (let [marks (points g 6)
+                                      ink2 (points g 2)]
+                                  (if
+                                    (all
+                                      [(>= (len marks) 8)
+                                       (<= (len marks) 256)
+                                       (<= (len ink2) 160)])
+                                    (let [solid
+                                            (fn
+                                              [x y c]
+                                              (all
+                                                [(= (at x y) c)
+                                                 (= (at (+ x 1) y) c)
+                                                 (= (at x (+ y 1)) c)
+                                                 (= (at (+ x 1) (+ y 1)) c)]))
+                                          tiles
+                                            (map
+                                              (fn [p] [(get p 0) (+ (get p 1) 2)])
+                                              (filter
+                                                (fn
+                                                  [p]
+                                                  (let [x (get p 0)
+                                                        y (get p 1)]
+                                                    (if
+                                                      (all
+                                                        [(> x 0)
+                                                         (> y 0)
+                                                         (< (+ x 1) w)
+                                                         (< (+ y 3) h)])
+                                                      (if
+                                                        (all
+                                                          [(!= (at (- x 1) y) 6)
+                                                           (!= (at x (- y 1)) 6)])
+                                                        (if
+                                                          (solid x y 6)
+                                                          (let [c (at x (+ y 2))]
+                                                            (if
+                                                              (contains [11 14] c)
+                                                              (solid x (+ y 2) c)
+                                                              False))
+                                                          False)
+                                                        False)
+                                                      False)))
+                                                marks))
+                                          seeds2
+                                            (filter
+                                              (fn
+                                                [p]
+                                                (let [x (get p 0)
+                                                      y (get p 1)]
+                                                  (if
+                                                    (all
+                                                      [(> x 0)
+                                                       (> y 0)
+                                                       (< (+ x 1) w)
+                                                       (< (+ y 1) h)])
+                                                    (if
+                                                      (all
+                                                        [(!= (at (- x 1) y) 2)
+                                                         (!= (at x (- y 1)) 2)])
+                                                      (solid x y 2)
+                                                      False)
+                                                    False)))
+                                              ink2)
+                                          rawclues
+                                            (map
+                                              (fn
+                                                [i]
+                                                (let [p (get seeds2 (// i 8))
+                                                      j (% i 8)
+                                                      q (get offsets j)]
+                                                  [(- (get p 0) (* 2 (get q 0)))
+                                                   (- (get p 1) (* 2 (get q 1)))
+                                                   j]))
+                                              (range (* 8 (len seeds2))))
+                                          binary-clues
+                                            (map
+                                              (fn [r] [(get r 0) (get r 1)])
+                                              (filter
+                                                (fn
+                                                  [r]
+                                                  (let [x (get r 0)
+                                                        y (get r 1)
+                                                        p [x y]]
+                                                    (if
+                                                      (all
+                                                        [(>= x 2)
+                                                         (>= y 2)
+                                                         (< (+ x 3) w)
+                                                         (< (+ y 3) h)])
+                                                      (let [c (color p)]
+                                                        (if
+                                                          (contains [11 14] c)
+                                                          (if
+                                                            (solid x y c)
+                                                            (if
+                                                              (contains tiles p)
+                                                              False
+                                                              (if
+                                                                (any
+                                                                  (fn
+                                                                    [i]
+                                                                    (=
+                                                                      (key p (get offsets i))
+                                                                      2))
+                                                                  (range (get r 2)))
+                                                                False
+                                                                (all
+                                                                  (fn
+                                                                    [q]
+                                                                    (let [a
+                                                                            (+
+                                                                              x
+                                                                              (* 2 (get q 0)))
+                                                                          b
+                                                                            (+
+                                                                              y
+                                                                              (* 2 (get q 1)))
+                                                                          k (at a b)]
+                                                                      (if
+                                                                        (contains [0 2 3] k)
+                                                                        (if
+                                                                          (solid a b k)
+                                                                          (if
+                                                                            (= k 3)
+                                                                            True
+                                                                            (contains
+                                                                              tiles
+                                                                              (site p q)))
+                                                                          False)
+                                                                        False)))
+                                                                  offsets)))
+                                                            False)
+                                                          False))
+                                                      False)))
+                                                rawclues))
+                                          nc2 (len binary-clues)]
+                                      (if
+                                        (all [(> nc2 0) (<= nc2 12)])
+                                        (let [repairs2
+                                                (filter
+                                                  (fn
+                                                    [s]
+                                                    (let [c (color s)
+                                                          votes
+                                                            (map
+                                                              (fn
+                                                                [p]
+                                                                (let [dx2
+                                                                        (- (get s 0) (get p 0))
+                                                                      dy2
+                                                                        (- (get s 1) (get p 1))]
+                                                                  (if
+                                                                    (all
+                                                                      [(<= (abs dx2) 8)
+                                                                       (<= (abs dy2) 8)
+                                                                       (= (% dx2 8) 0)
+                                                                       (= (% dy2 8) 0)])
+                                                                    (let [k
+                                                                            (key
+                                                                              p
+                                                                              [(// dx2 8)
+                                                                               (// dy2 8)])]
+                                                                      (if
+                                                                        (= k 0)
+                                                                        (color p)
+                                                                        (if
+                                                                          (= k 2)
+                                                                          (- 25 (color p))
+                                                                          -1)))
+                                                                    -1)))
+                                                              binary-clues)]
+                                                      (if
+                                                        (contains votes (- 25 c))
+                                                        (not (contains votes c))
+                                                        False)))
+                                                  tiles)]
+                                          (if
+                                            repairs2
+                                            (cell (get repairs2 (% idle (len repairs2))))
+                                            []))
+                                        []))
+                                    []))
+                                [])
+                              [])]
+                      (if
+                        binary-move
+                        binary-move
+                        (if
+                          (if clickonly (if (< idle 3) (> (fuel-left) 300000) False) False)
+                          (let [ink (points g 2)
+                                seeds
+                                  (if
+                                    (<= (len ink) 256)
+                                    (filter
+                                      (fn
+                                        [p]
+                                        (all [(= (% (get p 0) 2) 0) (= (% (get p 1) 2) 0)]))
+                                      ink)
+                                    [])
+                                candidates
+                                  (map
+                                    (fn
+                                      [i]
+                                      (let [p (get seeds (// i 8))
+                                            j (% i 8)
+                                            q (get offsets j)]
+                                        [(- (get p 0) (* 2 (get q 0)))
+                                         (- (get p 1) (* 2 (get q 1)))
+                                         j]))
+                                    (range (* 8 (len seeds))))
+                                clues
+                                  (map
+                                    (fn [r] [(get r 0) (get r 1)])
+                                    (filter
+                                      (fn
+                                        [r]
+                                        (let [x (get r 0)
+                                              y (get r 1)
+                                              p [x y]]
+                                          (if
+                                            (all
+                                              [(>= x 2) (>= y 2) (< (+ x 3) w) (< (+ y 3) h)])
+                                            (let [c (color p)]
+                                              (if
+                                                (all
+                                                  [(contains [14 15] c)
+                                                   (= c (at (+ x 1) y))
+                                                   (= c (at x (+ y 1)))
+                                                   (= c (at (+ x 1) (+ y 1)))])
+                                                (if
+                                                  (any
+                                                    (fn [j] (= (key p (get offsets j)) 2))
+                                                    (range (get r 2)))
+                                                  False
+                                                  (all
+                                                    (fn
+                                                      [q]
+                                                      (let [a (+ x (* 2 (get q 0)))
+                                                            b (+ y (* 2 (get q 1)))
+                                                            k (at a b)]
+                                                        (all
+                                                          [(contains [0 2 3] k)
+                                                           (= k (at (+ a 1) b))
+                                                           (= k (at a (+ b 1)))
+                                                           (= k (at (+ a 1) (+ b 1)))])))
+                                                    offsets))
+                                                False))
+                                            False)))
+                                      candidates))
+                                nc (len clues)]
+                            (if
+                              (all [(> nc 0) (<= nc 10)])
+                              (let [sites
+                                      (map
+                                        (fn
+                                          [i]
+                                          (site (get clues (// i 8)) (get offsets (% i 8))))
+                                        (range (* 8 nc)))
+                                    desire
+                                      (fn
+                                        [s p]
+                                        (let [dx (- (get s 0) (get p 0))
+                                              dy (- (get s 1) (get p 1))]
+                                          (if
+                                            (all
+                                              [(<= (abs dx) 8)
+                                               (<= (abs dy) 8)
+                                               (= (% dx 8) 0)
+                                               (= (% dy 8) 0)])
+                                            (let [k (key p [(// dx 8) (// dy 8)])]
+                                              (if
+                                                (= k 0)
+                                                (color p)
+                                                (if (= k 2) (- 29 (color p)) -1)))
+                                            -1)))
+                                    repairs
+                                      (filter
+                                        (fn
+                                          [s]
+                                          (if
+                                            (if (inside s) (not (contains clues s)) False)
+                                            (let [c (color s)]
+                                              (if
+                                                (contains [14 15] c)
+                                                (let [votes (map (fn [p] (desire s p)) clues)]
+                                                  (if
+                                                    (contains votes (- 29 c))
+                                                    (not (contains votes c))
+                                                    False))
+                                                False))
+                                            False))
+                                        sites)]
+                                (if repairs (cell (get repairs (% idle (len repairs)))) []))
+                              []))
+                          []))))))))
+        legal
+          (fn
+            [m]
+            (if
+              (vector? m)
+              (if
+                (= (len m) 1)
+                (if (= (get m 0) 6) False (contains acts (get m 0)))
+                (if
+                  (= (len m) 3)
+                  (all
+                    [click
+                     (= (get m 0) 6)
+                     (contains (range w) (get m 1))
+                     (contains (range h) (get m 2))])
+                  False))
+              False))
+        valid
+          (fn
+            [p]
+            (if
+              (vector? p)
+              (if (all [(> (len p) 0) (<= (len p) 32)]) (all legal p) False)
+              False))
+        queue (if fresh [] (lookup memory "queue" []))
+        cursor (if fresh 0 (lookup memory "cursor" 0))
+        queued
+          (if
+            direct
+            False
+            (if (< cursor (len queue)) (if (< idle 2) (legal (get queue cursor)) False) False))
+        need (if direct False (not queued))
+        edge-at
+          (fn
+            [p]
+            (let [x (get p 0)
+                  y (get p 1)]
+              (if
+                (all [(> y 0) (< (+ y 3) h) (contains [0 (- w 4)] x) (>= (- w 4) 0)])
+                (all
+                  [(= (at (+ x 3) y) 9)
+                   (= (at x (+ y 3)) 9)
+                   (= (at (+ x 3) (+ y 3)) 9)
+                   (!= (at x (- y 1)) 9)])
+                False)))
+        oldedge (if fresh [] (lookup memory "edges" []))
+        edgepoints (if need (if clickonly (if oldedge [] (points g 9)) []) [])
+        edges (if oldedge oldedge (if (<= (len edgepoints) 160) (filter edge-at edgepoints) []))
+        edgemoves (map cell edges)
+        er (if fresh 0 (lookup memory "edgeclock" 0))
+        ei0 (if fresh 0 (lookup memory "edgeidx" 0))
+        switch (if (> er 0) (if (> idle 0) True (>= er (if (<= (len edges) 2) 5 3))) False)
+        ei (if switch (+ ei0 1) ei0)
+        edge
+          (if
+            edgemoves
+            (let [steer
+                    (if
+                      (all
+                        [(>= (len edgemoves) 3)
+                         (<= (len edgemoves) 8)
+                         (>= budget (len edgemoves))
+                         (> (fuel-left) 260000)])
+                      (let [amber (points g 14)
+                            blue (points g 11)
+                            marker (if (all [(>= (len amber) 8) (<= (len amber) 40)]) 14 11)
+                            ps (if (= marker 14) amber blue)
+                            measure
+                              (fn
+                                [qs split]
+                                (let [a (filter (fn [p] (<= (get p 1) split)) qs)
+                                      b (filter (fn [p] (> (get p 1) split)) qs)]
+                                  (if
+                                    (all [(>= (len a) 4) (>= (len b) 4)])
+                                    (let [aa (box a)
+                                          bb (box b)]
+                                      (if
+                                        (>= (- (get bb 1) (get aa 3)) 5)
+                                        (abs
+                                          (-
+                                            (+ (get aa 0) (get aa 2))
+                                            (+ (get bb 0) (get bb 2))))
+                                        -1))
+                                    -1)))]
+                        (if
+                          (all [(>= (len ps) 8) (<= (len ps) 40)])
+                          (let [bb (box ps)
+                                split (// (+ (get bb 1) (get bb 3)) 2)
+                                gap (measure ps split)
+                                oldgap (if fresh -1 (measure (points prev marker) split))]
+                            (if
+                              (> gap 0)
+                              (if
+                                (if (> oldgap gap) (not (contains edgemoves last)) True)
+                                (let [ranked
+                                        (sort
+                                          (map-checked
+                                            (fn
+                                              [i]
+                                              (let [r (probe [(get edgemoves i)])]
+                                                (if
+                                                  r
+                                                  (let [v (get r 0)]
+                                                    (if
+                                                      (advanced v)
+                                                      [-100 i]
+                                                      (if
+                                                        (= (get v "state") "GAME_OVER")
+                                                        [gap i]
+                                                        (let [qs (points (get v "grid") marker)
+                                                              d
+                                                                (if
+                                                                  (= (len qs) (len ps))
+                                                                  (measure qs split)
+                                                                  -1)]
+                                                          [(if (< d 0) gap d) i]))))
+                                                  [gap i])))
+                                            (range (len edgemoves))))
+                                      best-edge (get ranked 0)]
+                                  (if
+                                    (< (get best-edge 0) gap)
+                                    (get edgemoves (get best-edge 1))
+                                    []))
+                                [])
+                              []))
+                          []))
+                      [])]
+              (if
+                steer
+                steer
+                (let [nedge (len edgemoves)
+                      ordinary (get edgemoves (- (- nedge 1) (% ei nedge)))
+                      marks
+                        (if
+                          (> nedge 2)
+                          (let [amber (points g 14)
+                                blue (points g 11)]
+                            (if
+                              (all [(>= (len amber) 8) (<= (len amber) 40)])
+                              [14 amber]
+                              (if (all [(>= (len blue) 8) (<= (len blue) 40)]) [11 blue] [])))
+                          [])]
+                  (if
+                    marks
+                    (let [ps (get marks 1)
+                          bounds (box ps)
+                          split (// (+ (get bounds 1) (get bounds 3)) 2)
+                          gap
+                            (fn
+                              [qs]
+                              (if
+                                (all [(>= (len qs) 8) (<= (len qs) 40)])
+                                (let [upper (filter (fn [p] (<= (get p 1) split)) qs)
+                                      lower (filter (fn [p] (> (get p 1) split)) qs)]
+                                  (if
+                                    (all [(>= (len upper) 4) (>= (len lower) 4)])
+                                    (let [a (box upper)
+                                          b (box lower)]
+                                      (if
+                                        (>= (- (get b 1) (get a 3)) 5)
+                                        (abs
+                                          (- (+ (get a 0) (get a 2)) (+ (get b 0) (get b 2))))
+                                        -1))
+                                    -1))
+                                -1))
+                          nowgap (gap ps)
+                          lastids (filter (fn [i] (= last (get edgemoves i))) (range nedge))]
+                      (if
+                        (all [(>= nowgap 0) lastids])
+                        (let [oldgap (gap (points prev (get marks 0)))]
+                          (if
+                            (if
+                              (> oldgap nowgap)
+                              True
+                              (if (= nowgap oldgap) (if (= nowgap 0) (= idle 0) False) False))
+                            last
+                            (get edgemoves (% (+ (- (get lastids 0) 1) nedge) nedge))))
+                        ordinary))
+                    ordinary))))
+            [])
+        scan (% (+ 31 (* t 103)) (* w h))
+        scatter [6 (% scan w) (// scan w)]
+        anchor
+          (fn
+            [c]
+            (let [ps (points g c)
+                  n (len ps)]
+              (if
+                (> n 0)
+                (let [a (get ps (// n 2))
+                      b (get ps (// n 4))
+                      z (get ps (// (* n 3) 4))]
+                  [(if (> n 640) (+ n 2000) n)
+                   [6 (get a 0) (get a 1)]
+                   [6 (get b 0) (get b 1)]
+                   [6 (get z 0) (get z 1)]])
+                [])))
+        anchors
+          (if
+            need
+            (if
+              click
+              (if
+                edge
+                []
+                (if (> (fuel-left) 45000) (sort (filter (fn [a] a) (map anchor (range 16)))) []))
+              [])
+            [])
+        n (len anchors)
+        clicks
+          (if
+            edgemoves
+            edgemoves
+            (if
+              anchors
+              (map
+                (fn [k] (let [j (+ t k)] (get (get anchors (% j n)) (+ 1 (% (// j n) 3)))))
+                (range (min [n 5])))
+              [scatter]))
+        options (if need (if click (if simple (append simple (get clicks 0)) clicks) simple) [])
+        calls (lookup memory "calls" 0)
+        asked (if fresh -12 (lookup memory "asked" -12))
+        ask
+          (if
+            need
+            (all
+              [(> (fuel-left) 550000)
+               (> (get view "workers_left") 0)
+               (< calls 6)
+               (>= (- t asked) 9)
+               (if edge (>= t 6) True)])
+            False)
+        left (if calibrate (- budget 4) budget)
+        test
+          (if
+            options
+            (if
+              (all [(>= left (len options)) (> (fuel-left) 100000)])
+              (if edge (if fresh True ask) (if (< t 2) True ask))
+              False)
+            False)
+        trials
+          (if
+            test
+            (map-checked
+              (fn
+                [m]
+                (if
+                  (> (fuel-left) 60000)
+                  (let [r (probe [m])
+                        v (if r (get r 0) view)
+                        ng (get v "grid")
+                        st (get v "state")
+                        score
+                          (if
+                            (advanced v)
+                            -100
+                            (if
+                              (= st "GAME_OVER")
+                              100
+                              (if (changed g ng) (if fresh 0 (if (changed older ng) 0 30)) 50)))]
+                    [m score (brief g ng)])
+                  [m 100 []]))
+              options)
+            [])
+        order
+          (sort
+            (map
+              (fn [i] [(get (get trials i) 1) (% (+ t i) (len trials)) i])
+              (range (len trials))))
+        best (if order (get order 0) [100 0 0])
+        instant (< (get best 0) 0)
+        wm
+          (put
+            (put
+              (put (put (put memory "last_move" last) "idle" idle) "trials" trials)
+              "live_changes"
+              (brief prev g))
+            "grid"
+            prev)
+        cached
+          (if
+            (all [fresh need (not instant) (not edge) (> (fuel-left) 550000)])
+            (skill "visual-solver")
+            None)
+        reuse (if cached (try-worker cached view wm) None)
+        usecache (valid reuse)
+        hire (all [ask (not instant) (not usecache) (> (fuel-left) 550000)])
+        team
+          (if
+            hire
+            (delegate
+              [["visual-solver"
+                "Write one complete checked defprog, preferably under 700 source tokens, returning [] or up to 12 legal move vectors. No effects. Solve a short subgoal from measured geometry and movement evidence. Never key on level number or fixed coordinates. Separate border timers from playfield changes; use points, not whole-grid Lisp scans. Use lookup with a default, binary arithmetic, min/max of vectors, and only listed primitives. Close all delimiters."
+                [last idle (brief prev g) trials queue cursor edgemoves]]])
+            [])
+        worker (if team (get team 0) None)
+        proposal (if usecache reuse (if worker (try-worker worker view wm) None))
+        accepted (valid proposal)
+        plan (if accepted proposal (if queued queue []))
+        pi (if accepted 0 cursor)
+        walk (if simple (get simple (% (+ (// t 3) (// t 11)) (len simple))) [])
+        explore
+          (if
+            click
+            (if
+              simple
+              (if (= (% t 4) 0) (get clicks 0) walk)
+              (if (= (% t 7) 6) scatter (get clicks 0)))
+            walk)
+        fallback (if edge edge (if (< (get best 0) 30) (get options (get best 2)) explore))
+        move
+          (if
+            instant
+            (get options (get best 2))
+            (if direct direct (if plan (get plan pi) fallback)))
+        m1 (put (put (put memory "level" lev) "turn" (+ t 1)) "idle" idle)
+        m2 (put (put (put m1 "grid" g) "older" prev) "last" move)
+        m3 (put (put (put (put m2 "goal" goal) "cal" cal) "route" route) "panels" panels)
+        m4 (put (put m3 "calls" (if hire (+ calls 1) calls)) "asked" (if hire t asked))
+        m5
+          (put
+            (put m4 "queue" (if instant [] plan))
+            "cursor"
+            (if instant 0 (if plan (+ pi 1) 0)))
+        m6
+          (put
+            (put (put m5 "edges" edges) "edgeidx" ei)
+            "edgeclock"
+            (if edge (if (= edge move) (if switch 1 (+ er 1)) 0) 0))
+        m7 (put (put m6 "route-stage" (if build stage oldstage)) "dual" dual)]
+    (do
+      (if accepted (if worker (remember-skill "visual-solver" worker) None) None)
+      (if move [move m7] None))))
