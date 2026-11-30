@@ -342,6 +342,81 @@ def explore(env, action_type, limit):
                 if action not in frame.available_actions:
                     break
                 advance(action, {})
+            if frame.levels_completed == 2 and frame.state.name == 'NOT_FINISHED':
+                def tiles(color):
+                    return {(x, y) for y in range(21) for x in range(21)
+                            if pixels[3*y][3*x] == color}
+
+                def bounds_origin(cells):
+                    return min(x for x, _ in cells), min(y for _, y in cells)
+
+                def live_third():
+                    return (steps < limit and frame.levels_completed == 2
+                            and frame.state.name == 'NOT_FINISHED')
+
+                def move_third(action):
+                    if not live_third() or action not in frame.available_actions:
+                        return False
+                    advance(action, {})
+                    return True
+
+                blue, gray = tiles(11), tiles(5)
+                pieces = [{(x, y) for x, y in gray if (x < 10) == left}
+                          for left in (True, False)]
+                if blue and all(pieces):
+                    # The two blue layouts mirror each other vertically.
+                    # The gray silhouettes fit the lower layout in their
+                    # original orientation; the upper one is their reflection.
+                    axis = (min(y for _, y in blue) + max(y for _, y in blue)) // 2
+                    lower = {(x, y) for x, y in blue if y > axis}
+                    while live_third():
+                        rail = tiles(10)
+                        if not rail:
+                            break
+                        row = max(range(21), key=lambda y: sum(ry == y for _, ry in rail))
+                        if row == axis:
+                            break
+                        if not move_third(1 if row > axis else 2) or tiles(10) == rail:
+                            break
+
+                    for index, piece in enumerate(pieces):
+                        ox, oy = bounds_origin(piece)
+                        shape = {(x - ox, y - oy) for x, y in piece}
+
+                        def body(x, y):
+                            return {(x + dx, y + dy) for dx, dy in shape}
+
+                        def fit(x, y):
+                            return len(body(x, y) & lower)
+
+                        # Retain the original silhouette even if an aligned
+                        # piece no longer draws a selection marker.
+                        tx, ty = max(((x, y) for y in range(axis + 1, 21) for x in range(21)),
+                                     key=lambda p: (fit(*p), -abs(p[0] - ox) - abs(p[1] - oy)))
+                        if not move_third(5):
+                            break
+                        x, y = ox, oy
+                        seen = set()
+                        while live_third():
+                            gray = tiles(5)
+                            matches = [(px, py) for py in range(21) for px in range(21)
+                                       if body(px, py) <= gray]
+                            if not matches:
+                                break
+                            x, y = min(matches, key=lambda p: abs(p[0] - x) + abs(p[1] - y))
+                            if (x, y) in seen or (x, y) == (tx, ty):
+                                break
+                            seen.add((x, y))
+                            # Move the left piece below the rail before crossing;
+                            # move the right piece across before descending.
+                            horizontal = 3 if x > tx else 4 if x < tx else None
+                            vertical = 1 if y > ty else 2 if y < ty else None
+                            for action in ((vertical, horizontal) if index == 0 else (horizontal, vertical)):
+                                if action is not None and move_third(action):
+                                    if not live_third() or tiles(5) != gray:
+                                        break
+                            else:
+                                break
             if frame.levels_completed >= 1:
                 if observations[-1]['event'] != len(events) - 1:
                     observations.append(dict(event=len(events) - 1, **evidence(pixels)))
