@@ -81,6 +81,98 @@ class Explorer:
         return action_id, {} if xy is None else dict(zip(('x', 'y'), xy))
 
 
+class VC33Search:
+    """Branch on visible configurations, replaying a prefix only when needed."""
+
+    def __init__(self):
+        self.nodes = {}
+        self.level = 0
+
+    @staticmethod
+    def key(frame, pixels):
+        # The first row is the budget meter, not part of the puzzle board.
+        return frame.levels_completed, pixels[1:], tuple(frame.available_actions)
+
+    @staticmethod
+    def probes(pixels):
+        width = len(pixels[0])
+        points = []
+        bands = []
+        for y, row in enumerate(pixels[1:], 1):
+            xs = [x for x, color in enumerate(row) if color == 14]
+            if xs:
+                if not bands or bands[-1][-1][0] != y - 1:
+                    bands.append([])
+                bands[-1].append((y, xs))
+        markers = [(sum(xs) / len(xs), y)
+                   for band in bands for y, xs in [band[len(band) // 2]]]
+        gap = abs(markers[0][0] - markers[1][0]) if len(markers) == 2 else 0
+
+        if pixels[45][1] == 9:
+            points.append((0, (1, 45)))
+        for y, row in enumerate(pixels[1:], 1):
+            for x, color in enumerate(row):
+                if color != 9 or (x and row[x - 1] == 9) or pixels[y - 1][x] == 9:
+                    continue
+                right, bottom = x, y
+                while right + 1 < width and row[right + 1] == 9:
+                    right += 1
+                while bottom + 1 < len(pixels) and pixels[bottom + 1][x] == 9:
+                    bottom += 1
+                points.append((1, ((x + right) // 2, (y + bottom) // 2)))
+        for x, y in reversed(markers):
+            points.extend((0 if gap == 0 else 2, (u, y))
+                          for u in range(max(0, int(x) - 1), min(width, int(x) + 5)))
+        points.extend((3 if pixels[y][x] == 5 else 4, (x, y))
+                      for x, y in targets(pixels)[:48] if y)
+        seen = set()
+        probes = []
+        for priority, xy in points:
+            if xy not in seen:
+                seen.add(xy)
+                probes.append((priority, xy))
+        return gap, deque(sorted(probes, key=lambda probe: probe[0]))
+
+    def run(self, current, advance, restart, remaining):
+        frame, pixels = current()
+        prefix = ()
+        age = 0
+        while remaining() and frame.state.name == 'NOT_FINISHED':
+            if frame.levels_completed >= 2 or 6 not in frame.available_actions:
+                return
+            key = self.key(frame, pixels)
+            if frame.levels_completed > self.level:
+                self.level = frame.levels_completed
+                self.nodes.clear()
+            if key not in self.nodes and len(prefix) < 24:
+                gap, probes = self.probes(pixels)
+                self.nodes[key] = prefix, gap, probes
+            options = [(k, path, gap, probes) for k, (path, gap, probes) in self.nodes.items()
+                       if probes and (k == key and age < 24 or len(path) < remaining())]
+            if not options:
+                return
+            target, path, _, probes = min(options, key=lambda node: (
+                node[3][0][0] + min(node[2], 32) / 16,
+                node[0] != key, len(node[1])))
+            if target != key or age >= 24:
+                restart()
+                for xy in path:
+                    frame, _ = current()
+                    if frame.state.name != 'NOT_FINISHED' or 6 not in frame.available_actions:
+                        return
+                    advance(6, dict(zip(('x', 'y'), xy)))
+                frame, pixels = current()
+                if frame.state.name != 'NOT_FINISHED' or self.key(frame, pixels) != target:
+                    return
+                prefix, age = path, len(path)
+            _, xy = probes.popleft()
+            advance(6, dict(zip(('x', 'y'), xy)))
+            age += 1
+            frame, pixels = current()
+            if self.key(frame, pixels) != target:
+                prefix = (*prefix, xy)
+
+
 def outcome(frame, steps):
     return dict(game_id=frame.game_id, levels_completed=frame.levels_completed,
                 win_levels=frame.win_levels, state=frame.state.name, step_count=steps)
@@ -99,19 +191,30 @@ def explore(env, action_type, limit):
     observations = [dict(event=0, **evidence(pixels))]
     explorer = Explorer()
     changed = steps = 0
-    while steps < limit and frame.state.name == 'NOT_FINISHED' and frame.available_actions:
-        action_id, data = explorer.choose(frame, pixels)
+    def advance(action_id, data):
+        nonlocal frame, pixels, changed, steps
         next_frame = step(env, frame, action_type, action_id, data)
         events.append(dict(kind='step', action_id=action_id, data=data))
         steps += 1
         next_pixels = grid(next_frame)
         changed += next_pixels != pixels
         if next_frame.levels_completed != frame.levels_completed:
-            observations.append(dict(event=steps, levels_completed=next_frame.levels_completed,
+            observations.append(dict(event=len(events) - 1, levels_completed=next_frame.levels_completed,
                                      **evidence(next_pixels)))
         frame, pixels = next_frame, next_pixels
-    if observations[-1]['event'] != steps:
-        observations.append(dict(event=steps, **evidence(pixels)))
+    def restart():
+        nonlocal frame, pixels
+        frame = env.reset()
+        pixels = grid(frame)
+        events.append({'kind': 'reset'})
+        observations.append(dict(event=len(events) - 1, **evidence(pixels)))
+
+    if frame.game_id.startswith('vc33-') and len(pixels) == len(pixels[0]) == 64:
+        VC33Search().run(lambda: (frame, pixels), advance, restart, lambda: limit - steps)
+    while steps < limit and frame.state.name == 'NOT_FINISHED' and frame.available_actions:
+        advance(*explorer.choose(frame, pixels))
+    if observations[-1]['event'] != len(events) - 1:
+        observations.append(dict(event=len(events) - 1, **evidence(pixels)))
     reason = ('terminal' if frame.state.name != 'NOT_FINISHED' else
               'step budget exhausted' if steps == limit else 'no advertised actions')
     return dict(**outcome(frame, steps), events=events, visible_changes=changed,

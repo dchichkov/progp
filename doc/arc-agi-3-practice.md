@@ -2,6 +2,8 @@
 
 This is a bounded exploration baseline, not a claim of five solves. It uses only public SDK observations and advertised actions. The policy tries non-coordinate actions and representative cells of visible color components, prioritizing rarer colors. On revisiting the same visible state it tries the least-used action there, with remaining grid cells available after the component representatives. It does not assume that identical visible frames imply identical hidden state. No environment source is needed or inspected.
 
+For `vc33`, the first two levels also get a bounded branch search. It probes the visible control bands and marker neighborhoods, favoring boards where the marker columns are closer. It ignores the top budget meter when comparing boards, so a meter-only change does not create a new branch. To revisit a board it resets and replays the observed prefix, counting every replayed action against the same step cap. Alignment is a search heuristic; only the SDK's level counter confirms a clear.
+
 ## Run and replay
 
 Install `arc-agi==0.9.10` and point `CACHE` at your official offline cache for the five [public demos](https://arcprize.org/tasks?v=3). The default is the `arc_practice_environments` directory under Python's `sysconfig.get_path('purelib')`. The runner never downloads environments.
