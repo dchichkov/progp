@@ -3,11 +3,12 @@
 (import unittest.mock [patch])
 (import agent_forms [source-of])
 (import board_actions [board-action signal-forms])
+(import identity [principal])
 (import mail_store [open-mail])
 (import project_fixture [check-fixture])
 (import review_board [board board-identity])
 (import test_project_public_planning [backend publish-rfc subscription])
-(import test_project_topic_reply [fixture render strings worker])
+(import test_project_topic_reply [fixture git render strings worker])
 
 (setv marker "planner-signal-fixture-rfc" claim "Cover the pinned fixture value"
       stop "planner signal fixture reached acceptance")
@@ -72,6 +73,18 @@
       (.assertIn self marker (get requests 0)))))
 
 (defclass PlannerSignals [unittest.TestCase]
+  (defn test_fresh_coder_can_signal_a_visible_post_beyond_the_latest_eight [self]
+    (with [values (fixture)]
+      (setv [_ root _ path _ _ _] values post (seed-post values) who (principal None backend))
+      (git root "config" "--local" "articoder.reviewBoardUpstream" (str root))
+      (with [db (closing (open-mail path (board-identity backend))) _ db]
+        (for [i (range 9)] (publish-rfc db board f"newer-{i}")))
+      (setv [requests _] (run-plan self [#* (cut values 0 -1) who] "older-visible"
+                            [`(signal! ~post "+λ")]))
+      (self.assertNotIn marker (get requests 0))
+      (self.assertEqual (board-action root backend who.address `(tally ~post) None)
+                        (tally post 0 [who.address]))))
+
   (defn test_coder_votes_volunteers_and_reads_tally_before_milestone [self]
     (with [values (fixture)]
       (setv [_ root _ path _ _ actor] values post (seed-post values)
