@@ -2,6 +2,6 @@
   (let [walk (fn [self index results]
                (if (< index (len items))
                  (let [result (callback (get items index))]
-                   (self self (+ index 1) (collect results result)))
+                   (self self (+ index 1) (append results result)))
                  results))]
     (walk walk 0 [])))

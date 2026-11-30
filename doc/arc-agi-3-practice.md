@@ -7,7 +7,7 @@ Articoder evolves itself into a specialized ARC-AGI-3 harness. The checked harne
 | Training | `ar25`, `bp35`, `ft09`, `ls20`, `vc33` | `0` for search and `1` for confirmation |
 | Held-out validation | `dc22`, `tr87` | `2` by default |
 
-The training Articoder gets its current harness, public training observations, and recent training results. Its assignment tells it that an independent evaluator will run saved revisions on held-out games. The trainer gives it feedback from training only.
+The training Articoder gets its current harness, public training observations, and recent training results. It receives the latest challenger's full source and the diagnostics from runtime failures so it can repair its own code. Its assignment tells it that an independent evaluator will run saved revisions on held-out games. The trainer gives it feedback from training only.
 
 The harness decides how to split work using `(delegate [[role task evidence] ...])`. Child Articoder instances work in parallel and return checked programs. When executed, they can delegate further within the same episode allowance. The parent can reuse a worker across moves with `remember-skill` and `skill`, and test candidate moves with `probe` on a fresh replay before choosing an action for the live session. Use `(map-checked callback items)` to run workers or probes over a collection. Episode receipts record worker calls and token use, live moves, and probe overhead.
 
