@@ -1,6 +1,7 @@
 "Executable examples shared by the Desktop turn and (inspect harness)."
 (import hy os sys)
 (import review_board [board])
+(import board_actions [signal-forms])
 (import plan_submission [interface])
 (import list_forms [reads :as list-reads])
 (import work [examples :as work-forms])
@@ -12,7 +13,8 @@
        (work ~@(gfor q (+ work-forms list-reads) `(eval ~q)))
        (message-board (inspect board) (eval (read-since ~board 0)) (eval (read-since ~board 0 "search term"))
                       (eval (read-since ~board 0 (parent "1")))
-                      (eval (read-since ~board 0 "search term" (parent "1"))))
+                      (eval (read-since ~board 0 "search term" (parent "1")))
+                      ~@(signal-forms 1 writable))
        (repository (eval (revisions)) (eval (changes)) (eval (changes draft)) (eval (changes coder-draft)) (eval (files))
                    (eval (source "programs.hy" 1 20)) (eval (source "programs.hy" 1 20 "HEAD"))
                    (eval (diff "coder.arti" 1 40 draft)))

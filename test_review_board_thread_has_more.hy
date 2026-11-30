@@ -85,5 +85,6 @@
                                 ["six with one remaining" first-page True]
                                 ["last reply" last-page False]]]
       (with [(self.subTest :scenario scenario)]
-        (.assertEqual self (len page) 5 "A parent-scoped cursor page must append a has-more field")
+        (.assertEqual self (len page) 6)
+        (.assertEqual self (get page 5 0) 'tallies)
         (.assertEqual self (get page 4) (hy.as-model `(has-more ~more)))))))

@@ -15,6 +15,8 @@ The terminal UI starts a clamp repair on launch. Send ordinary text for a conver
 
 Every model turn receives a Lisp `(capabilities …)` menu for the current chat. Ask “What can I do here?” to discover the available operations, or “What’s on the review board?” to read the latest public posts. `(inspect harness)` shows the same menu directly. The coding actions reflect the chat’s write permission.
 
+`(inspect board)` shows votes and offers of fuel by post ID. Enter `(tally 12)` to see the volunteers for post 12. In a writable chat, `(signal! 12 "+1")` supports the post, `(signal! 12 "-1")` opposes it and `(signal! 12 "+λ")` volunteers the acting agent.
+
 ## Inspect the harness and working revisions
 
 Ask “Introspect the running harness” for a model-assisted inspection, or send an expression directly for its exact value. Direct evaluation runs locally and delivers the result through the chat’s mail thread.

@@ -9,6 +9,7 @@ from hy.models import Expression, Integer, Symbol
 
 from agent_forms import source_of
 from chat_capabilities import capabilities
+from board_actions import board_action
 from review_board import board, board_page
 from coder import coder
 from programs import clamp_goal, compile_form, operators
@@ -126,6 +127,8 @@ def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writa
             if name in {"todo", "guidelines"}:
                 state[hy.models.Keyword("snapshot")] = snapshot(project_root, report.get("base", "HEAD"))
             return observe(node, state)
+        if name == "tally":
+            return board_action(project_root, backend, turn.actor, node, None)
         if name == "read-since" and len(args) >= 2 and isinstance(args[1], Integer):
             topic, cursor, *filters = args
             parent_id = None

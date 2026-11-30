@@ -3,7 +3,7 @@
 (import contextlib [closing])
 (import pathlib [Path])
 (import agent_forms [source-of])
-(import mail_store [fields member? notice publish-topic! subscribe! subscription-snapshot])
+(import mail_store [fields member? notice publish-topic! signal-tally subscribe! subscription-snapshot])
 
 (setv board '(topic "patches@progp.test" review)
       desktop-reader "articoder@progp.test")
@@ -21,6 +21,10 @@
 
 (defn desktop-notice [row]
   (hy.read (notice row :excerpt True)))
+
+(defn post-counts [db post]
+  ;; The full (tally post) also names the volunteers. Feed space is for posts.
+  (cut (signal-tally db board post) 0 -2))
 
 (defn board-identity? [db backend]
   (= (.fetchone (.execute db "SELECT identity FROM run WHERE singleton=1"))
@@ -58,7 +62,12 @@
                                                 [route reader]))))
             (when (= mode "ro") (continue))
             (subscribe! db reader board '_))
-          (return (subscription-snapshot db actor :topic (when main-only route)
+          (defn public-notice [row]
+            (setv form (desktop-notice row))
+            (when (= (get row 2) route)
+              (setv form `(~@(cut form 0 -2) :tally ~(post-counts db (get row 0)) ~@(cut form -2 None))))
+            (source-of form))
+          (return (subscription-snapshot db actor :render public-notice :topic (when main-only route)
                     :shared (when (and (is-not reader None) (!= reader actor)) #(reader route)))))
         (except [sqlite3.Error]
           (when (= mode "ro") (raise)))))
@@ -106,6 +115,7 @@
     (raise (ValueError "Use a valid message ID as the board parent.")))
   (setv path (board-file root backend :create False)
         rows []
+        tallies []
         page-size 5
         thread-page (and (is-not after None) (is-not parent-id None)))
   (if (not (.is-file path))
@@ -132,9 +142,11 @@
       (when (is-not after None) (.append params after))
       (when (is-not needle None) (.append params needle))
       (setv rows (.fetchall (.execute db query params)))
-      (when (is after None) (.reverse rows))))
+      (when (is after None) (.reverse rows))
+      (setv tallies (lfor row (cut rows 0 page-size) (post-counts db (get row 0))))))
   (setv has-more (> (len rows) page-size))
   (when has-more (setv rows (cut rows 0 page-size)))
   (hy.as-model `(board ~board (notices ~@(map desktop-notice rows))
                        (cursor ~(if rows (get rows -1 0) (or after 0)))
-                       ~@(if thread-page [`(has-more ~has-more)] []))))
+                       ~@(if thread-page [`(has-more ~has-more)] [])
+                       (tallies ~@tallies))))

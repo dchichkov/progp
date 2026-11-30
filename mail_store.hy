@@ -155,7 +155,7 @@
   [(lfor row rows :if (matches? pattern (hy.read (get row 3))) (notice row))
    (if rows (get rows -1 0) cursor)])
 
-(defn subscription-snapshot [db actor * [topic None] [shared None]]
+(defn subscription-snapshot [db actor * [topic None] [shared None] [render None]]
   "Read a bounded newest-first snapshot under the actor's current public subscriptions."
   (import json)
   (setv scope "s.actor=?" args [actor])
@@ -177,7 +177,8 @@
     (when (and (!= ident last-id)
                (isinstance (hy.read (get row 2)) hy.models.Expression)
                (matches? (hy.read (get row 5)) (hy.read (get row 3))))
-      (setv rendered (notice (cut row 0 5) :excerpt True)
+      (setv message (cut row 0 5)
+            rendered (if render (render message) (notice message :excerpt True))
             ;; Budget the JSON string and separator, not just the Lisp source.
             size (+ (len (json.dumps rendered :ensure-ascii True)) (if notices 2 0)))
       (when (> size remaining) (break))
