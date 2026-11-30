@@ -189,25 +189,21 @@
     (.execute db f"ALTER TABLE project_checks ADD COLUMN {name} {kind}")))
 
 (defn [contextmanager] project-check-session [path stage]
-  "Record check-project calls in an existing activity journal under a host-supplied stage label."
+  "Record check-project timings when possible. Yield a list of diagnostics for missing measurements."
   (setv uri (+ (.as-uri (.resolve (Path path))) "?mode=rw")
         errors [])
   (defn record [started-at module-count seconds outcome queue active]
     (try
-      (with [db (closing (sqlite3.connect uri :uri True :timeout 15))]
+      (with [db (closing (sqlite3.connect uri :uri True :timeout 0.05))]
         (with [db]
           (.execute db "BEGIN IMMEDIATE")
           (prepare-project-checks db)
           (.execute db "INSERT INTO project_checks
             (started_at,stage,module_count,seconds,outcome,queue_wait_seconds,sandbox_active_seconds)
             VALUES (?,?,?,?,?,?,?)" [started-at stage module-count seconds outcome queue active])))
-      (except [err sqlite3.Error] (.append errors err))))
+      (except [err sqlite3.Error] (.append errors f"Missing project CI timing: {err}"))))
   (with [_ (observe-project-check record)]
-    (try (yield)
-         (except [err BaseException]
-           (when errors (.add-note err "Failed to record project CI timing."))
-           (raise))))
-  (when errors (raise (RuntimeError "Failed to record project CI timing.") :from (get errors 0))))
+    (yield errors)))
 
 (setv _measurement-session (ContextVar "baseline_measurement_session" :default None))
 
