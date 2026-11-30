@@ -82,6 +82,54 @@
         (raise (ValueError "Reply parent is not on the authorized review topic."))))
     (send! db event sender topic body (if (is parent _unthreaded) None parent))))
 
+(defn _signal-route [db topic parent]
+  (setv route (if (isinstance topic hy.models.Expression) (source-of topic) None))
+  (when (not (and (is-not route None)
+                  (isinstance parent int) (not (isinstance parent bool))
+                  (<= -9223372036854775808 parent 9223372036854775807)
+                  (.fetchone (.execute db "SELECT 1 FROM messages WHERE id=? AND destination=?"
+                                      [parent route]))))
+    (raise (ValueError "Signal parent is not on this public topic.")))
+  route)
+
+(defn record-signal! [db authorize event actor topic parent mark]
+  "Append a public vote or offer without sending a message."
+  (with [(mail-write db)]
+    (authorize)
+    (setv route (_signal-route db topic parent))
+    (when (not (and (in (type mark) #(str hy.models.String))
+                    (in mark #("+1" "-1" "+λ"))))
+      (raise (ValueError "Expected a signal mark of +1, -1, or +λ.")))
+    (.execute db "CREATE TABLE IF NOT EXISTS signal_events (
+      id INTEGER PRIMARY KEY, event TEXT NOT NULL UNIQUE,
+      topic TEXT NOT NULL, parent INTEGER NOT NULL REFERENCES messages(id),
+      actor TEXT NOT NULL, mark TEXT NOT NULL CHECK(mark IN ('+1','-1','+λ')))")
+    (.execute db "CREATE INDEX IF NOT EXISTS signal_events_post ON signal_events(topic,parent)")
+    (setv payload #(route parent actor mark)
+          old (.fetchone (.execute db "SELECT topic,parent,actor,mark FROM signal_events WHERE event=?"
+                                   [event])))
+    (if (is old None)
+      (.execute db "INSERT INTO signal_events(event,topic,parent,actor,mark) VALUES (?,?,?,?,?)"
+                [event #* payload])
+      (when (!= old payload)
+        (raise (ValueError "A committed signal cannot change on retry.")))))
+  None)
+
+(defn signal-tally [db topic parent]
+  "Tally a public post after the caller has authorized the read."
+  (setv route (_signal-route db topic parent) votes {} offers (set))
+  (when (.fetchone (.execute db "SELECT 1 FROM sqlite_master WHERE type='table' AND name='signal_events'"))
+    ;; The first vote seen for an actor is the newest; offers are independent.
+    (for [[actor mark] (.execute db "SELECT actor,mark FROM signal_events
+                                     WHERE topic=? AND parent=? ORDER BY id DESC" [route parent])]
+      (if (= mark "+λ")
+        (.add offers actor)
+        (.setdefault votes actor mark))))
+  (setv marks (list (.values votes)) up (.count marks "+1") down (.count marks "-1")
+        volunteers (sorted offers))
+  (hy.as-model `(tally ~parent :up ~up :down ~down :score ~(- up down)
+                       :pledges ~(len volunteers) :volunteers ~volunteers)))
+
 (defn notice [row [excerpt False]]
   (setv [ident sender destination body parent] row
         encoded (if excerpt (.encode body "utf-8") b"")
