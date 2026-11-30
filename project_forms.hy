@@ -1,5 +1,5 @@
 (import hy re)
-(import hy.models [Expression List String Symbol])
+(import hy.models [Expression Integer List String Symbol])
 (import pathlib [Path])
 (import work [documents document-view])
 (import list_forms [compile-write mutations read-value])
@@ -82,8 +82,38 @@
     (setv (get plan "needs_edit") (_tracked-paths (cut declaration 1 None) entries)))
   plan)
 
+(defn _call-data [value]
+  (cond
+    (isinstance value String) (str value)
+    (isinstance value Integer) (int value)
+    (isinstance value List) (lfor item value (_call-data item))
+    True (raise (ValueError "call-case data must be strings, integers or lists."))))
+
+(defn _call-case-source [form]
+  (setv [module function args expected] (parts form 'call-case 4)
+        module (literal module)
+        function (literal function)
+        identifier r"[A-Za-z_][A-Za-z0-9_]*")
+  (when (not (and (re.fullmatch (+ identifier "(?:[.]" identifier ")*") module)
+                  (re.fullmatch identifier function)))
+    (raise (ValueError "call-case requires a module name and a callable attribute name.")))
+  (when (not (isinstance args List))
+    (raise (ValueError "call-case positional arguments must be a list.")))
+  (+ "(import importlib unittest)\n\n"
+     "(defn _resolve []\n"
+     "  (getattr (importlib.import-module " (hy.repr module) ") " (hy.repr function) "))\n\n"
+     "(defclass FixturePreflight [unittest.TestCase]\n"
+     "  (defn test_resolves_callable [self]\n"
+     "    (self.assertTrue (callable (_resolve)))))\n\n"
+     "(defclass ProductWitness [unittest.TestCase]\n"
+     "  (defn test_value [self]\n"
+     "    (self.assertEqual ((_resolve) #* " (hy.repr (_call-data args)) ") "
+     (hy.repr (_call-data expected)) ")))\n"))
+
 (defn acceptance [form root]
-  (setv [name source] (map literal (parts form 'acceptance 2)))
+  (setv [name body] (parts form 'acceptance 2)
+        name (literal name)
+        source (if (_tagged body 'call-case) (_call-case-source body) (literal body)))
   (when (or (not (re.fullmatch r"test_[a-z][a-z0-9_]*\.hy" name))
             (.exists (/ root name)) (.is-symlink (/ root name))
             (.exists (/ root (+ (. (Path name) stem) ".py"))))
