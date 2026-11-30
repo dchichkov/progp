@@ -36,6 +36,11 @@ INPUT_TOKENS = 1_000_000
 OUTPUT_TOKENS = 100_000
 REQUEST_INPUT_OVERHEAD = 11_000
 REQUEST_OUTPUT_RESERVATION = 4096
+POLICY_DATA_CONTRACT = (
+    'Arithmetic and comparisons take exactly two operands. (put memory "key" value) returns a new '
+    'map and requires a string key. For vectors, use (append items value), (get items index), '
+    'map, or filter. Use (get view "key") to read public fields.'
+)
 
 
 class ArcModelBudget:
@@ -121,6 +126,7 @@ def capabilities():
     return {
         "get": operator.getitem, "lookup": lambda table, key, default: table.get(key, default),
         "put": put, "len": len, "contains": operator.contains,
+        "append": lambda items, value: [*items, value],
         "points": points, "pixel-changes": pixel_changes,
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],
         "filter": lambda function, values: [x for x in values if function(x)],
@@ -147,7 +153,7 @@ def need(name, *args):
 
 @cache
 def policy_capabilities():
-    checked_map = program("arc-map-checked", {"collect": lambda results, result: [*results, result]})
+    checked_map = program("arc-map-checked")
     return capabilities() | {
         "map-checked": checked_map,
         "delegate": lambda tasks: need("delegate", tasks),
@@ -475,9 +481,18 @@ class Trainer:
         ):
             trial = json.loads(receipt)
             if revision not in history:
-                history[revision] = {"revision": revision, "source": self.space.load(revision).source[:2500],
+                source = self.space.load(revision).source
+                history[revision] = {"revision": revision, "source": source[:2500] if history else source,
                                      "trials": []}
-            history[revision]["trials"].append({key: trial[key] for key in ("task", "state", "steps", "quality", "error")})
+            summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")}
+            if trial["error"]:
+                summary["recent_moves"] = [event["move"] for event in trial["trace"][-8:]]
+                if trial["workers"]:
+                    worker = trial["workers"][-1]
+                    summary["last_worker"] = {
+                        "role": worker["role"], "source": worker.get("source", "")[:2500], "error": worker.get("error"),
+                    }
+            history[revision]["trials"].append(summary)
         source = self.propose(incumbent, evidence, list(history.values()), previous)
         candidate = None
         error = "The developer returned no policy"
@@ -558,6 +573,9 @@ def live_proposer(path, budget):
             "new-grid) returns [x y old new] records. "
             "Use only defprog, let, if, fn, do, vector literals and the listed calls. In a let, each binding "
             "can reference earlier bindings. Use nested if for short-circuit conditions. "
+            f"{POLICY_DATA_CONTRACT} "
+            "Recent challengers include the latest candidate's full source. Use its runtime errors and "
+            "worker receipts to repair that candidate when it showed useful training progress. "
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
@@ -597,7 +615,7 @@ def live_worker(budget):
             "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
             "Delegation, probes and skills share the parent episode's budget. Call them directly or use "
             "(map-checked callback items) for callbacks that may invoke them. Use defprog, let, if, fn, "
-            "do and vectors. Callable capabilities: "
+            f"do and vectors. {POLICY_DATA_CONTRACT} Callable capabilities: "
             + ", ".join(policy_capabilities()) + ".\n\n"
             + json.dumps({"view": view, "role": role, "task": objective, "evidence": evidence})
         )

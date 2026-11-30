@@ -114,6 +114,22 @@ class ArcSelfPlayTests(TestCase):
                 self.assertFalse(trainer.better(policies, policies))
                 self.assertFalse(trainer.better([worse[0], policies[1]], policies))
 
+    def test_runtime_failure_returns_the_full_candidate_source_to_articoder(self):
+        failing = '(defprog arc-policy [view memory] (let [padding "' + "x" * 2600 + '"] (put [] 0 7)))'
+
+        def propose(incumbent, evidence, history, previous):
+            if not history:
+                return failing
+            latest = history[0]
+            self.assertIn("(put [] 0 7)", latest["source"])
+            self.assertEqual(latest["trials"][0]["error"], "put requires a memory map and a string key")
+            return ADAPTIVE
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            result = trainer.run(2)
+            self.assertNotEqual(result["active_revision"], result["initial_revision"])
+
     def test_policy_delegates_work_reuses_a_skill_and_probes_before_acting(self):
         assignments = []
         sessions = []
