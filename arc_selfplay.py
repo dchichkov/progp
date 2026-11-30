@@ -267,7 +267,7 @@ class Player:
         self.worker_limit = worker_limit
         self.probe_limit = probe_limit
         self.fuel = fuel
-        self.play = program("arc-play", {"need": need}, fuel=fuel)
+        self.play = program("arc-play", {"need": need, "fuel-left": fuel_left}, fuel=fuel)
 
     def trial(self, revision, task):
         session = self.worlds(task)
@@ -275,6 +275,8 @@ class Player:
         initial = fingerprint(frame)
         samples = {"initial": compact_view(frame), "early_actions": []}
         trace = []
+        fuel_remaining = self.fuel
+        peak_decision = None
         progress = {}
         worker_calls = []
         worker_receipts = {}
@@ -383,7 +385,7 @@ class Player:
                 running_workers.remove(worker)
 
         def advance(pending):
-            nonlocal frame
+            nonlocal frame, fuel_remaining, peak_decision
             request = pending.request
             if request.name == "delegate":
                 return pending.resume(delegate(*request.args))
@@ -393,12 +395,17 @@ class Player:
                 return pending.resume(probe(*request.args))
             if request.name in ("skill", "remember-skill"):
                 return pending.resume(use_skill(*request.args))
-            if request.name != "step" or len(request.args) != 1:
+            if request.name != "step" or len(request.args) != 2:
                 raise ValueError(f"Unexpected play effect: {request.name}")
-            move = check_decision(request.args[0], frame)
+            decision, remaining = request.args
+            move = check_decision(decision, frame)
             previous = frame
             frame = session.step(move)
-            trace.append({"move": move, "frame": fingerprint(frame)})
+            cost = fuel_remaining - remaining
+            fuel_remaining = remaining
+            trace.append({"move": move, "frame": fingerprint(frame), "fuel": cost})
+            if peak_decision is None or cost > peak_decision["instructions"]:
+                peak_decision = {"move_number": len(trace), "instructions": cost}
             if len(trace) <= 8:
                 samples["early_actions"].append({"move": move, **view_delta(previous, frame)})
             level = frame["levels"]
@@ -422,6 +429,7 @@ class Player:
             "steps": len(trace), "progress_steps": progress, "initial": initial, "trace": trace,
             "verified": verified, "error": error, "workers": worker_calls,
             "probe_steps": probe_steps, "probe_sdk_calls": probe_sdk_calls,
+            "fuel": {"limit": self.fuel, "remaining_after_last_move": fuel_remaining, "peak_decision": peak_decision},
             "quality": [int(won), levels, -progress.get(levels, 0),
                         -probe_sdk_calls if levels else 0, -len(worker_calls) if levels else 0],
             "observations": samples,
@@ -537,6 +545,8 @@ class Trainer:
                 history[revision] = {"revision": revision, "source": source[:12000] if history else source,
                                      "trials": []}
             summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")} | {"stage": stage}
+            if "fuel" in trial:
+                summary["fuel"] = trial["fuel"]
             if trial["error"]:
                 summary["recent_moves"] = [event["move"] for event in trial["trace"][-8:]]
             worker = next((item for item in reversed(trial["workers"]) if item.get("error")), None)
@@ -609,7 +619,7 @@ def live_proposer(path, budget):
         } | {"recent_moves": [event["move"] for event in row["trace"][-24:]],
              "workers": [{"role": item["role"], "source": item.get("source", "")[:2500], "error": item.get("error")}
                          for item in row["workers"][-4:]],
-             "probe_steps": row["probe_steps"]} for row in rows]
+             "probe_steps": row["probe_steps"], "fuel": row.get("fuel")} for row in rows]
         prompt = (
             "You are Articoder. Evolve yourself into a specialized ARC-AGI-3 harness, using only your "
             "training episodes for development and selection. An independent evaluator will run your saved "
@@ -625,6 +635,8 @@ def live_proposer(path, budget):
             "The policy sees only public view and its own memory; start with an empty map each episode. "
             "Return [[id] new-memory] for simple moves or [[6 x y] new-memory] for a click. "
             "Use (fuel-left) to read the remaining checked instruction allowance and limit expensive work. "
+            "The fuel receipt shows the peak instructions for a recorded move and the allowance after the last move. "
+            "Use those measurements when choosing a fuel margin or a cheaper decision path. "
             "Return None to end the episode with its current replayable progress. "
             "View keys: state, levels, total, actions, grid, frames, grid_rows, width, height, "
             "workers_left, and probe_steps_left. (delegate [[role task evidence] ...]) splits work among "
