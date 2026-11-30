@@ -78,7 +78,7 @@
           receipt {"actor" actor "event" event "action" action "tally" (source-of tally)})
     (.append (.setdefault report "board_actions" []) receipt)
     (when persist (persist report))
-    (.clear restored)
+    (when (= (get form 0) 'signal!) (.clear restored))
     (+= used 1)
     (observation receipt))
   #((when used (observation latest)) perform))
