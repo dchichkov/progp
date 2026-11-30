@@ -126,10 +126,20 @@ def inspect_expression(text, db, thread_id, parent, turn, policy, backend, writa
             if name in {"todo", "guidelines"}:
                 state[hy.models.Keyword("snapshot")] = snapshot(project_root, report.get("base", "HEAD"))
             return observe(node, state)
-        if (name == "read-since" and len(args) in (2, 3) and isinstance(args[1], Integer)
-                and (len(args) == 2 or isinstance(args[2], hy.models.String))):
-            needle = str(args[2]) if len(args) == 3 else None
-            return board_page(project_root, backend, turn.actor, args[0], int(args[1]), needle)
+        if name == "read-since" and len(args) >= 2 and isinstance(args[1], Integer):
+            topic, cursor, *filters = args
+            parent_id = None
+            if filters and isinstance(filters[-1], Expression):
+                selector = filters.pop()
+                if not (len(selector) == 2 and selector[0] == Symbol("parent")
+                        and isinstance(selector[1], hy.models.String)
+                        and re.fullmatch(r"[0-9]{1,19}", selector[1])):
+                    raise ValueError('Expected a trailing (parent "post-id") with a decimal message ID.')
+                parent_id = int(selector[1])
+            if filters and not (len(filters) == 1 and isinstance(filters[0], hy.models.String)):
+                raise ValueError("Expected at most one search string before the parent selector.")
+            needle = str(filters[0]) if filters else None
+            return board_page(project_root, backend, turn.actor, topic, int(cursor), needle, parent_id)
         if name in {"revisions", "files", "source", "changes", "diff"}:
             def delegated():
                 return draft_checkout(thread_id)

@@ -69,14 +69,19 @@
         (send! db event actor board body parent))))
   #((desktop-notice row) publish))
 
-(defn board-page [root backend actor topic [after None] [needle None]]
+(defn board-page [root backend actor topic [after None] [needle None] [parent-id None]]
   ;; The host supplies the actor. This view only decodes public posts on the review topic.
   (when (or (!= actor desktop-reader) (!= topic board))
     (raise (ValueError "Desktop can read the project's review topic.")))
   (when (and (is-not after None) (not (and (is (type after) int) (<= 0 after 9223372036854775807))))
     (raise (ValueError "Use a nonnegative message ID as the board cursor.")))
+  (when (and (is-not parent-id None)
+             (not (and (isinstance parent-id int) (not (isinstance parent-id bool))
+                       (<= -9223372036854775808 parent-id 9223372036854775807))))
+    (raise (ValueError "Use a valid message ID as the board parent.")))
   (setv path (board-file root backend :create False) rows [])
-  (when (.is-file path)
+  (if (not (.is-file path))
+    (when (is-not parent-id None) (raise (ValueError "No such public parent on this topic.")))
     (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=ro") :uri True))]
       (.execute db "BEGIN")
       (when (not (board-identity? db backend))
@@ -84,12 +89,18 @@
       (setv route (source-of topic))
       (when (not (member? db actor route))
         (raise (ValueError f"Board membership required for {actor}. The project host can grant --review-member {actor}.")))
+      (when (and (is-not parent-id None)
+                 (not (.fetchone (.execute db "SELECT 1 FROM messages WHERE destination=? AND id=?"
+                                          [route parent-id]))))
+        (raise (ValueError "No such public parent on this topic.")))
       (setv params [route]
             query (+ f"SELECT {fields} FROM messages m WHERE m.destination=?"
+                     (if (is parent-id None) "" " AND m.parent=?")
                      (if (is after None) "" " AND m.id>?")
                      (if (is needle None) "" " AND instr(m.body, ?) > 0")
                      (if (is after None) " ORDER BY m.id DESC" " ORDER BY m.id")
                      " LIMIT 5"))
+      (when (is-not parent-id None) (.append params parent-id))
       (when (is-not after None) (.append params after))
       (when (is-not needle None) (.append params needle))
       (setv rows (.fetchall (.execute db query params)))
