@@ -14,6 +14,7 @@
 (import contextvars [ContextVar])
 (import hy.models [Expression Integer])
 (import pathlib [Path])
+(import uuid [uuid4])
 (import tempfile [TemporaryDirectory])
 (import identity [Principal principal private-mail])
 (import git_publish [git publish-branch])
@@ -316,9 +317,14 @@
       (when (= board-used board-limit)
         (raise (ProjectContextError "No board actions remain for this planning turn.")))
       (time-limit)
-      ;; The SQLite event key is stable even if the write outlives its report receipt.
+      ;; A saved run can move. Persist its identity before issuing a board effect.
+      (setv run-id (.get report "board_run_id"))
+      (when (and board-run (is run-id None))
+        (setv run-id (. (uuid4) hex))
+        (save-report board-run (| report {"board_run_id" run-id}))
+        (setv (get report "board_run_id") run-id))
       (setv event (+ "project-signal/" (digest (source-of (hy.as-model
-                    [(str board-run) actor.address plan-phase board-used]))))
+                    [run-id actor.address plan-phase board-used]))))
             action (source-of result)
             receipts (.setdefault report "board_actions" [])
             prior (next (gfor receipt receipts :if (= (.get receipt "event") event) receipt) None))
