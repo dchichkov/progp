@@ -1,4 +1,5 @@
 (import hy sqlite3)
+(import contextlib [contextmanager])
 (import abstract.mail [matches?])
 (import agent_forms [source-of])
 
@@ -52,6 +53,34 @@
                            [sender route source parent event]) lastrowid))
   (.executemany db "INSERT INTO inbox(actor,message) VALUES (?,?)" (gfor actor recipients #(actor ident)))
   ident)
+
+(defn [contextmanager] mail-write [db]
+  "Commit a standalone write, or leave its outcome to the enclosing transaction."
+  (.execute db "SAVEPOINT mail_write")
+  (try
+    ;; A savepoint alone is deferred. Acquire the write lock before checking scope.
+    (.execute db "UPDATE members SET actor=actor WHERE 0")
+    (yield)
+    (.execute db "RELEASE mail_write")
+    (except [BaseException]
+      (when db.in-transaction
+        (.execute db "ROLLBACK TO mail_write")
+        (.execute db "RELEASE mail_write"))
+      (raise))))
+
+(setv _unthreaded (object))
+
+(defn publish-topic! [db authorize event sender topic body [parent _unthreaded]]
+  "Recheck the caller's topic authorization under the write lock. Only an omitted parent means a root post."
+  (with [(mail-write db)]
+    (authorize)
+    (when (is-not parent _unthreaded)
+      (when (not (and (isinstance parent int) (not (isinstance parent bool))
+                      (<= -9223372036854775808 parent 9223372036854775807)
+                      (.fetchone (.execute db "SELECT 1 FROM messages WHERE id=? AND destination=?"
+                                          [parent (source-of topic)]))))
+        (raise (ValueError "Reply parent is not on the authorized review topic."))))
+    (send! db event sender topic body (if (is parent _unthreaded) None parent))))
 
 (defn notice [row [excerpt False]]
   (setv [ident sender destination body parent] row

@@ -3,7 +3,7 @@
 (import contextlib [closing])
 (import pathlib [Path])
 (import agent_forms [source-of])
-(import mail_store [fields member? notice send! subscription-snapshot])
+(import mail_store [fields member? notice publish-topic! subscription-snapshot])
 
 (setv board '(topic "patches@progp.test" review)
       desktop-reader "articoder@progp.test")
@@ -60,13 +60,10 @@
   (defn publish [event body parent]
     (with [db (closing (sqlite3.connect (+ uri "?mode=rw") :uri True :timeout 1))]
       (.execute db "PRAGMA foreign_keys=ON")
-      (with [db]
-        (.execute db "BEGIN IMMEDIATE")
+      (defn authorize []
         (when (not (and (board-identity? db backend) (member? db actor route)))
-          (raise (ValueError "Sender is outside the authorized review topic.")))
-        (when (not (.fetchone (.execute db "SELECT 1 FROM messages WHERE id=? AND destination=?" [parent route])))
-          (raise (ValueError "Reply parent is not on the authorized review topic.")))
-        (send! db event actor board body parent))))
+          (raise (ValueError "Sender is outside the authorized review topic."))))
+      (publish-topic! db authorize event actor board body parent)))
   #((desktop-notice row) publish))
 
 (defn board-page [root backend actor topic [after None] [needle None] [parent-id None]]

@@ -80,18 +80,18 @@
   {"usage-receipts" receipts "prior-usage-finding" prior-finding "post-usage-finding!" post-finding})
 
 (defn usage-review-run-bindings [journal board reviewer topic grant]
-  "Review run-level reproduce errors under a host grant of (journal path, reviewer, topic source)."
+  "Review run-level reproduce errors under a host grant of (journal path, reviewer, topic source[, parent ID])."
   (import json)
   (import contextlib [closing])
   (import hashlib [sha256])
   (import agent_forms [source-of])
-  (import mail_store [member? send! topic-event])
+  (import mail_store [member? publish-topic! topic-event])
   (setv path (.resolve (Path journal.path)) route (source-of topic))
   (defn authorize []
     (when (not (and (isinstance topic Expression)
                     (isinstance grant tuple)
-                    (= (len grant) 3)
-                    (= (cut grant 1 None) #(reviewer route))
+                    (in (len grant) [3 4])
+                    (= (cut grant 1 3) #(reviewer route))
                     (isinstance (get grant 0) #(str Path))
                     (= path (.resolve (Path (get grant 0))) (.resolve (Path journal.path)))
                     (member? board reviewer route)))
@@ -109,15 +109,14 @@
     (when (not (and (is (type rows) RunEvidence) (is (type count) int) (= count (len rows))))
       (raise (ValueError "A run finding requires its scoped evidence and matching count.")))
     (setv ref (.hexdigest (sha256 (.encode (json.dumps ["reproduce-error" (str path) rows])))))
-    #((+ "usage-review:reproduce-error:" (json.dumps [route reviewer ref])) ref))
+    #((+ "usage-review:reproduce-error:" (json.dumps [route reviewer ref #* (cut grant 3 None)])) ref))
   (defn prior-finding [rows count]
     (authorize)
     (topic-event board reviewer topic (get (finding-key rows count) 0)))
   (defn post-finding [rows count]
-    (with [board]
-      (authorize)
-      (setv [event ref] (finding-key rows count))
-      (send! board event reviewer topic `(usage-finding reproduce-error ~count ~ref))))
+    (setv [event ref] (finding-key rows count))
+    (publish-topic! board authorize event reviewer topic `(usage-finding reproduce-error ~count ~ref)
+                    #* (cut grant 3 None)))
   {"usage-evidence" evidence "prior-review-finding" prior-finding "post-review-finding!" post-finding})
 
 (defn milestone-bindings []
