@@ -1,12 +1,9 @@
-(defprog arc-evolve [incumbent training validation rounds]
-  (if (> rounds 0)
-    (let [baseline (need "evaluate" incumbent training "training")
-          child (draft-policy incumbent baseline None 3)
-          next (if (= child None)
-                 incumbent
-                 (let [trial (need "evaluate" child training "training")]
-                   (if (better? trial baseline)
-                     (need "promote" incumbent child validation)
-                     incumbent)))]
-      (arc-evolve next training validation (- rounds 1)))
-    incumbent))
+(defprog arc-evolve [incumbent training confirmation]
+  (let [baseline (need "evaluate" incumbent training "training")
+        child (draft-policy incumbent baseline None 3)]
+    (if (= child None)
+      incumbent
+      (let [trial (need "evaluate" child training "training")]
+        (if (better? trial baseline)
+          (need "promote" incumbent child confirmation)
+          incumbent)))))
