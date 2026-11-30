@@ -43,12 +43,20 @@
     (| {"remaining_actions" (- planner-board-limit used)}
        (if receipt {"action" (get receipt "action") "tally" (get receipt "tally")} {})))
   (when run-id
+    (import review_board [board-signal-receipt])
     (setv by-event (dfor receipt (.get report "board_actions" []) (get receipt "event") receipt))
     (for [i (range planner-board-limit)]
-      (setv receipt (.get by-event (slot i)))
-      (when (is receipt None) (break))
-      (.append restored receipt))
-    (setv used (len restored))
+      (setv event (slot i) receipt (.get by-event event))
+      (when (is receipt None)
+        ;; A vote can be durable before its local report is saved.
+        (try (setv receipt (board-signal-receipt root backend actor event))
+             (except [ValueError] (break)))
+        (when (is receipt None) (break))
+        (when (in "action" receipt)
+          (.append (.setdefault report "board_actions" []) receipt)
+          (when persist (persist report))))
+      (+= used 1)
+      (when (in "action" receipt) (.append restored receipt)))
     (for [receipt (reversed restored)]
       (try (recheck receipt) (setv latest receipt) (break)
            (except [ValueError] (continue)))))

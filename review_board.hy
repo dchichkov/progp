@@ -107,10 +107,7 @@
 (defn _unavailable-post []
   (ValueError "No accessible post on the project's review topic."))
 
-(defn [contextmanager] _reaction-board [root backend parent mode]
-  (when (not (and (isinstance parent int) (not (isinstance parent bool))
-                  (<= 1 parent 9223372036854775807)))
-    (raise (_unavailable-post)))
+(defn [contextmanager] _reaction-board [root backend mode]
   (setv path (try (board-file root backend :create False)
                   (except [[ValueError OSError subprocess.SubprocessError]]
                     (raise (_unavailable-post) :from None))))
@@ -124,7 +121,9 @@
       (raise (_unavailable-post) :from None))))
 
 (defn _require-reaction-access [db root backend path actor parent]
-  (when (not (board-identity? db backend)) (raise (_unavailable-post)))
+  (when (not (and (isinstance parent int) (not (isinstance parent bool))
+                  (<= 1 parent 9223372036854775807) (board-identity? db backend)))
+    (raise (_unavailable-post)))
   (setv route (source-of board)
         row (.fetchone (.execute db "SELECT body FROM messages WHERE destination=? AND id=?"
                                   [route parent])))
@@ -140,7 +139,7 @@
 
 (defn board-tally [root backend actor parent [event None]]
   "Read the tally for a currently visible main-board post."
-  (with [connection (_reaction-board root backend parent "ro")]
+  (with [connection (_reaction-board root backend "ro")]
     (setv [db path] connection)
     (.execute db "BEGIN")
     (_require-reaction-access db root backend path actor parent)
@@ -150,7 +149,7 @@
 
 (defn board-signal! [root backend actor parent mark event]
   "Record the host-bound actor's signal and return its tally atomically."
-  (with [connection (_reaction-board root backend parent "rw")]
+  (with [connection (_reaction-board root backend "rw")]
     (setv [db path] connection)
     (with [db]
       (.execute db "PRAGMA foreign_keys=ON")
@@ -159,6 +158,21 @@
       (setv position (record-signal! db (fn [] (_require-reaction-access db root backend path actor parent))
                                      event actor board parent mark))
       (signal-tally db board parent :through position))))
+
+(defn board-signal-receipt [root backend actor event]
+  "Recover this actor's committed slot. A hidden post reserves its slot without revealing its contents."
+  (with [connection (_reaction-board root backend "ro")]
+    (setv [db path] connection)
+    (.execute db "BEGIN")
+    (when (not (board-identity? db backend)) (return None))
+    (setv row (signal-event db event))
+    (when row
+      (setv [position route parent author mark] row)
+      (when (and (= route (source-of board)) (= author actor))
+        (try (_require-reaction-access db root backend path actor parent)
+             (except [ValueError] (return {"event" event})))
+        {"event" event "actor" actor "action" (source-of `(signal! ~parent ~mark))
+         "tally" (source-of (signal-tally db board parent :through position))}))))
 
 (defn board-page [root backend actor topic [after None] [needle None] [parent-id None]]
   ;; The host supplies the actor. This view only decodes public posts on the review topic.
