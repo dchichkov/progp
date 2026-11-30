@@ -5,7 +5,7 @@
         (let [decision (policy view memory)]
           (if (= decision None)
             view
-            (let [next (need "step" decision)]
+            (let [next (need "step" decision (fuel-left))]
               (arc-play policy next (get decision 1) (- remaining 1)))))
         view)
       view)

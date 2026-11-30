@@ -13,7 +13,7 @@ The harness decides how to split work using `(delegate [[role task evidence] ...
 
 A revision retains each previously verified training level and win. It improves by clearing more levels, reaching `WIN`, reaching the same progress in fewer live SDK actions, or spending fewer probe steps and worker calls at the same progress. Probe overhead includes rebuilding the session up to its current move. Independent replay checks every observed frame against a fresh SDK session. Validation reads the deployed revision store and uses fresh instances of the held-out games. Fixed public games can produce identical layouts across seeds.
 
-The harness can call `(try-worker worker view memory)` to receive `None` on a delegated worker's runtime error and choose a fallback. The worker's instructions and effects still count against the episode allowances. The harness can check `(fuel-left)` before spending instructions on search. It can return `None` to end an episode while preserving its verified progress.
+The harness can call `(try-worker worker view memory)` to receive `None` on a delegated worker's runtime error and choose a fallback. The worker's instructions and effects still count against the episode allowances. The harness can check `(fuel-left)` before spending instructions on search. Training receipts include the highest instruction cost among completed moves and the fuel remaining after the last move. The harness can return `None` to end an episode while preserving its verified progress.
 
 ## Run
 

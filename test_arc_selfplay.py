@@ -177,6 +177,12 @@ class ArcSelfPlayTests(TestCase):
             trial = player.trial(policy, ("seen", 0))
             self.assertEqual((trial["levels"], trial["steps"], trial["state"]), (1, 1, "NOT_FINISHED"))
             self.assertTrue(trial["verified"], trial["error"])
+            measured = trial["trace"][0]["fuel"]
+            self.assertGreater(measured, 0)
+            self.assertEqual(trial["fuel"], {
+                "limit": 1024, "remaining_after_last_move": 1024 - measured,
+                "peak_decision": {"move_number": 1, "instructions": measured},
+            })
 
     def test_policy_recovers_from_a_worker_error_and_keeps_shared_fuel_and_probes(self):
         bad_worker = '''(defprog arc-worker [view memory]
