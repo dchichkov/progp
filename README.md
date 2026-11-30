@@ -1,8 +1,8 @@
-# Articoder Programming Language
+# Articoder Programming Program
 
 **Non mare coquimus; saxa liquefacimus.**
 
-**Articoder is a Lisp-inspired program-processing language for continuously self-programming systems.** Programs, agents, repositories, executions, and development processes are first-class values in the language design.
+**Articoder is a Lisp-inspired program-processing program for continuously self-programming systems.** Programs, agents, repositories, executions, and development processes are first-class values in the language design.
 
 *Lisp is for processing lists. Articoder is for processing programs.*
 
@@ -22,7 +22,7 @@ Artificial programmers are themselves programmable objects. The same coder that 
 
 Try `hy coder.hy --fixture`. The starting clamp returns 9 for an upper bound of 5. The fixture supplies one Lisp repair and all six cases pass. The same loop accepts a nested list of goals. It repairs the first failing leaf and rechecks the whole list. [Installation](doc/getting-started.md#installation) · [Recursive coder and supervisors](doc/agent-plans.md)
 
-**A parallel coder searches several revisions.** Each fork starts with the same median function. The evaluator checks every triple of integers from −2 to 2 before choosing a winner. Run `hy parallel.hy --fixture` to exercise the checked search strategy. The same operations are available in submitted project plans.
+**A parallel program searches several revisions.** Each fork starts with the same median function. The evaluator checks every triple of integers from −2 to 2 before choosing a winner. Run `hy parallel.hy --fixture` to exercise the checked search strategy. The same operations are available in submitted project plans.
 
 ```lisp
 (defprog search [program goal n worker judge]
