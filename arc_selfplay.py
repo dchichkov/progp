@@ -8,6 +8,7 @@ import operator
 from pathlib import Path
 import sqlite3
 import sys
+from threading import Lock
 
 import hy
 from arc_sdk import DEFAULT_CACHE, SDKWorlds
@@ -15,6 +16,7 @@ from audit import Journal, model_call
 from inference import standard
 from prog_eval import compile_prog, read_prog
 from prog_live import run_requests
+from prog_search import attempt, pmap
 from prog_store import Space
 from releases import open_store
 
@@ -102,7 +104,12 @@ def need(name, *args):
 
 
 def policy_capabilities():
-    return capabilities() | {"consult": lambda question, memory: need("consult", question, memory)}
+    return capabilities() | {
+        "delegate": lambda tasks: need("delegate", tasks),
+        "probe": lambda moves: need("probe", moves),
+        "remember-skill": lambda name, worker: need("remember-skill", name, worker),
+        "skill": lambda name: need("skill", name),
+    }
 
 
 def fingerprint(view):
@@ -132,10 +139,7 @@ def memory_size(value, budget=32768, depth=16):
     raise ValueError("Policy memory must contain plain data")
 
 
-def check_decision(decision, view):
-    if type(decision) is not list or len(decision) != 2 or type(decision[1]) is not dict:
-        raise ValueError("A policy must return [action memory]")
-    move, memory = decision
+def check_move(move, view):
     if type(move) is not list or not move or any(type(value) is not int for value in move):
         raise ValueError("A move must be an integer vector")
     action = move[0]
@@ -146,8 +150,15 @@ def check_decision(decision, view):
             raise ValueError("A click requires [6 x y] on the 64 by 64 SDK screen")
     elif len(move) != 1:
         raise ValueError("A simple action requires [id]")
-    memory_size(memory)
     return move
+
+
+def check_decision(decision, view):
+    if type(decision) is not list or len(decision) != 2 or type(decision[1]) is not dict:
+        raise ValueError("A policy must return [action memory]")
+    move, memory = decision
+    memory_size(memory)
+    return check_move(move, view)
 
 
 def compact_view(view):
@@ -161,7 +172,7 @@ def compact_view(view):
             spans[-1][1] = index
         else:
             spans.append([index, index, row])
-    return {key: view[key] for key in ("state", "levels", "total", "actions")} | {"grid_rows": spans}
+    return {key: view[key] for key in ("state", "levels", "total", "actions", "width", "height")} | {"grid_rows": spans}
 
 
 def view_delta(before, after):
@@ -170,11 +181,12 @@ def view_delta(before, after):
 
 
 class Player:
-    def __init__(self, worlds, steps, assistant=None, consult_limit=0):
+    def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0):
         self.worlds = worlds
         self.steps = steps
-        self.assistant = assistant
-        self.consult_limit = consult_limit
+        self.worker = worker
+        self.worker_limit = worker_limit
+        self.probe_limit = probe_limit
         self.play = program("arc-play", {"need": need}, fuel=2_000_000)
 
     def trial(self, revision, task):
@@ -184,38 +196,102 @@ class Player:
         samples = {"initial": compact_view(frame), "early_actions": []}
         trace = []
         progress = {}
-        consultations = []
+        worker_calls = []
+        probe_steps = 0
+        probe_sdk_calls = 0
+        skills = {}
 
         def policy_view():
-            return frame | {"consults_left": self.consult_limit - len(consultations)}
+            return frame | {
+                "workers_left": self.worker_limit - len(worker_calls),
+                "probe_steps_left": self.probe_limit - probe_steps,
+                "grid_rows": compact_view(frame)["grid_rows"],
+            }
 
-        def consult(question, memory):
-            if not self.assistant or len(consultations) >= self.consult_limit:
+        def delegate(tasks):
+            if type(tasks) is not list or len(tasks) > 8:
+                raise ValueError("delegate takes up to eight [role task evidence] vectors")
+            for task in tasks:
+                if type(task) is not list or len(task) != 3:
+                    raise ValueError("A delegation needs [role task evidence]")
+                role, objective, evidence = task
+                if type(role) is not str or not 1 <= len(role) <= 60 or \
+                        type(objective) is not str or not 1 <= len(objective) <= 1500:
+                    raise ValueError("Delegation needs a named role and a short task")
+                memory_size(evidence)
+            allowed = self.worker_limit - len(worker_calls) if self.worker else 0
+            assigned = tasks[:allowed]
+            view = compact_view(frame)
+
+            def do_work(task):
+                return attempt(lambda work: self.worker(view, *work), task)
+
+            programs = []
+            for result in pmap(do_work, assigned):
+                role, objective, _ = result["value"]
+                receipt = {"step": len(trace), "role": role, "task": objective}
+                worker_calls.append(receipt)
+                try:
+                    if result["error"] is not None:
+                        raise ValueError(result["error"])
+                    reply = result["result"]
+                    receipt["usage"] = reply.get("usage", {})
+                    if "error" in reply:
+                        raise ValueError(reply["error"])
+                    receipt["source"] = reply["source"]
+                    form = read_prog(reply["source"])
+                    if str(form[1]) != "arc-worker" or tuple(map(str, form[2])) != POLICY_SIGNATURE:
+                        raise ValueError("Expected (defprog arc-worker [view memory] ...)")
+                    programs.append(compile_prog(form, policy_capabilities()))
+                except (ValueError, TypeError, KeyError, SyntaxError) as error:
+                    receipt["error"] = str(error)
+                    programs.append(None)
+            return programs + [None] * (len(tasks) - len(assigned))
+
+        def probe(moves):
+            nonlocal probe_steps, probe_sdk_calls
+            if type(moves) is not list or len(moves) > self.probe_limit - probe_steps:
+                raise ValueError("Probe exceeds the remaining trial action allowance")
+            if not moves:
+                return []
+            branch = self.worlds(task)
+            branch_frame = branch.reset()
+            if branch.game_id != session.game_id or fingerprint(branch_frame) != initial:
                 return None
-            if type(question) is not str or not 1 <= len(question) <= 1500:
-                raise ValueError("Consultation requires a short question")
-            memory_size(memory)
-            receipt = {"step": len(trace), "question": question}
-            consultations.append(receipt)
-            try:
-                result = self.assistant(compact_view(frame), memory, question)
-                receipt["usage"] = result.get("usage", {})
-                if "error" in result:
-                    raise ValueError(result["error"])
-                receipt["source"] = result["source"]
-                form = read_prog(result["source"])
-                if str(form[1]) != "arc-guest" or tuple(map(str, form[2])) != POLICY_SIGNATURE:
-                    raise ValueError("Expected (defprog arc-guest [view memory] ...)")
-                return compile_prog(form, capabilities())
-            except (OSError, RuntimeError, ValueError, TypeError, KeyError, SyntaxError) as error:
-                receipt["error"] = str(error)
-                return None
+            for event in trace:
+                probe_sdk_calls += 1
+                branch_frame = branch.step(check_move(event["move"], branch_frame))
+                if fingerprint(branch_frame) != event["frame"]:
+                    return None
+            views = []
+            for move in moves:
+                if branch_frame["state"] != "NOT_FINISHED":
+                    break
+                checked = check_move(move, branch_frame)
+                probe_steps += 1
+                probe_sdk_calls += 1
+                branch_frame = branch.step(checked)
+                views.append(branch_frame)
+            return views
+
+        def use_skill(name, worker=None):
+            if type(name) is not str or not 1 <= len(name) <= 60:
+                raise ValueError("Use a short skill name")
+            if worker is not None:
+                if not callable(worker) or (name not in skills and len(skills) >= 32):
+                    raise ValueError("A reusable skill requires a program and an available slot")
+                skills[name] = worker
+            return skills.get(name)
 
         def advance(pending):
             nonlocal frame
             request = pending.request
-            if request.name == "consult" and len(request.args) == 2:
-                return pending.resume(consult(*request.args))
+            if request.name == "delegate":
+                return pending.resume(delegate(*request.args))
+            if request.name == "probe":
+                return pending.resume(probe(*request.args))
+            if request.name in ("skill", "remember-skill"):
+                return pending.resume(use_skill(*request.args))
             if request.name != "step" or len(request.args) != 1:
                 raise ValueError(f"Unexpected play effect: {request.name}")
             move = check_decision(request.args[0], frame)
@@ -243,8 +319,10 @@ class Player:
             "task": list(task), "game_id": session.game_id, "revision": revision.id,
             "state": frame["state"], "levels": levels, "total": frame["total"],
             "steps": len(trace), "progress_steps": progress, "initial": initial, "trace": trace,
-            "verified": verified, "error": error, "consultations": consultations,
-            "quality": [int(won), levels, -progress.get(levels, 0), -len(consultations) if levels else 0],
+            "verified": verified, "error": error, "workers": worker_calls,
+            "probe_steps": probe_steps, "probe_sdk_calls": probe_sdk_calls,
+            "quality": [int(won), levels, -progress.get(levels, 0),
+                        -probe_sdk_calls if levels else 0, -len(worker_calls) if levels else 0],
             "observations": samples,
         }
 
@@ -275,7 +353,7 @@ class Trainer:
         self.evolve = program("arc-evolve", {"need": need, "better?": self.better, "draft-policy": draft})
         self.trials = 0
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
-                             "consults": player.consult_limit})
+                             "workers": player.worker_limit, "probe_steps": player.probe_limit})
         self.suite = "arc-train/" + sha256(config.encode()).hexdigest()
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS arc_training (id INTEGER PRIMARY KEY, config TEXT NOT NULL)")
@@ -395,29 +473,36 @@ def live_proposer(path):
         evidence = [{
             key: row[key] for key in ("task", "game_id", "state", "levels", "total", "steps", "observations", "error")
         } | {"recent_moves": [event["move"] for event in row["trace"][-24:]],
-             "consultations": [{"source": item.get("source", "")[:2500], "error": item.get("error")}
-                               for item in row["consultations"][-2:]]} for row in rows]
+             "workers": [{"role": item["role"], "source": item.get("source", "")[:2500], "error": item.get("error")}
+                         for item in row["workers"][-4:]],
+             "probe_steps": row["probe_steps"]} for row in rows]
         prompt = (
-            "You are Articoder's ARC policy developer. Evolve your own checked program using the "
-            "training evidence below. An independent evaluator will run your saved policies on a held-out "
-            "set of ARC-AGI-3 games. Your feedback contains training data only. Develop policies that "
-            "transfer to unfamiliar games by adapting to their public observations during play. "
+            "You are Articoder. Evolve yourself into a specialized ARC-AGI-3 harness, using only your "
+            "training episodes for development and selection. An independent evaluator will run your saved "
+            "harness revisions on a held-out set of games. Your feedback contains only training evidence. "
+            "Develop a harness that transfers to unfamiliar games through its own observation and adaptation. "
             "Combine efficient Python-backed frame primitives with checked Lisp policy logic and prog/Articoder "
-            "instances for AI assistance. AI is available through the Articoder consult capability. Use local "
-            "computation for routine moves and spend consultations where they improve decisions. "
+            "child instances for AI work. The checked harness includes the coder and decides when to decompose "
+            "the problem, delegate, test a hypothesis, reuse skills, or act directly. Use local computation "
+            "for routine work and spend worker calls where they improve decisions. "
             "Return (defprog arc-policy [view memory] ...) as one bare Lisp form. "
             "The policy sees only public view and its own memory; start with an empty map each episode. "
             "Return [[id] new-memory] for simple moves or [[6 x y] new-memory] for a click. "
-            "Read view keys state, levels, total, actions, grid, frames, width, height and consults_left. "
-            "You may use (consult question memory) to ask an isolated Articoder instance for a checked "
-            "helper for the current public observation. It returns a callable program or None; call "
-            "the helper with view and memory. The parent remains responsible for the chosen action. "
+            "View keys: state, levels, total, actions, grid, frames, grid_rows, width, height, "
+            "workers_left, and probe_steps_left. (delegate [[role task evidence] ...]) splits work among "
+            "independent Articoder workers in parallel. It returns checked callables or None in submission "
+            "order. Workers receive the public frame and plain task evidence, and when called with view and "
+            "memory can return data or delegate further within the same episode budget. Use "
+            "(remember-skill name worker) and (skill name) to retain and retrieve a worker across moves. "
+            "(probe [move ...]) tries actions on a fresh replay of the current session and returns the public "
+            "successor views, or None if the original trace does not reproduce. Probes leave the live session "
+            "at its original state. Your checked harness chooses the actual move. "
             "The Python primitives (points grid color) return coordinates [x y], and (pixel-changes old-grid "
             "new-grid) returns [x y old new] records. "
             "Use only defprog, let, if, fn, do, vector literals and the listed calls. In a let, each binding "
             "can reference earlier bindings. Use nested if for short-circuit conditions. "
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
-            "reduce actions to the same progress, then use fewer consultations. Use actual observations, "
+            "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
             "Available functions: " + ", ".join(capabilities()) + ".\n\nIncumbent:\n" + incumbent.source
             + "\n\nTraining evidence (rows are hexadecimal colors):\n" + json.dumps(evidence)
@@ -434,26 +519,30 @@ def live_proposer(path):
     return propose
 
 
-def live_assistant():
+def live_worker():
     from subscription import subscription_client
 
     provider = None
+    provider_lock = Lock()
 
-    def assist(view, memory, question):
+    def work(view, role, objective, evidence):
         nonlocal provider
-        if provider is None:
-            provider = subscription_client(prompt_limit=None)
+        with provider_lock:
+            if provider is None:
+                provider = subscription_client(prompt_limit=None)
         prompt = (
-            "You are a guest Articoder instance in one ARC-AGI-3 episode. Return one checked "
-            "(defprog arc-guest [view memory] ...) with a legal move and updated memory as "
-            "[[id] memory] or [[6 x y] memory]. Use only the public frame and the parent's question. "
-            "Public grid rows are hexadecimal colors. Checked forms are defprog, let, if, fn, do and "
-            "vectors. Callable capabilities: " + ", ".join(capabilities()) + ".\n\n"
-            + json.dumps({"view": view, "memory": memory, "question": question})
+            "You are an Articoder child instance assigned a subtask within one ARC-AGI-3 episode. "
+            "Return one checked (defprog arc-worker [view memory] ...) that performs the assigned task. "
+            "Its result goes to the parent, which chooses the appropriate action. The checked runtime "
+            "binds public grid, frames, grid_rows, actions, levels, state, width, height, total and "
+            "the remaining worker and probe allowances. Delegation, probes and skills share the parent "
+            "episode's budget. Use defprog, let, if, fn, do and vectors. Callable capabilities: "
+            + ", ".join(policy_capabilities()) + ".\n\n"
+            + json.dumps({"view": view, "role": role, "task": objective, "evidence": evidence})
         )
         return provider(standard, prompt)
 
-    return assist
+    return work
 
 
 def evaluate_saved(path, player, revisions, seeds):
@@ -482,7 +571,8 @@ def argument_parser():
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--steps", type=int, default=128)
-    parser.add_argument("--consults", type=int, default=2)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--probe-steps", type=int, default=16)
     commands = parser.add_subparsers(dest="command", required=True)
     train = commands.add_parser("train")
     train.add_argument("--rounds", type=int, default=1)
@@ -497,11 +587,11 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.steps <= 3000:
         parser.error("--steps must be between 1 and 3000")
-    if not 0 <= args.consults <= 32:
-        parser.error("--consults must be between 0 and 32 per episode")
+    if not 0 <= args.workers <= 32 or not 0 <= args.probe_steps <= 256:
+        parser.error("Use 0 to 32 workers and 0 to 256 probe steps per episode")
     with redirect_stdout(sys.stderr):
-        assistant = live_assistant() if args.consults else None
-        player = Player(SDKWorlds(args.cache), args.steps, assistant, args.consults)
+        worker = live_worker() if args.workers else None
+        player = Player(SDKWorlds(args.cache), args.steps, worker, args.workers, args.probe_steps)
         if args.command == "train":
             if args.rounds < 0:
                 parser.error("--rounds must be nonnegative")

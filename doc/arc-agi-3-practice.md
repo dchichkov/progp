@@ -1,15 +1,17 @@
 # Articoder plays ARC-AGI-3
 
-The player and its evolution loop are checked Articoder programs. `arc-play.arti` invokes the active policy on each public SDK observation and carries the policy’s episode memory forward. `arc-evolve.arti` asks Articoder for a child policy, compares that child on fresh training episodes, and promotes a verified improvement through the Articoder revision store. `arc_sdk.py` opens the official environments and translates their public observations and actions. [ARC Prize public games](https://arcprize.org/tasks?v=3) · [Official SDK](https://docs.arcprize.org/)
+Articoder evolves itself into a specialized ARC-AGI-3 harness. The checked harness combines Python-backed frame operations, Lisp and `prog` for decision-making, and other Articoder instances for delegated work. `arc-play.arti` runs the current harness on each public SDK observation and carries its episode memory forward. `arc-evolve.arti` asks Articoder to revise the harness, compares the resulting program on fresh training episodes, and promotes verified improvements through the Articoder revision store. `arc_sdk.py` translates public observations and actions from the official environments. [ARC Prize public games](https://arcprize.org/tasks?v=3) · [Official SDK](https://docs.arcprize.org/)
 
 | Split | Public environments | Seeds |
 | --- | --- | --- |
 | Training | `ar25`, `bp35`, `vc33` | `0` for search and `1` for confirmation |
 | Held-out validation | `ft09`, `ls20` | `2` by default |
 
-The trainer gives the developer its current checked policy, public training observations and recent training results. The developer knows its saved policies face held-out evaluation. It receives feedback from training only. Policies can use Python-backed frame operations in checked Lisp, maintain episode memory and call `(consult question memory)` for an isolated Articoder guest. The parent runs the guest’s checked program and chooses the SDK action. Every consultation is recorded in the episode that requested it.
+The training Articoder gets its current harness, public training observations, and recent training results. Its assignment tells it that an independent evaluator will run saved revisions on held-out games. The trainer gives it feedback from training only.
 
-A revision retains each previously verified training level and win. It improves the score by clearing more levels, reaching `WIN`, reaching the same progress in fewer SDK actions, or spending fewer consultations at the same level and action count. Independent replay checks every observed frame against a fresh SDK session. Validation reads the deployed revision store and uses fresh instances of the held-out games. Fixed public games can produce identical layouts across seeds.
+The harness decides how to split work using `(delegate [[role task evidence] ...])`. Child Articoder instances work in parallel and return checked programs. When executed, they can delegate further within the same episode allowance. The parent can reuse a worker across moves with `remember-skill` and `skill`, and test candidate moves with `probe` on a fresh replay before choosing an action for the live session. Episode receipts record worker calls and token use, live moves, and probe overhead.
+
+A revision retains each previously verified training level and win. It improves by clearing more levels, reaching `WIN`, reaching the same progress in fewer live SDK actions, or spending fewer probe steps and worker calls at the same progress. Probe overhead includes rebuilding the session up to its current move. Independent replay checks every observed frame against a fresh SDK session. Validation reads the deployed revision store and uses fresh instances of the held-out games. Fixed public games can produce identical layouts across seeds.
 
 ## Run
 
@@ -23,4 +25,4 @@ python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" train
 python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" validate
 ```
 
-Use `validate --revision ID` to replay a saved policy. Repeat `--revision` or `--seed` to compare several revisions or fresh sessions. Use the same `--steps` and `--consults` values for a training store across resumes and for comparable validation results. `--consults` defaults to two calls per episode. The store contains checked policy lineage, activation receipts and training trials. Save validation reports separately as JSON for independent monitoring.
+Use `validate --revision ID` to replay a saved harness. Repeat `--revision` or `--seed` to compare several revisions or fresh sessions. Use the same `--steps`, `--workers`, and `--probe-steps` values for a training store across resumes and for comparable validation results. By default, each episode allows 128 live moves, four worker calls, and 16 trial moves through `probe`. Each evolution round allows up to three proposal calls, including compiler retries. The subscription transport records token use and applies call and episode limits. The store contains checked harness lineage, activation receipts, and training trials. Save validation reports separately as JSON for independent monitoring.
