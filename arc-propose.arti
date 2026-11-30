@@ -1,17 +1,19 @@
 (defprog arc-propose [incumbent baseline training confirmation previous remaining]
-  (if (> remaining 0)
+  (if (= remaining 0)
+    incumbent
     (let [proposal (need "propose" incumbent baseline previous)
           child (get proposal "revision")
-          attempts (- remaining 1)]
-      (if (= child None)
-        (arc-propose incumbent baseline training confirmation proposal attempts)
-        (let [trial (need "evaluate" child training "training")
-              passed (better? trial baseline)
-              active (if passed (need "promote" incumbent child confirmation) incumbent)]
-          (if (= active incumbent)
-            (let [error (if passed
-                          "Fresh confirmation did not reproduce a verified improvement."
-                          "The training trial did not show a verified improvement.")]
-              (arc-propose incumbent baseline training confirmation (put proposal "error" error) attempts))
-            active))))
-    incumbent))
+          attempts (if (= remaining None) None (- remaining 1))]
+      (if (get proposal "finished")
+        incumbent
+        (if (= child None)
+          (arc-propose incumbent baseline training confirmation proposal attempts)
+          (let [trial (need "evaluate" child training "training")
+                passed (better? trial baseline)
+                active (if passed (need "promote" incumbent child confirmation) incumbent)]
+            (if (= active incumbent)
+              (let [error (if passed
+                            "Fresh confirmation did not reproduce a verified improvement."
+                            "The training trial did not show a verified improvement.")]
+                (arc-propose incumbent baseline training confirmation (put proposal "error" error) attempts))
+              active)))))))

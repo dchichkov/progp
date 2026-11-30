@@ -595,6 +595,7 @@ class Trainer:
             history[revision]["trials"].append(summary)
         candidate = None
         source = None
+        finished = False
         error = "The developer returned no policy"
         try:
             source = self.propose(incumbent, evidence, list(history.values()), previous)
@@ -604,7 +605,9 @@ class Trainer:
         if source:
             try:
                 form = read_form(source)
-                if isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
+                if form == Expression([Symbol("finish-round")]):
+                    finished = True
+                elif isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
                     candidate = self.space.edit(incumbent, form)
                 else:
                     form = read_prog(source)
@@ -620,7 +623,7 @@ class Trainer:
                 "INSERT INTO arc_proposals(incumbent,revision,source,error) VALUES (?,?,?,?)",
                 (incumbent.id, candidate.id if candidate is not None else None, source, error),
             )
-        return pending.resume({"revision": candidate, "source": source, "error": error})
+        return pending.resume({"revision": candidate, "source": source, "error": error, "finished": finished})
 
     def run(self, rounds, budget=None):
         if budget is not None:
@@ -629,6 +632,8 @@ class Trainer:
         active = incumbent
         stopped = None
         round_reports = []
+        # Preserve the retry bound for callers without a shared model allowance.
+        attempt_limit = 3 if budget is None else None
         for index in range(rounds):
             if index and budget is not None:
                 budget.begin_round()
@@ -636,7 +641,7 @@ class Trainer:
             stopped = None
             try:
                 comparison = {}
-                active = run_requests(self.evolve, [active, self.training, self.confirmation],
+                active = run_requests(self.evolve, [active, self.training, self.confirmation, attempt_limit],
                                       lambda pending: self.effect(pending, comparison))
             except InsufficientTokens as error:
                 stopped = str(error)
@@ -683,7 +688,9 @@ def live_proposer(path, budget):
             "Return one bare Lisp form. Prefer (template-edit pattern replacement) for a local change to "
             "Incumbent below. The pattern must match exactly one subtree. Use (? name) to capture a subtree "
             "in the pattern and reuse it in the replacement. For broader changes, return "
-            "(defprog arc-policy [view memory] ...). "
+            "(defprog arc-policy [view memory] ...). Use the remaining round budget to refine a rejected "
+            "proposal or try a different approach. Return (finish-round) to end this round with Incumbent "
+            "when another attempt is unlikely to help. "
             "The policy sees only public view and its own memory; start with an empty map each episode. "
             "Return [[id] new-memory] for simple moves or [[6 x y] new-memory] for a click. "
             "Use (fuel-left) to read the remaining checked instruction allowance and limit expensive work. "
