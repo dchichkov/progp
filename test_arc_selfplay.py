@@ -126,15 +126,14 @@ class ArcSelfPlayTests(TestCase):
 
             with closing(open_store(state / STORE)) as db:
                 trainer = Trainer(db, player, training, confirmation, propose)
-                overfit = trainer.run(1)
-                self.assertEqual(overfit["active_revision"], overfit["initial_revision"])
                 improved = trainer.run(1)
                 self.assertNotEqual(improved["active_revision"], improved["initial_revision"])
                 self.assertEqual(improved["lineage"], [improved["active_revision"], improved["initial_revision"]])
                 receipts = [json.loads(row[0]) for row in db.execute("SELECT receipt FROM arc_trials")]
                 self.assertTrue(all(row["verified"] and row["task"][0] == "seen" for row in receipts))
                 self.assertEqual(sent, [[["seen", 0]]] * 3)
-                self.assertEqual(feedback, [None, "Unbound name: unknown", None])
+                self.assertEqual(feedback, [None, "Unbound name: unknown",
+                                            "Fresh confirmation did not reproduce a verified improvement."])
 
             contents = (state / STORE).read_bytes()
             comparison = evaluate_saved(
@@ -193,7 +192,7 @@ class ArcSelfPlayTests(TestCase):
 
         with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
             trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
-            result = trainer.run(2)
+            result = trainer.run(1)
             self.assertNotEqual(result["active_revision"], result["initial_revision"])
 
     def test_policy_can_read_remaining_fuel_and_stop_with_verified_progress(self):
@@ -233,10 +232,26 @@ class ArcSelfPlayTests(TestCase):
         with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
             sources = iter([bad, guarded])
             trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], lambda *args: next(sources))
-            result = trainer.run(2)
+            result = trainer.run(1)
             bad_receipt = db.execute("SELECT receipt FROM arc_trials WHERE json_extract(receipt, '$.error') IS NOT NULL").fetchone()
             self.assertEqual(json.loads(bad_receipt[0])["error"], "lookup requires a map")
             self.assertNotEqual(result["active_revision"], result["initial_revision"])
+
+    def test_rejected_trials_use_at_most_three_proposals_per_round(self):
+        attempts = []
+
+        def propose(incumbent, evidence, history, previous):
+            attempts.append(previous["error"] if previous else None)
+            return "(defprog arc-policy [view memory] None)"
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            suite = [(str(game), 0) for game in range(5)]
+            trainer = Trainer(db, Player(worlds, 4), suite, suite, propose)
+            result = trainer.run(1)
+
+        self.assertEqual(attempts, [None] + ["The training trial did not show a verified improvement."] * 2)
+        self.assertEqual(result["active_revision"], result["initial_revision"])
+        self.assertEqual(result["trials"], 25)
 
     def test_policy_recovers_from_a_worker_error_and_keeps_shared_fuel_and_probes(self):
         bad_worker = '''(defprog arc-worker [view memory]

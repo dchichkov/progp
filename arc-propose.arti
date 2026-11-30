@@ -1,8 +1,17 @@
-(defprog arc-propose [incumbent evidence previous remaining]
+(defprog arc-propose [incumbent baseline training confirmation previous remaining]
   (if (> remaining 0)
-    (let [proposal (need "propose" incumbent evidence previous)
-          revision (get proposal "revision")]
-      (if (= revision None)
-        (arc-propose incumbent evidence proposal (- remaining 1))
-        revision))
-    None))
+    (let [proposal (need "propose" incumbent baseline previous)
+          child (get proposal "revision")
+          attempts (- remaining 1)]
+      (if (= child None)
+        (arc-propose incumbent baseline training confirmation proposal attempts)
+        (let [trial (need "evaluate" child training "training")
+              passed (better? trial baseline)
+              active (if passed (need "promote" incumbent child confirmation) incumbent)]
+          (if (= active incumbent)
+            (let [error (if passed
+                          "Fresh confirmation did not reproduce a verified improvement."
+                          "The training trial did not show a verified improvement.")]
+              (arc-propose incumbent baseline training confirmation (put proposal "error" error) attempts))
+            active))))
+    incumbent))
