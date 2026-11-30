@@ -115,9 +115,13 @@
                   (except [[ValueError OSError subprocess.SubprocessError]]
                     (raise (_unavailable-post) :from None))))
   (try
-    (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=" mode) :uri True :timeout 1))]
+    (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=" mode) :uri True
+                                        :timeout (if (= mode "rw") 15 1)))]
       (yield #(db path)))
-    (except [sqlite3.Error] (raise (_unavailable-post) :from None))))
+    (except [err sqlite3.Error]
+      (when (in (getattr err "sqlite_errorcode" None) [sqlite3.SQLITE_BUSY sqlite3.SQLITE_LOCKED])
+        (raise (ValueError "The review board is busy. Retry this action.") :from err))
+      (raise (_unavailable-post) :from None))))
 
 (defn _require-reaction-access [db root backend path actor parent]
   (when (not (board-identity? db backend)) (raise (_unavailable-post)))
