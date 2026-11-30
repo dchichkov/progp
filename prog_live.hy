@@ -67,9 +67,8 @@
   (pending.call revision #* actuals))
 
 
-(defn run-requests [program args [on-request None]]
-  "Run a checked program and handle each live suspension outside the evaluator."
-  (setv state (start program #* args))
+(defn drive-requests [state [on-request None]]
+  "Drive a checked result or suspension through its remaining live requests."
   (while (isinstance state Suspension)
     (when (is on-request None)
       (raise (RuntimeError f"No handler for checked request: {state.request.name}.")))
@@ -80,6 +79,11 @@
     (when pending.pending
       (raise (RuntimeError "Handler returned without consuming the continuation."))))
   state)
+
+
+(defn run-requests [program args [on-request None]]
+  "Run a checked program and handle each live suspension outside the evaluator."
+  (drive-requests (start program #* args) on-request))
 
 
 (defn live-handler [space environment developer [on-break None]]

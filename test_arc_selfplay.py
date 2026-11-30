@@ -155,6 +155,38 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual((trial["levels"], trial["steps"], trial["state"]), (1, 1, "NOT_FINISHED"))
             self.assertTrue(trial["verified"], trial["error"])
 
+    def test_policy_recovers_from_a_worker_error_and_keeps_shared_fuel_and_probes(self):
+        bad_worker = '''(defprog arc-worker [view memory]
+                          (do (probe [[6 1 0]])
+                              (map (fn [x] (+ x 1)) (range 80))
+                              (get memory "last_move")))'''
+        policy_source = '''(defprog arc-policy [view memory]
+                            (let [workers (delegate [["main" "Test a move" []] ["backup" "Find a move" []]])
+                                  before (fuel-left)
+                                  choice (try-worker (get workers 0) view memory)]
+                              (if (= choice None)
+                                (if (> (- before (fuel-left)) 300)
+                                  (try-worker (get workers 1) view memory)
+                                  None)
+                                choice)))'''
+
+        def work(view, role, objective, evidence):
+            return {"source": bad_worker if role == "main" else ADAPTIVE.replace("arc-policy", "arc-worker")}
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            player = Player(worlds, 4, work, 2, 1, fuel=4096)
+            trainer = Trainer(db, player, [("seen", 0)], [("seen", 1)], None)
+            policy = trainer.space.commit(policy_source)
+            trial = player.trial(policy, ("seen", 0))
+            self.assertTrue(trial["verified"], trial["error"])
+            self.assertEqual((trial["levels"], trial["steps"], trial["probe_steps"]), (1, 1, 1))
+            self.assertEqual(trial["workers"][0]["error"], "'last_move'")
+            self.assertNotIn("error", trial["workers"][1])
+
+            exhausted = Player(worlds, 4, work, 2, 1, fuel=256).trial(policy, ("seen", 0))
+            self.assertEqual(exhausted["error"], "Program evaluation fuel exhausted.")
+            self.assertEqual((exhausted["steps"], exhausted["probe_steps"]), (0, 1))
+
     def test_policy_delegates_work_reuses_a_skill_and_probes_before_acting(self):
         assignments = []
         sessions = []

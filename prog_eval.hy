@@ -89,7 +89,17 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (setv callee (_call-frame closure args)
           [budget [caller stack callers]] (self._continuation True))
     (.append callers caller)
-    (_with-budget budget _evaluate budget True #(callee stack callers))))
+    (_with-budget budget _evaluate budget True #(callee stack callers)))
+
+  (defn start-child [self program #* args]
+    "Start a separate checked call with shared fuel, leaving this wait pending."
+    (setv [budget _] (self._continuation)
+          closure (_as-closure program))
+    (when (isinstance self.request AuthorizationNeed)
+      (raise (TypeError "An authorization request must be answered with a reply.")))
+    (when (is closure None)
+      (raise (TypeError "Suspension.start_child expects a checked program.")))
+    (_with-budget budget _run closure args True)))
 
 (defn _entry-budget [closure]
   (or (getattr _invocation "parked" None) [closure._fuel]))

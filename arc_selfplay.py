@@ -16,8 +16,8 @@ from arc_sdk import DEFAULT_CACHE, SDKWorlds
 from audit import Journal, model_call
 from coder_context import estimate
 from inference import standard
-from prog_eval import compile_prog, fuel_left, read_prog
-from prog_live import run_requests
+from prog_eval import FuelExhausted, compile_prog, fuel_left, read_prog
+from prog_live import drive_requests, run_requests
 from prog_search import attempt, pmap
 from prog_store import Space
 from releases import open_store
@@ -175,6 +175,7 @@ def policy_capabilities():
         "map-checked": checked_map,
         "fuel-left": fuel_left,
         "delegate": lambda tasks: need("delegate", tasks),
+        "try-worker": lambda worker, view, memory: need("try-worker", worker, view, memory),
         "probe": lambda moves: need("probe", moves),
         "remember-skill": lambda name, worker: need("remember-skill", name, worker),
         "skill": lambda name: need("skill", name),
@@ -267,6 +268,8 @@ class Player:
         trace = []
         progress = {}
         worker_calls = []
+        worker_receipts = {}
+        running_workers = set()
         probe_steps = 0
         probe_sdk_calls = 0
         skills = {}
@@ -313,7 +316,9 @@ class Player:
                     form = read_prog(reply["source"])
                     if str(form[1]) != "arc-worker" or tuple(map(str, form[2])) != POLICY_SIGNATURE:
                         raise ValueError("Expected (defprog arc-worker [view memory] ...)")
-                    programs.append(compile_prog(form, policy_capabilities()))
+                    worker = compile_prog(form, policy_capabilities())
+                    worker_receipts[worker] = receipt
+                    programs.append(worker)
                 except (ValueError, TypeError, KeyError, SyntaxError) as error:
                     receipt["error"] = str(error)
                     programs.append(None)
@@ -354,11 +359,27 @@ class Player:
                 skills[name] = worker
             return skills.get(name)
 
+        def try_worker(pending, worker, view, memory):
+            if not callable(worker) or worker not in worker_receipts or worker in running_workers:
+                return None
+            running_workers.add(worker)
+            try:
+                return drive_requests(pending.start_child(worker, view, memory), advance)
+            except FuelExhausted:
+                raise
+            except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
+                worker_receipts[worker]["error"] = str(error)
+                return None
+            finally:
+                running_workers.remove(worker)
+
         def advance(pending):
             nonlocal frame
             request = pending.request
             if request.name == "delegate":
                 return pending.resume(delegate(*request.args))
+            if request.name == "try-worker":
+                return pending.resume(try_worker(pending, *request.args))
             if request.name == "probe":
                 return pending.resume(probe(*request.args))
             if request.name in ("skill", "remember-skill"):
@@ -509,11 +530,13 @@ class Trainer:
             summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")} | {"stage": stage}
             if trial["error"]:
                 summary["recent_moves"] = [event["move"] for event in trial["trace"][-8:]]
-                if trial["workers"]:
-                    worker = trial["workers"][-1]
-                    summary["last_worker"] = {
-                        "role": worker["role"], "source": worker.get("source", "")[:2500], "error": worker.get("error"),
-                    }
+            worker = next((item for item in reversed(trial["workers"]) if item.get("error")), None)
+            if worker is None and trial["error"] and trial["workers"]:
+                worker = trial["workers"][-1]
+            if worker is not None:
+                summary["last_worker"] = {
+                    "role": worker["role"], "source": worker.get("source", "")[:2500], "error": worker.get("error"),
+                }
             history[revision]["trials"].append(summary)
         source = self.propose(incumbent, evidence, list(history.values()), previous)
         candidate = None
@@ -587,6 +610,8 @@ def live_proposer(path, budget):
             "independent Articoder workers in parallel. It returns checked callables or None in submission "
             f"order. {DELEGATION_LIMITS}Workers receive the public frame and plain task evidence, and when called with view and "
             "memory can return data or delegate further within the same episode budget. Use "
+            "(try-worker worker view memory) to run a delegated worker and receive None on a worker runtime error. "
+            "Choose a fallback when a worker returns None. The call still uses the episode's fuel and effect budgets. Use "
             "(remember-skill name worker) and (skill name) to retain and retrieve a worker across moves. "
             "(probe [move ...]) tries actions on a fresh replay of the current session and returns the public "
             "successor views, or None if the original trace does not reproduce. Probes leave the live session "
@@ -638,6 +663,7 @@ def live_worker(budget):
             "grid_rows, actions, levels, state, width, height, total, workers_left, and probe_steps_left. "
             "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
             "(fuel-left) reads the episode's remaining checked instruction allowance. "
+            "(try-worker worker view memory) runs a delegated worker and returns None on a worker runtime error. "
             f"Delegation, probes and skills share the parent episode's budget. {DELEGATION_LIMITS}Call them directly or use "
             "(map-checked callback items) for callbacks that may invoke them. Use defprog, let, if, fn, "
             f"do and vectors. {POLICY_DATA_CONTRACT} Callable capabilities: "
