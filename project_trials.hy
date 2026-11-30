@@ -509,8 +509,9 @@ class HeldOut(unittest.TestCase):
   {"rule" "Count any run without an independent pass as a failure. Prefer fewer failures, then fewer serial requests on jointly passing task/repeat pairs. Keep the incumbent on a calibration tie; if nominated, it is compared with itself on the held-out family."
    "folds" folds})
 
-(defn study [store out repeats provider-factory * [row-budget None]]
-  "Optionally limit each publication to #(tokens seconds), excluding independent verification."
+(defn study [store out repeats provider-factory * [row-budget None] [external-holdouts None]]
+  "Run a paired study, optionally limiting each publication to #(tokens seconds).
+  External holdout pins replace built-in suites only for the named tasks."
   (setv [pins sources] (read-strategies store) task-list (tasks) repos {} rows []
         report {"store" (str store) "strategies" sources "repeats" repeats
                 "mode" (if provider-factory "live" "fixture")
@@ -519,6 +520,12 @@ class HeldOut(unittest.TestCase):
                 "activated_during_trials" False "max_requests" max-requests
                 "timing" "Per-run seconds count publication and verification work, excluding time queued between them. Observation times are elapsed from study start."
                 "tasks" [] "trials" rows})
+  (setv by-name (dfor task task-list (get task "name") task))
+  (when (is external-holdouts None) (setv external-holdouts {}))
+  (when (not (and (isinstance external-holdouts dict)
+                  (all (gfor [name pin] (.items external-holdouts)
+                             (and (in name by-name) (isinstance pin dict))))))
+    (raise (ValueError "External holdouts must map known study task names to suite pins.")))
   (.mkdir out :parents True :exist-ok False)
   (setv started (time.monotonic))
   (for [task task-list]
@@ -533,10 +540,12 @@ class HeldOut(unittest.TestCase):
     (.append rows (publish out repo base task role (get pins role) repeat provider-factory
                     #** (if (is row-budget None) {} {"row_budget" row-budget})))
     (save-report out report))
-  (setv by-name (dfor task task-list (get task "name") task))
   (for [row rows]
     (setv name (get row "task"))
-    (verify (get repos name 0) (get by-name name) row started)
+    (if (and (= (get row "status") "published") (in name external-holdouts))
+      (verify (get repos name 0) (get by-name name) row started
+              :external-holdout (| (get external-holdouts name) {"commit" (get row "commit")}))
+      (verify (get repos name 0) (get by-name name) row started))
     (save-report out report))
   (setv (get report "ranking") (rank rows task-list)
         (get report "transfer") (transfer rows (get report "tasks") pins)
@@ -554,12 +563,22 @@ class HeldOut(unittest.TestCase):
   (.add-argument cli "--repeats" :type int :default 2)
   (.add-argument cli "--row-tokens" :type int :help "Token grant per publication (both modes).")
   (.add-argument cli "--row-seconds" :type int :help "Optional wall-time limit for a --row-tokens grant, in seconds.")
+  (.add-argument cli "--external-holdouts" :type Path
+    :help "Host-owned JSON file mapping task names to pins with suite, suite_sha256, and case_ids.")
   (setv args (.parse-args cli) store (.resolve args.store) out (.resolve args.out) factory None)
   (when (and (is-not args.row-seconds None) (is args.row-tokens None))
     (.error cli "--row-seconds requires --row-tokens."))
   (when (any (gfor limit [args.row-tokens args.row-seconds] :if (is-not limit None) (<= limit 0)))
     (.error cli "Row limits must be positive integers."))
   (when (< args.repeats 2) (.error cli "--repeats must be at least 2."))
+  (setv external-holdouts None)
+  (when (is-not args.external-holdouts None)
+    (try
+      (setv external-holdouts (json.loads (.read-text args.external-holdouts :encoding "utf-8")))
+      (except [error [OSError ValueError]]
+        (.error cli "--external-holdouts must point to a readable JSON file.")))
+    (when (not (isinstance external-holdouts dict))
+      (.error cli "--external-holdouts must contain a JSON object keyed by task name.")))
   (when args.live
     (import subscription [subscription-client])
     (setv factory (fn [] (subscription-client :prompt_limit None))))
@@ -574,8 +593,9 @@ class HeldOut(unittest.TestCase):
             (get os.environ "GIT_CONFIG_NOSYSTEM") "1")
       (when args.live
         (setv (get policy "model") "gpt-6.2-sol" (get policy "effort") "high"))
-      (study store out args.repeats factory :row-budget
-             (when (is-not args.row-tokens None) #(args.row-tokens args.row-seconds)))
+      (study store out args.repeats factory
+             :row-budget (when (is-not args.row-tokens None) #(args.row-tokens args.row-seconds))
+             :external-holdouts external-holdouts)
       (finally
         (os.chdir old-dir)
         (.clear policy)
