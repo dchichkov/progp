@@ -5,3 +5,5 @@
 - [ ] [Address the first architectural review](FEEDBACK.md#first-architectural-review).
 - [ ] [Address the second architectural review](FEEDBACK.md#second-architectural-review).
 - [ ] [Track the remaining work on process budgets](FEEDBACK.md#process-budgets).
+- [ ] [Address the third and forth architectural reviews](FEEDBACK.md#very-large-file-navigate-it-carefully).
+- [ ] See how Articoder as a harness is doing on Aider Polyglot/Python Subset benchmark, with Sol model.
