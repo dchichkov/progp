@@ -87,14 +87,14 @@
   (when (is-not observer None)
     (observer (dfor key ["step" "status" "identity" "cost"] :if (in key report) key (get report key)))))
 
-(defn record-step [run stage]
+(defn record-step [run stage * [announce True]]
   (time-limit)
   (setv report (get run :report) (get report "step") stage
         (get report "budget") (budget-summary run) (get report "cost") (cost-summary run))
   (when (and (.get run ':out) (= (.get report "status") "running")) (save-report (get run :out) report))
-  (notify-progress (.get run ':progress-observer) report))
+  (when announce (notify-progress (.get run ':progress-observer) report)))
 
-(defn invoke-context [run stage view info [topic-reply False]]
+(defn invoke-context [run stage view info [topic-reply False] * [announce True]]
   (setv prompt (ctx.render view) start (time.monotonic) invoke (get run :invoke)
         requests (get run :report "requests"))
   (when (and requests (in "context" (get requests -1)))
@@ -104,7 +104,7 @@
   (setv call-policy (| policy {"output_limit" (get info "output_reserve")}))
   (when (isinstance invoke Journal) (setv (get call-policy "_context") [view info]))
   (reserve "calls")
-  (record-step run stage)
+  (record-step run stage :announce announce)
   (setv reply (try (model-call invoke call-policy prompt (.get (get run :report) "identity" "project-coder") stage)
                    (except [error RuntimeError]
                      (| {"error" (str error)} (if (hasattr error "activity_id") {"activity_id" error.activity_id} {}))))
@@ -213,9 +213,16 @@
   (setv (get info "confirmed_ref") confirmation)
   [view info])
 
+(defn request-context [run stage view [allowance None] [topic-reply False]]
+  ;; A stage observer may deliver mail. Announce before taking the inbox snapshot.
+  (setv observed (and (isinstance (.get run ':principal) Principal)
+                      (is-not (.get run ':progress-observer) None)))
+  (when observed (record-step run stage))
+  (setv [prepared info] (prepare-context run stage view allowance))
+  [prepared info (invoke-context run stage prepared info topic-reply :announce (not observed))])
+
 (defn dispatch-context [run stage view]
-  (setv [view info] (prepare-context run stage view))
-  (invoke-context run stage view info))
+  (get (request-context run stage view) 2))
 
 (defn read-excerpt [view form]
   (setv [field member start count] (parts form 'context-read 4))
@@ -286,9 +293,7 @@
   (defn board-request? [form] (or (tagged form 'tally) (tagged form 'signal!)))
   (defn read [q] (observe q run :step stage))
   (defn request-stage [current allowance]
-    (setv [prepared info] (prepare-context run stage current allowance))
-    [prepared info (if topic-reply (invoke-context run stage prepared info :topic-reply True)
-                     (invoke-context run stage prepared info))])
+    (request-context run stage current allowance topic-reply))
   (while True
     (setv remaining (- excerpt-limit (len excerpts))
           allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"

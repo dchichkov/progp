@@ -1,0 +1,35 @@
+(import json os unittest)
+(import tempfile [TemporaryDirectory])
+(import unittest.mock [patch])
+(import identity [principal send-private!])
+(import project_agent)
+
+(defclass ConfirmedMailTurn [unittest.TestCase]
+  (defn test_one_stage_announcement_and_the_exact_confirmed_mail [self]
+    (with [directory (TemporaryDirectory)
+           state (patch.dict os.environ {"XDG_STATE_HOME" directory})]
+      (setv recipient (principal "recipient@progp.test" "fixture")
+            sender (principal "sender@progp.test" "fixture")
+            announced [] controls [] regular [] report {"identity" recipient.address "requests" []})
+      (defn observe [event]
+        (when (= (get event "step") "test")
+          (setv item (+ "at-stage-" (str (+ 1 (len announced)))))
+          (.append announced item)
+          (send-private! sender recipient.address `(notice-at ~item) item)))
+      (defn provider [policy prompt]
+        (setv [protocol contract wire] (.split prompt "\n" 2)
+              body (json.loads wire))
+        (if (.startswith contract "Large context.")
+          (do (.append controls (get body "ref"))
+              {"source" (.format "(confirm {})" (json.dumps (get body "ref"))) "fixture" True})
+          (do (.append regular [(get report "step") body])
+              {"source" "(review \"Read the approved context.\" 8)" "fixture" True})))
+      (setv run {:principal recipient :report report :progress-observer observe :invoke provider :confirm-tokens 1})
+      (project_agent.ask run "test" "Return the review form." {"goal" "Inspect local mail" "identity" recipient.address "mail" []})
+      (.assertEqual self announced ["at-stage-1"] "A confirmed call must announce its work stage only once.")
+      (.assertEqual self (len regular) 1)
+      (setv [[during body]] regular)
+      (.assertEqual self during "test")
+      (.assertIn self "at-stage-1" (str (get body "mail")))
+      (.assertEqual self (len controls) 1)
+      (.assertEqual self (get report "requests" -1 "context" "confirmed_ref") (get controls 0)))))
