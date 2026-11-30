@@ -94,6 +94,13 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
 (defn _entry-budget [closure]
   (or (getattr _invocation "parked" None) [closure._fuel]))
 
+(defn fuel-left []
+  "Return the remaining instruction allowance during the current checked call."
+  (setv budget (getattr _invocation "budget" None))
+  (when (is budget None)
+    (raise (RuntimeError "Fuel can only be read during a checked invocation.")))
+  (get budget 0))
+
 (defn _with-process-driver [drive]
   ;; A host call can drive a child to completion before returning to its VM.
   ;; Park the caller between child invocations, but keep their fuel shared.

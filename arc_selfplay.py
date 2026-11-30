@@ -16,7 +16,7 @@ from arc_sdk import DEFAULT_CACHE, SDKWorlds
 from audit import Journal, model_call
 from coder_context import estimate
 from inference import standard
-from prog_eval import compile_prog, read_prog
+from prog_eval import compile_prog, fuel_left, read_prog
 from prog_live import run_requests
 from prog_search import attempt, pmap
 from prog_store import Space
@@ -173,6 +173,7 @@ def policy_capabilities():
     checked_map = program("arc-map-checked")
     return capabilities() | {
         "map-checked": checked_map,
+        "fuel-left": fuel_left,
         "delegate": lambda tasks: need("delegate", tasks),
         "probe": lambda moves: need("probe", moves),
         "remember-skill": lambda name, worker: need("remember-skill", name, worker),
@@ -494,13 +495,16 @@ class Trainer:
         incumbent, evidence, previous = request.args
         history = {}
         for revision, stage, receipt in self.db.execute(
-            "SELECT revision,stage,receipt FROM arc_trials WHERE stage IN ('training','confirmation') AND revision<>? "
-            "ORDER BY id DESC LIMIT 6", (incumbent.id,),
+            "WITH recent AS (SELECT revision FROM arc_trials "
+            "WHERE stage IN ('training','confirmation') AND revision<>? "
+            "GROUP BY revision ORDER BY MAX(id) DESC LIMIT 2) "
+            "SELECT revision,stage,receipt FROM arc_trials WHERE revision IN recent "
+            "AND stage IN ('training','confirmation') ORDER BY id DESC LIMIT 20", (incumbent.id,),
         ):
             trial = json.loads(receipt)
             if revision not in history:
                 source = self.space.load(revision).source
-                history[revision] = {"revision": revision, "source": source[:2500] if history else source,
+                history[revision] = {"revision": revision, "source": source[:12000] if history else source,
                                      "trials": []}
             summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")} | {"stage": stage}
             if trial["error"]:
@@ -576,6 +580,8 @@ def live_proposer(path, budget):
             "Return (defprog arc-policy [view memory] ...) as one bare Lisp form. "
             "The policy sees only public view and its own memory; start with an empty map each episode. "
             "Return [[id] new-memory] for simple moves or [[6 x y] new-memory] for a click. "
+            "Use (fuel-left) to read the remaining checked instruction allowance and limit expensive work. "
+            "Return None to end the episode with its current replayable progress. "
             "View keys: state, levels, total, actions, grid, frames, grid_rows, width, height, "
             "workers_left, and probe_steps_left. (delegate [[role task evidence] ...]) splits work among "
             "independent Articoder workers in parallel. It returns checked callables or None in submission "
@@ -631,6 +637,7 @@ def live_worker(budget):
             "and `memory` arguments are your only data bindings. The runtime view includes grid, frames, "
             "grid_rows, actions, levels, state, width, height, total, workers_left, and probe_steps_left. "
             "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
+            "(fuel-left) reads the episode's remaining checked instruction allowance. "
             f"Delegation, probes and skills share the parent episode's budget. {DELEGATION_LIMITS}Call them directly or use "
             "(map-checked callback items) for callbacks that may invoke them. Use defprog, let, if, fn, "
             f"do and vectors. {POLICY_DATA_CONTRACT} Callable capabilities: "
