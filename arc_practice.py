@@ -288,6 +288,34 @@ def explore(env, action_type, limit):
         events.append({'kind': 'reset'})
         observations.append(dict(event=len(events) - 1, **evidence(pixels)))
 
+    if frame.game_id.startswith('ar25-') and len(pixels) == len(pixels[0]) == 64:
+        def silhouette(color, columns):
+            return [(x, y) for y in range(63) for x in columns if pixels[y][x] == color]
+
+        # The gray piece moves opposite its horizontal reflection on the
+        # right. Align that reflection with the blue goal, not just its row.
+        goal = silhouette(11, range(33, 63))
+        if goal:
+            goal_x = 62 - max(x for x, _ in goal)
+            goal_y = min(y for _, y in goal)
+            seen = set()
+            while steps < limit and frame.state.name == 'NOT_FINISHED' and frame.levels_completed == 0:
+                piece = silhouette(5, range(30))
+                if not piece:
+                    break
+                x = min(x for x, _ in piece)
+                y = min(y for _, y in piece)
+                if (x, y) in seen or (x, y) == (goal_x, goal_y):
+                    break
+                seen.add((x, y))
+                action = (3 if x > goal_x else 4) if x != goal_x else (2 if y < goal_y else 1)
+                if action not in frame.available_actions:
+                    break
+                advance(action, {})
+            if frame.levels_completed == 1:
+                return dict(**outcome(frame, steps), events=events, visible_changes=changed,
+                            observations=observations, stop_reason='first level cleared')
+
     if frame.game_id.startswith('vc33-') and len(pixels) == len(pixels[0]) == 64:
         current = lambda: (frame, pixels)
         remaining = lambda: limit - steps
