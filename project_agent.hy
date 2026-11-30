@@ -443,23 +443,44 @@
   (setv root (get run :checkout) selected (get context "sources")
         report (get run :report) attempts (get report "attempts")
         evidence (| context {"previous_attempts" attempts})
-        prior (when (is-not retry None) (.pop retry "candidate" None)))
+        recovered (when retry (.get retry "recovered"))
+        parents (or (when retry (.pop retry "candidate" None))
+                    (when recovered [#* (get recovered "parents") (get recovered "edits")]) []))
+  (import attempt_recovery [offers parse-edit])
+  (setv available (if attempts {} (offers run selected name)))
   (when (and attempts (.get (get attempts -1) "path"))
     (setv path (get attempts -1 "path") data (.encode (get selected path))
           (get evidence "retry_source") {"path" path "reason" (get attempts -1 "rejected") "start" 1
                                          "text" (.decode (cut data 0 12288) "utf-8" "ignore")
                                          "clipped" (> (len data) 12288)}))
-  (setv proposal (ask run "edit"
+  (defn request-edit []
+    (ask run "edit"
           (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. An (edits ...) reply starts from the supplied sources. For text replacements, use the shortest unique exact source anchor that identifies the change. Prefer a local form edit where applicable. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
-             (if (is-not prior None)
-                 "To keep the preceding CI-failed candidate, return (amend (replace ...) ...). Send only follow-up changes and match anchors against the candidate after the edits shown in previous_attempts. "
-                 "")
+             (if parents
+                 "To keep the preceding CI-failed candidate, return (amend (replace ...) ...). Match anchors against the latest draft. " "")
+             (if available (+ "To open a granted tested draft, return one of: "
+               (.join " " (gfor address available (source-of `(repair-from ~address)))) ". ") "")
              (source-of `(edits (create "coder.arti" ~coder.agent-form)))
              " Work document edits use zero-based list positions. Examples of individual edits: "
              (source-of list-writes))
-          evidence)
-        changes (edits proposal root selected name :prior prior)
-        attempt {"files" (list changes) "edits" (get report "requests" -1 "source")})
+          (if recovered (| evidence {"recovered_attempt" recovered}) evidence)))
+  (setv proposal (request-edit))
+  (when (tagged proposal 'repair-from)
+    (setv [address] (parts proposal 'repair-from 1)
+          recovered (.get available (literal address)))
+    (when (not recovered) (raise (ProjectContextError "No matching failed-attempt grant.")))
+    (setv (get retry "recovered") recovered available {}
+          parents [#* (get recovered "parents") (get recovered "edits")]
+          proposal (request-edit)))
+  (setv parents (if (tagged proposal 'amend) parents [])
+        changes (edits proposal root selected name :history (lfor source parents (parse-edit source)))
+        source (get report "requests" -1 "source")
+        attempt {"files" (list changes) "edits" source})
+  (when recovered
+    (defn effective [draft] (dfor [p text] (.items draft) :if (!= text (.get selected p)) p text))
+    (when (= (effective changes) (effective (get recovered "files")))
+      (raise (ValueError "Submit a change to the recovered draft before candidate CI.")))
+    (when parents (setv (get attempt "draft_parents") parents)))
   (.append attempts attempt)
   (for [[path value] (.items changes)] (.write-bytes (/ root path) (.encode value)))
   (setv target (run-check run "acceptance-ci" [(. (Path name) stem)]) (get attempt "acceptance") target)
@@ -472,7 +493,7 @@
         (.write-bytes (/ root path) (.encode (get selected path)))
         (.unlink (/ root path))))
   (when (is-not retry None)
-    (setv (get retry "candidate") proposal))
+    (setv (get retry "candidate") [#* parents source]))
   None)
 
 (defn choose-milestone [run intent files]
@@ -725,7 +746,7 @@
   (.write-text pending (+ (json.dumps report :indent 2) "\n"))
   (.replace pending (/ out "report.json")))
 
-(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None] [on-request None] [supervisor None] [supervise-operations None]]
+(defn experiment [root ref docs goal invoke out [after None] [branch None] [backend None] [keep-checkout False] [confirm-tokens 16000] [context-tokens default-context-tokens] [submission None] [actor None] * [progress-observer None] [skills None] [witness-from None] [witness-route None] [witness None] [on-request None] [supervisor None] [supervise-operations None] [attempt-grants None]]
   "Run on a pinned project tree. Only the host may supply an already verified witness to a child run.
 
   The operator may set the review-policy ContextVar to a compiled checked program
@@ -769,7 +790,7 @@
                 (!= (digest previous-patch) (.get prior "patch_sha256")))
         (raise (ValueError "Previous report requires a successful run and its verified patch."))))
     (setv tree (snapshot root (or ref (.get prior "commit") "HEAD")) base (get tree :commit)
-          (get report "base") base
+          (get report "base") base (get report "repository") (str (.resolve (Path (get tree :root))))
           (get report "documents") (if (is docs None)
             (lfor path ["README.md" "GUIDELINES.md"] :if (in path (get tree :entries)) path) docs))
     (when (and (is-not docs None) (in "GUIDELINES.md" (get tree :entries)))
@@ -799,7 +820,7 @@
                                   :snapshot tree :checkout checkout :invoke audited :report report
                                   :confirm-tokens confirm-tokens :context-tokens context-tokens
                                   :progress-observer progress-observer :skills skills :on-request on-request :supervisor supervisor
-                                  :supervise-operations supervise-operations
+                                  :supervise-operations supervise-operations :attempt-grants attempt-grants
                                   :witness witness :witness-source pin.source :retry-source pin.retry :witness-route (fn [] pin)} goal))
       (time-limit)
       (.write-bytes (/ out "change.patch") (.encode patch))
