@@ -22,6 +22,7 @@ from prog_search import attempt, pmap
 from prog_store import Space
 from releases import open_store
 from run_budget import InsufficientTokens, RunBudget
+from subscription import SubscriptionTimeout
 
 
 ROOT = Path(__file__).resolve().parent
@@ -36,6 +37,7 @@ INPUT_TOKENS = 1_000_000
 OUTPUT_TOKENS = 100_000
 REQUEST_INPUT_OVERHEAD = 11_000
 REQUEST_OUTPUT_RESERVATION = 4096
+TRAINER_REQUEST_TIMEOUT = 180
 WORKER_ROLE_LIMIT = 60
 WORKER_TASK_LIMIT = 4096
 DELEGATION_LIMITS = (
@@ -557,9 +559,14 @@ class Trainer:
                     "role": worker["role"], "source": worker.get("source", "")[:2500], "error": worker.get("error"),
                 }
             history[revision]["trials"].append(summary)
-        source = self.propose(incumbent, evidence, list(history.values()), previous)
         candidate = None
+        source = None
         error = "The developer returned no policy"
+        try:
+            source = self.propose(incumbent, evidence, list(history.values()), previous)
+        except SubscriptionTimeout as exc:
+            error = str(exc)
+            print(f"Articoder policy proposal timed out: {error}", file=sys.stderr)
         if source:
             try:
                 form = read_prog(source)
@@ -610,7 +617,7 @@ class Trainer:
 def live_proposer(path, budget):
     from subscription import subscription_client
 
-    journal = Journal(subscription_client(prompt_limit=None), path, "subscription")
+    journal = Journal(subscription_client(prompt_limit=None, request_timeout=TRAINER_REQUEST_TIMEOUT), path, "subscription")
 
     def propose(incumbent, rows, history, previous):
         remaining = budget.report()
@@ -666,8 +673,11 @@ def live_proposer(path, budget):
             + "\n\nRecent training challengers:\n" + json.dumps(history)
         )
         if previous:
-            prompt += ("\n\nRepair your rejected proposal using this compiler diagnostic: " + previous["error"]
-                       + "\n" + (previous["source"] or ""))
+            prompt += "\n\nPrevious proposal attempt: " + previous["error"]
+            if previous["source"]:
+                prompt += "\nRepair this rejected source:\n" + previous["source"]
+            else:
+                prompt += "\nProvide a complete, concise proposal for this round."
         call = budget.call(journal, prompt, "arc-trainer", POLICY)
         if "error" in call:
             raise RuntimeError(call["error"])

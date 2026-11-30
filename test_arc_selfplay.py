@@ -5,9 +5,10 @@ from unittest import TestCase
 from contextlib import closing
 
 from arc_sdk import observation
-from arc_selfplay import ArcModelBudget, Player, STORE, TRAIN, Trainer, evaluate_saved
+from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, STORE, TRAIN, Trainer, evaluate_saved
 from releases import open_store
 from run_budget import InsufficientTokens
+from subscription import SubscriptionTimeout
 
 
 ADAPTIVE = """
@@ -81,6 +82,31 @@ class ArcSelfPlayTests(TestCase):
         for report in (first, second):
             self.assertEqual(report["model_budget"]["input"]["tokens-charged"], 26000)
             self.assertEqual(report["model_budget"]["output"]["tokens-charged"], 2500)
+
+    def test_proposal_timeout_consumes_an_attempt_and_retries_in_the_same_round(self):
+        budget = ArcModelBudget(100_000, 12_000)
+        attempts = []
+        diagnostic = "Codex subscription request timed out after 180s."
+
+        def invoke(policy, prompt):
+            if len(attempts) == 1:
+                raise SubscriptionTimeout(diagnostic)
+            return {"source": ADAPTIVE, "usage": {"input_tokens": 26000, "output_tokens": 2500}}
+
+        def propose(incumbent, evidence, history, previous):
+            attempts.append(previous)
+            return budget.call(invoke, "Draft the harness", "arc-trainer", "arc-policy")["source"]
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            result = trainer.run(1, budget)
+            first = db.execute("SELECT source,error FROM arc_proposals ORDER BY id LIMIT 1").fetchone()
+
+        self.assertEqual(first, (None, diagnostic))
+        self.assertEqual(attempts, [None, {"revision": None, "source": None, "error": diagnostic}])
+        self.assertNotEqual(result["active_revision"], result["initial_revision"])
+        self.assertEqual(result["rounds"][0]["model_budget"]["output"]["tokens-charged"],
+                         REQUEST_OUTPUT_RESERVATION + 2500)
 
     def test_checked_revision_evolves_on_training_then_replays_on_disjoint_validation(self):
         with TemporaryDirectory() as folder:

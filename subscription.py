@@ -25,7 +25,7 @@ def codex_events(output):
     return events
 
 
-def subscription_client(*, prompt_limit=4096):
+def subscription_client(*, prompt_limit=4096, request_timeout=None):
     from run_budget import time_limit
 
     env = os.environ.copy()
@@ -54,7 +54,9 @@ def subscription_client(*, prompt_limit=4096):
                 "-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"',
                 "-c", 'web_search="disabled"', "-c", "model_reasoning_effort=" + json.dumps(policy["effort"]),
                 "--model", policy["model"], "-"]
-        timeout = 300 if policy["effort"] in ("high", "xhigh") else 90
+        timeout = request_timeout if request_timeout is not None else (
+            300 if policy["effort"] in ("high", "xhigh") else 90
+        )
         try:
             with tempfile.TemporaryDirectory(prefix="articoder-proposal-") as workdir:
                 transport_event("codex.request", args=args, instructions=instructions.read_text())
