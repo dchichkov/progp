@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing, redirect_stdout
+from functools import cache
 from hashlib import sha256
 import json
 import operator
@@ -103,8 +104,11 @@ def need(name, *args):
     return Need(name, *args)
 
 
+@cache
 def policy_capabilities():
+    checked_map = program("arc-map-checked", {"collect": lambda results, result: [*results, result]})
     return capabilities() | {
+        "map-checked": checked_map,
         "delegate": lambda tasks: need("delegate", tasks),
         "probe": lambda moves: need("probe", moves),
         "remember-skill": lambda name, worker: need("remember-skill", name, worker),
@@ -496,7 +500,9 @@ def live_proposer(path):
             "(remember-skill name worker) and (skill name) to retain and retrieve a worker across moves. "
             "(probe [move ...]) tries actions on a fresh replay of the current session and returns the public "
             "successor views, or None if the original trace does not reproduce. Probes leave the live session "
-            "at its original state. Your checked harness chooses the actual move. "
+            "at its original state. Your checked harness chooses the actual move. Invoke workers and probe "
+            "from checked code. For effectful callbacks use (map-checked callback items). Ordinary "
+            "map and filter only support pure callbacks. "
             "The Python primitives (points grid color) return coordinates [x y], and (pixel-changes old-grid "
             "new-grid) returns [x y old new] records. "
             "Use only defprog, let, if, fn, do, vector literals and the listed calls. In a let, each binding "
@@ -533,10 +539,14 @@ def live_worker():
         prompt = (
             "You are an Articoder child instance assigned a subtask within one ARC-AGI-3 episode. "
             "Return one checked (defprog arc-worker [view memory] ...) that performs the assigned task. "
-            "Its result goes to the parent, which chooses the appropriate action. The checked runtime "
-            "binds public grid, frames, grid_rows, actions, levels, state, width, height, total and "
-            "the remaining worker and probe allowances. Delegation, probes and skills share the parent "
-            "episode's budget. Use defprog, let, if, fn, do and vectors. Callable capabilities: "
+            "Its result goes to the parent, which chooses the appropriate action. Read runtime fields "
+            "from the view map, for example (get view \"actions\") or (get view \"grid\"). The `view` "
+            "and `memory` arguments are your only data bindings. The runtime view includes grid, frames, "
+            "grid_rows, actions, levels, state, width, height, total, workers_left, and probe_steps_left. "
+            "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
+            "Delegation, probes and skills share the parent episode's budget. Call them directly or use "
+            "(map-checked callback items) for callbacks that may invoke them. Use defprog, let, if, fn, "
+            "do and vectors. Callable capabilities: "
             + ", ".join(policy_capabilities()) + ".\n\n"
             + json.dumps({"view": view, "role": role, "task": objective, "evidence": evidence})
         )

@@ -124,8 +124,10 @@ class ArcSelfPlayTests(TestCase):
                                                 ["backup" "Produce an alternative" []]])
                                saved (remember-skill "marker" (get parts 0))
                                worker (skill "marker")
-                               decision (worker view memory)
-                               trial (probe [(get decision 0)])]
+                               decisions (map-checked (fn [program] (program view memory)) [worker])
+                               decision (get decisions 0)
+                               trials (map-checked (fn [move] (probe [move])) [(get decision 0)])
+                               trial (get trials 0)]
                            (if (= (get (get trial 0) "state") "WIN")
                                decision
                                ((get parts 1) view memory))))''', parent,
