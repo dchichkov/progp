@@ -13,6 +13,8 @@ The harness decides how to split work using `(delegate [[role task evidence] ...
 
 A revision retains each previously verified training level and win. It improves by clearing more levels, reaching `WIN`, reaching the same progress in fewer live SDK actions, or spending fewer probe steps and worker calls at the same progress. Probe overhead includes rebuilding the session up to its current move. Independent replay checks every observed frame against a fresh SDK session. Validation reads the deployed revision store and uses fresh instances of the held-out games. Fixed public games can produce identical layouts across seeds.
 
+The harness can check `(fuel-left)` before spending instructions on search. It can return `None` to end an episode while preserving its verified progress.
+
 ## Run
 
 Install Hy and the pinned SDK in one environment, and cache the pinned public versions with the official SDK before running offline. `--cache` accepts the SDK cache directory. The default is `arc_practice_environments` in the active Python environment’s `purelib` directory. Training with `--rounds` greater than zero uses the signed-in Codex CLI to propose checked Articoder source.

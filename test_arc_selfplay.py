@@ -135,6 +135,26 @@ class ArcSelfPlayTests(TestCase):
             result = trainer.run(2)
             self.assertNotEqual(result["active_revision"], result["initial_revision"])
 
+    def test_policy_can_read_remaining_fuel_and_stop_with_verified_progress(self):
+        class TwoLevels(World):
+            def reset(self):
+                return observation("NOT_FINISHED", 0, 2, [6], [self.grid])
+
+            def step(self, move):
+                return observation("NOT_FINISHED", 1, 2, [6], [self.grid])
+
+        source = '''(defprog arc-policy [view memory]
+                      (if (= (get view "levels") 0)
+                        [[6 1 0] (put memory "initial-fuel" (fuel-left))]
+                        (if (< (fuel-left) (get memory "initial-fuel")) None [[6 1 0] memory])))'''
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            player = Player(lambda task: TwoLevels(*task), 4, fuel=1024)
+            trainer = Trainer(db, player, [("seen", 0)], [("seen", 1)], None)
+            policy = trainer.space.commit(source)
+            trial = player.trial(policy, ("seen", 0))
+            self.assertEqual((trial["levels"], trial["steps"], trial["state"]), (1, 1, "NOT_FINISHED"))
+            self.assertTrue(trial["verified"], trial["error"])
+
     def test_policy_delegates_work_reuses_a_skill_and_probes_before_acting(self):
         assignments = []
         sessions = []
