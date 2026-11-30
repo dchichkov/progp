@@ -47,7 +47,9 @@ DELEGATION_LIMITS = (
 POLICY_DATA_CONTRACT = (
     'Arithmetic and comparisons take exactly two operands. (put memory "key" value) returns a new '
     'map and requires a string key. For vectors, use (append items value), (get items index), '
-    'map, or filter. For any and all, pass a vector or a pure predicate and a vector. '
+    'map, or filter. (lookup table key default) requires a map. Check delegated results with '
+    '(map? value) or (vector? value) before reading keys or calling len and iterating. '
+    'For any and all, pass a vector or a pure predicate and a vector. '
     'Use True, False and None as literals and nested if forms for short-circuit conditions. '
     'Use (get view "key") to read public fields.'
 )
@@ -120,6 +122,12 @@ def put(memory, key, value):
     return {**memory, key: value}
 
 
+def lookup(table, key, default):
+    if type(table) is not dict:
+        raise ValueError("lookup requires a map")
+    return table.get(key, default)
+
+
 def check_grid(grid):
     if len(grid) > 64 or any(len(row) > 64 for row in grid):
         raise ValueError("Frame operations accept grids up to 64 by 64")
@@ -152,8 +160,9 @@ def quantify(aggregate):
 
 def capabilities():
     return {
-        "get": operator.getitem, "lookup": lambda table, key, default: table.get(key, default),
+        "get": operator.getitem, "lookup": lookup,
         "put": put, "len": len, "contains": operator.contains,
+        "map?": lambda value: type(value) is dict, "vector?": lambda value: type(value) is list,
         "append": lambda items, value: [*items, value],
         "points": points, "pixel-changes": pixel_changes,
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],

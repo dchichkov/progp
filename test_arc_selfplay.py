@@ -222,6 +222,22 @@ class ArcSelfPlayTests(TestCase):
                 "peak_decision": {"move_number": 1, "instructions": measured},
             })
 
+    def test_shape_guards_and_nonmap_lookup_keep_training_alive(self):
+        bad = '(defprog arc-policy [view memory] (lookup "unexpected" "move" None))'
+        guarded = '''(defprog arc-policy [view memory]
+                       (let [payload "unexpected" marker (get (points (get view "grid") 9) 0)
+                             moves [[6 (get marker 0) (get marker 1)]]]
+                         (if (map? payload)
+                           (lookup payload "move" None)
+                           (if (vector? moves) [(get moves 0) memory] None))))'''
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            sources = iter([bad, guarded])
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], lambda *args: next(sources))
+            result = trainer.run(2)
+            bad_receipt = db.execute("SELECT receipt FROM arc_trials WHERE json_extract(receipt, '$.error') IS NOT NULL").fetchone()
+            self.assertEqual(json.loads(bad_receipt[0])["error"], "lookup requires a map")
+            self.assertNotEqual(result["active_revision"], result["initial_revision"])
+
     def test_policy_recovers_from_a_worker_error_and_keeps_shared_fuel_and_probes(self):
         bad_worker = '''(defprog arc-worker [view memory]
                           (do (probe [[6 1 0]])
