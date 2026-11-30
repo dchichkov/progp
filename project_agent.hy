@@ -398,21 +398,12 @@
   (setv invoke (get run :invoke) checkout (get run :checkout))
   (when (not (isinstance invoke Journal))
     (return (check-project checkout modules)))
-  (import audit [baseline-comparison-id record-baseline-measurement])
+  (import audit [baseline-comparison-id record-baseline-measurement observe-project-check prepare-project-checks])
   (import project-ci [baseline-runner-settings])
   (with [db (closing (.connect invoke))]
     (with [db]
       (.execute db "BEGIN IMMEDIATE")
-      (.execute db "CREATE TABLE IF NOT EXISTS project_checks(
-        id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, stage TEXT NOT NULL,
-        module_count INTEGER, seconds REAL, outcome TEXT, baseline_comparison_id TEXT)")
-      (setv columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1))))
-      (when (not (in "seconds" columns))
-        (.execute db "ALTER TABLE project_checks ADD COLUMN module_count INTEGER")
-        (.execute db "ALTER TABLE project_checks ADD COLUMN seconds REAL")
-        (.execute db "ALTER TABLE project_checks ADD COLUMN outcome TEXT"))
-      (when (not (in "baseline_comparison_id" columns))
-        (.execute db "ALTER TABLE project_checks ADD COLUMN baseline_comparison_id TEXT"))
+      (prepare-project-checks db)
       (setv check-id (. (.execute db "INSERT INTO project_checks(started_at,stage,module_count) VALUES (?,?,?)"
                                  [(now) stage (len modules)]) lastrowid))))
   (defn finish [result [raised False]]
@@ -428,11 +419,18 @@
                      (is (type (.get result "tests")) int) (> (get result "tests") 0))
             (try (baseline-comparison-id db signature)
                  (except [sqlite3.Error] None))))
-        (.execute db "UPDATE project_checks SET seconds=?,outcome=?,baseline_comparison_id=? WHERE rowid=?"
-                  [seconds outcome comparison-id check-id]))
+        (.execute db "UPDATE project_checks SET seconds=?,outcome=?,baseline_comparison_id=?,
+                    queue_wait_seconds=?,sandbox_active_seconds=? WHERE rowid=?"
+                  [seconds outcome comparison-id queue active check-id]))
       (when comparison-id (record-baseline-measurement signature seconds))
       (except [sqlite3.Error] None)))
-  (setv start (time.monotonic) signature None)
+  (setv start (time.monotonic) signature None queue None active None)
+  (defn receive [_at _count _elapsed _outcome wait busy]
+    (nonlocal queue active)
+    (setv queue wait active busy))
+  (defn check []
+    ;; Attach the scheduler observation to this receipt, even on exceptional exit.
+    (with [_ (observe-project-check receive)] (check-project checkout modules)))
   (try
     (setv result
       (if (= stage "baseline-ci")
@@ -447,11 +445,11 @@
                           signature [(str root) commit suite (baseline-runner-settings modules)])
                     (except [[OSError KeyError ValueError RuntimeError]] None)))
                 (setv start (time.monotonic))
-                (check-project checkout modules))
+                (check))
               (fn [kind]
                 (when (and (in :report run) (isinstance (get run :report) dict))
                   (setv (get run :report "baseline_disposition") kind)))))
-          (check-project checkout modules)))
+          (check)))
     (except [BaseException]
       ;; Preserve the runner's exception even if bookkeeping fails unexpectedly.
       (try (finish None :raised True)
