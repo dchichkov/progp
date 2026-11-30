@@ -62,6 +62,15 @@ A worker argument can be the bundled `coder` or an inline `defagent`. Each goal 
 
 Desktop runs the submitted form as a coding job. `(code-status)` gives its review branch and report. The project CLI accepts the same form through `--plan`. The report identifies the submitted definition, worker revisions, child reports, and returned checkout. The host reruns each declared acceptance module and the baseline tests on the returned revision before publishing. Nested execution shares an allowance of 32 provider calls, eight milestones and 4,096 plan steps. A legacy plan has eight Git forks. A top-level `defprog` plan can use its working fork plus 128 experiment forks. `pmap` runs at most eight workers at once.
 
+**Fill one step in a supervisor's plan.** A coder can supply the worker call as a Lisp expression. The planner expands the definition, checks it, and records the resulting plan before dispatch. Exactly one unquoted hole must match the name.
+
+```lisp
+(run-plan
+  (fill-hole (defprog attempt [repo worker goal] (hole "repair"))
+             "repair" (worker (fork repo) goal))
+  coder (goal "Make value.hy return two." "test_value"))
+```
+
 **Break ties between passing repairs by counting changed paths.** This checked plan rejects failing candidates, prefers the passing repair that changes fewer paths, and keeps the first on an exact tie.
 
 ```lisp

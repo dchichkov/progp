@@ -23,7 +23,8 @@
       interface `(project-plans
         (reply ~example)
         (search-reply ~search-example)
-        (search "A checked defprog can call bound workers and lexical functions. (fork repo) returns one project; (fork repo n) returns n independent projects. (pmap fn projects) preserves input order. (best projects score) returns the first highest-scoring project. (tie-break score cost) returns a rank function: None rejects a candidate, otherwise higher scores win and lower costs break ties. (changed-files base candidate) lists paths that differ between the pinned Git trees, including mode and type changes. Return one project, not the list or its score. (version repo) returns the pinned Git commit ID. (history repo) returns the pinned commit and every ancestor reachable through any parent, each commit ID once. Both are read-only and independent of the current checkout. (remaining-tokens) returns the current scope's unspent, unreserved token count, or None if there is no token limit. (used-tokens) returns settled token charges in the current scope, including descendant charges but excluding outstanding reservations, or None outside a run budget. (remaining-seconds) returns the current scope's remaining wall time, None if there is no deadline, or zero at or after expiry. This observation does not enforce the deadline. Use (= a b) to compare two values. (with-tokens n (fn [] ...)) reserves a positive integer number of tokens from the active scope, runs the zero-argument function under that child limit, returns its result, and refunds unused tokens on exit. An optional third argument, (fn [] ...), runs instead in the caller's scope only if the child reservation is denied for insufficient tokens. Errors from an admitted body still propagate. (with-budget tokens seconds thunk) runs the same kind of zero-argument function under a child token allowance and a deadline no later than its parent's. Use a positive integer number of seconds to shorten the deadline or None to inherit it. Unused tokens are refunded on exit. As with with-tokens, an optional zero-argument fallback runs in the caller's scope only if the token reservation is denied. Errors from an admitted body still propagate. The host checks acceptance and regressions again before publishing.")
+        (holes (fill-hole template "name" expression) "Fill exactly one unquoted (hole \"name\") in the run-plan definition before checking it.")
+        (search "A checked defprog can call bound workers and lexical functions. (fork repo) returns one project; (fork repo n) returns n independent projects. (pmap fn projects) preserves input order. (best projects score) returns the first highest-scoring project. (tie-break score cost) returns a rank function: None rejects a candidate, otherwise higher scores win and lower costs break ties. (changed-files base candidate) lists paths that differ between the pinned Git trees, including mode and type changes. Return one project, not the list or its score. (version repo) returns the pinned Git commit ID. (history repo) returns the pinned commit and every ancestor reachable through any parent, each commit ID once. Both are read-only and independent of the current checkout. (remaining-tokens) returns the current scope's unspent, unreserved token count, or None if there is no token limit. (used-tokens) returns settled token charges in the current scope, including descendant charges but excluding outstanding reservations, or None outside a run budget. (remaining-seconds) returns the current scope's remaining wall time, None if there is no deadline, or zero at or after expiry. This observation does not enforce the deadline. Use (= a b) to compare two values. (with-tokens n thunk) reserves positive integer tokens, returns the zero-argument thunk's result and refunds unused tokens. (with-budget n seconds thunk) also caps the deadline at the earlier of the parent deadline and the positive integer seconds given; None inherits it. Both accept a final zero-argument fallback in the caller scope if the reservation is denied. Errors from an admitted thunk propagate. The host checks acceptance and regressions again before publishing.")
         (development "(develop program judge edit fuel) returns the program only when (judge program) returns None. Every other result is evidence for (edit program evidence) if edit fuel remains. The last candidate is still judged; rejection with no edits left raises Edit budget exhausted. To use a goal-checking worker as edit, return None from judge on success and the goal on failure.")
         (use "Emit a bare run-plan or its reply or search-reply wrapper. The host binds repo. Pass the other arguments in order. Each goal names a new top-level acceptance module.")
         (checked-effects "(identity) gives the actor's address. (supervisor) gives the immediate checked caller's effective address, or None at the root. (send! recipient body) sends private mail. Quote structured bodies. (mail) reads the actor's mail. (mail 'pattern) filters by body. (revise! repo goal evidence) revises using public Lisp data. Return repo after the effects.")
@@ -126,7 +127,30 @@
     (raise (ValueError "A project defprog needs a repository as its first parameter.")))
   (compile-prog form (project-caps)))
 
+(defn _expand-plan-hole [form]
+  (when (not (and (tagged form 'run-plan) (> (len form) 1) (tagged (get form 1) 'fill-hole)))
+    (return form))
+  (setv [template name replacement] (parts (get form 1) 'fill-hole 3))
+  (literal name)
+  (when (not (or (tagged template 'defprog) (tagged template 'defagent)))
+    (raise (ValueError "fill-hole needs a plan definition as its template.")))
+  (when (not (and (isinstance replacement Expression) replacement))
+    (raise (ValueError "fill-hole needs one nonempty replacement expression.")))
+  (setv target `(hole ~name) matches 0)
+  (defn fill [node]
+    (nonlocal matches)
+    (cond (tagged node 'quote) node
+          (= node target) (do (+= matches 1) replacement)
+          (isinstance node #(Expression List)) ((type node) (map fill node))
+          True node))
+  (setv definition (fill template))
+  (when (!= matches 1)
+    (raise (ValueError f"Expected exactly one unquoted hole named {name}; found {matches}.")))
+  (import prog_eval [read-form])
+  (read-form (source-of (Expression [(get form 0) definition #* (cut form 2 None)]))))
+
 (defn validate-plan [form]
+  (setv form (_expand-plan-hole form))
   (when (not (and (tagged form 'run-plan) (>= (len form) 3)))
     (raise (ValueError "Use (run-plan (defagent ...) argument ...) or (run-plan (defprog ...) argument ...).")))
   (if (tagged (get form 1) 'defprog)
@@ -155,7 +179,7 @@
   (setv form (try (read-response source :agents True)
     (except [ValueError]
       (import prog_eval [read-form])
-      (setv candidate (read-form source))
+      (setv candidate (_expand-plan-hole (read-form source)))
       (when (not (and (tagged candidate 'run-plan)
                       (any (gfor item (cut candidate 1 None) (tagged item 'defprog)))))
         (raise (ValueError "Extended plan syntax requires a defprog definition.")))

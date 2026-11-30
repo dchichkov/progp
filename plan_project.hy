@@ -116,8 +116,8 @@
   (import prog_store [Space])
   (import releases [open-store])
   (import coder [coder])
-  (validate-plan form)
-  (setv report (get run :report) base (get report "base") checkout (get run :checkout)
+  (setv form (validate-plan form)
+        report (get run :report) base (get report "base") checkout (get run :checkout)
         out (get run :out) invoke (get run :invoke)
         bindings [] results {} check-locks {} worker-revisions {} names []
         repositories {} project-lock (Lock) result-lock (Lock)
