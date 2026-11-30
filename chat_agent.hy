@@ -66,17 +66,34 @@
             parent (post-question! db key text))
       (post! db reply-key agent operator `(chat-reply (ref ~reply-key)) (get answer "text") parent))))
 
+(setv context-limit 98304)
+
+(defn byte-size [text] (len (.encode text)))
+
+(defn entry-size [form]
+  ;; Each added list item contributes its compact source and one space.
+  (+ 1 (byte-size (source-of form))))
+
+(defn fit-public-notices [notices room]
+  (setv kept [] left (- room (entry-size '(public-notices))))
+  (for [notice notices]
+    (setv size (entry-size notice))
+    (when (<= size left)
+      (.append kept notice)
+      (-= left size)))
+  (if kept [[`(public-notices ~@kept)] left] [[] room]))
+
 (defn chat-input [db turn notices parent [writable True] [thread-id None] [backend None]]
   (setv [message] (.fetchone (.execute db "SELECT text FROM chat_text WHERE message=?" [parent]))
-        menu (capabilities writable)
-        public (when backend (board-subscription-snapshot project-root backend agent :main-only True))
-        board-evidence (if public [`(public-notices ~@(map hy.read public))] []))
-  (defn make-form [recent]
+        menu (capabilities writable))
+  (defn make-form [recent board-evidence]
     (setv rendered (turn-form turn notices `(dialogue ~@recent (message ~message))))
     (hy.as-model `(~@(cut rendered 0 -1) ~menu ~@board-evidence ~(get rendered -1))))
-  (setv remaining (- 98304 (len (.encode (source-of (make-form [])))))
+  (setv room (- context-limit (byte-size (source-of (make-form [] [])))))
+  (when (< room 0) (raise (ValueError "The message exceeds the Articoder context window.")))
+  (setv public (when backend (board-subscription-snapshot project-root backend agent :main-only True))
+        [board-evidence remaining] (fit-public-notices (map hy.read (or public [])) room)
         recent [])
-  (when (< remaining 0) (raise (ValueError "The message exceeds the Articoder context window.")))
   (for [[question-id question answer] (.execute db "
     WITH RECURSIVE chain(id,parent,sender) AS (
       SELECT id,parent,sender FROM messages WHERE id=?
@@ -87,11 +104,11 @@
       (setv job (job-directory thread-id question-id))
       (when (.is-file (/ job "request.json")) (setv answer (job-summary job))))
     (setv exchange `(exchange (user ~question) (assistant ~answer))
-          size (+ 1 (len (.encode (source-of exchange)))))
+          size (entry-size exchange))
     (when (> size remaining) (break))
     (.append recent exchange)
     (-= remaining size))
-  (make-form (reversed recent)))
+  (make-form (reversed recent) board-evidence))
 
 (defn observed-prompt [prompt observations limit]
   (when (not observations) (return prompt))
@@ -105,19 +122,32 @@
            "Return the addressed answer now using the recorded results. Report what you verified and what remains unresolved.")
         clauses (list (hy.read prompt))
         evidence (get clauses -1 1)
-        [_ #* history message] evidence)
+        [_ #* history message] evidence
+        optional (get clauses -2)
+        public [])
+  ;; Refit only the optional notices frozen into this turn's original prompt.
+  (when (and (isinstance optional hy.models.Expression) optional
+             (= (get optional 0) 'public-notices))
+    (setv public (cut optional 1 None))
+    (.pop clauses -2))
   (when (= remaining 0)
     ;; In the final call the reply pattern is the entire action menu.
     (setv clauses (lfor part clauses :if (not (and (isinstance part hy.models.Expression)
                             (in (get part 0) '[effect capabilities]))) part)))
-  (while True
-    (setv full (source-of `(~@(cut clauses 0 -1) (evidence (dialogue ~@history ~message))
-                               (observations ~@observations)
-                               (instruction ~instruction))))
-    (when (<= (len (.encode full)) 98304) (return full))
-    (cond history (.pop history 0)
-          (> (len observations) 1) (.pop observations 0)
-          True (raise (ValueError "The message and observation exceed the chat context window.")))))
+  (defn make-form [board-evidence]
+    `(~@(cut clauses 0 -1) ~@board-evidence (evidence (dialogue ~@history ~message))
+      (observations ~@observations)
+      (instruction ~instruction)))
+  (setv base (source-of (make-form []))
+        room (- context-limit (byte-size base))
+        space room)
+  (while (< space 0)
+    (cond history (+= space (entry-size (.pop history 0)))
+          (> (len observations) 1) (+= space (entry-size (.pop observations 0)))
+          True (raise (ValueError "The message and observation exceed the chat context window."))))
+  (setv [board-evidence _] (fit-public-notices public space))
+  (if (and (= space room) (not board-evidence)) base
+    (source-of (make-form board-evidence))))
 
 (defn answer-turn [db invoke prompt thread-id parent turn message backend writable event]
   (defn execute [source]
