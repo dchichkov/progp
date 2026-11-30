@@ -36,6 +36,12 @@ INPUT_TOKENS = 1_000_000
 OUTPUT_TOKENS = 100_000
 REQUEST_INPUT_OVERHEAD = 11_000
 REQUEST_OUTPUT_RESERVATION = 4096
+WORKER_ROLE_LIMIT = 60
+WORKER_TASK_LIMIT = 4096
+DELEGATION_LIMITS = (
+    f"Delegate at most eight assignments per batch. Each role and task is a nonempty string, "
+    f"up to {WORKER_ROLE_LIMIT} and {WORKER_TASK_LIMIT} characters respectively. "
+)
 POLICY_DATA_CONTRACT = (
     'Arithmetic and comparisons take exactly two operands. (put memory "key" value) returns a new '
     'map and requires a string key. For vectors, use (append items value), (get items index), '
@@ -278,9 +284,10 @@ class Player:
                 if type(task) is not list or len(task) != 3:
                     raise ValueError("A delegation needs [role task evidence]")
                 role, objective, evidence = task
-                if type(role) is not str or not 1 <= len(role) <= 60 or \
-                        type(objective) is not str or not 1 <= len(objective) <= 1500:
-                    raise ValueError("Delegation needs a named role and a short task")
+                if type(role) is not str or not 1 <= len(role) <= WORKER_ROLE_LIMIT:
+                    raise ValueError(f"Delegation role must be a string of 1 to {WORKER_ROLE_LIMIT} characters")
+                if type(objective) is not str or not 1 <= len(objective) <= WORKER_TASK_LIMIT:
+                    raise ValueError(f"Delegation task must be a string of 1 to {WORKER_TASK_LIMIT} characters")
                 memory_size(evidence)
             allowed = self.worker_limit - len(worker_calls) if self.worker else 0
             assigned = tasks[:allowed]
@@ -572,7 +579,7 @@ def live_proposer(path, budget):
             "View keys: state, levels, total, actions, grid, frames, grid_rows, width, height, "
             "workers_left, and probe_steps_left. (delegate [[role task evidence] ...]) splits work among "
             "independent Articoder workers in parallel. It returns checked callables or None in submission "
-            "order. Workers receive the public frame and plain task evidence, and when called with view and "
+            f"order. {DELEGATION_LIMITS}Workers receive the public frame and plain task evidence, and when called with view and "
             "memory can return data or delegate further within the same episode budget. Use "
             "(remember-skill name worker) and (skill name) to retain and retrieve a worker across moves. "
             "(probe [move ...]) tries actions on a fresh replay of the current session and returns the public "
@@ -624,7 +631,7 @@ def live_worker(budget):
             "and `memory` arguments are your only data bindings. The runtime view includes grid, frames, "
             "grid_rows, actions, levels, state, width, height, total, workers_left, and probe_steps_left. "
             "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
-            "Delegation, probes and skills share the parent episode's budget. Call them directly or use "
+            f"Delegation, probes and skills share the parent episode's budget. {DELEGATION_LIMITS}Call them directly or use "
             "(map-checked callback items) for callbacks that may invoke them. Use defprog, let, if, fn, "
             f"do and vectors. {POLICY_DATA_CONTRACT} Callable capabilities: "
             + ", ".join(policy_capabilities()) + ".\n\n"

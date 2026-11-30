@@ -138,6 +138,7 @@ class ArcSelfPlayTests(TestCase):
     def test_policy_delegates_work_reuses_a_skill_and_probes_before_acting(self):
         assignments = []
         sessions = []
+        long_task = "Produce an alternative " + "detail " * 215
 
         def work(view, role, objective, evidence):
             assignments.append((view, role, objective, evidence))
@@ -167,9 +168,9 @@ class ArcSelfPlayTests(TestCase):
                 baseline = trainer.run(0)
                 parent = trainer.space.load(baseline["active_revision"])
                 policy = trainer.space.commit(
-                    '''(defprog arc-policy [view memory]
+                    f'''(defprog arc-policy [view memory]
                          (let [parts (delegate [["marker" "Read the marker" []]
-                                                ["backup" "Produce an alternative" []]])
+                                                ["backup" {json.dumps(long_task)} []]])
                                saved (remember-skill "marker" (get parts 0))
                                worker (skill "marker")
                                decisions (map-checked (fn [program] (program view memory)) [worker])
@@ -189,7 +190,7 @@ class ArcSelfPlayTests(TestCase):
                 self.assertEqual(receipt["probe_sdk_calls"], 1)
                 self.assertEqual(len(sessions), 3)
                 self.assertCountEqual([assignment[1:] for assignment in assignments], [
-                    ("marker", "Read the marker", []), ("backup", "Produce an alternative", []),
+                    ("marker", "Read the marker", []), ("backup", long_task, []),
                     ("pixel", "Locate the exact pixel", []),
                 ])
                 self.assertTrue(all("game_id" not in assignment[0] for assignment in assignments))
