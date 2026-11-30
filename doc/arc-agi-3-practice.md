@@ -21,4 +21,4 @@ python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" train
 python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" validate
 ```
 
-Use `validate --revision ID` to compare a previous deployed policy with the active one. Repeat `--revision` or `--seed` to compare several revisions or fresh sessions. Use the same `--steps` value for a training store across resumes and for comparable validation results. The store contains checked policy lineage, activation receipts and training trials. Save validation reports separately as JSON for independent monitoring.
+Use `validate --revision ID` to replay a saved policy. Repeat `--revision` or `--seed` to compare several revisions or fresh sessions. Use the same `--steps` value for a training store across resumes and for comparable validation results. The store contains checked policy lineage, activation receipts and training trials. Save validation reports separately as JSON for independent monitoring.
