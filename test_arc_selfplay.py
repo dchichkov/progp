@@ -47,12 +47,14 @@ class ArcSelfPlayTests(TestCase):
             player = Player(worlds, 4)
             training = [("seen", 0)]
             confirmation = [("seen", 1)]
-            proposals = iter([OVERFIT, ADAPTIVE])
+            proposals = iter(["(defprog arc-policy [view memory] (unknown))", OVERFIT, ADAPTIVE])
             sent = []
+            feedback = []
 
-            def propose(incumbent, evidence, history):
+            def propose(incumbent, evidence, history, previous):
                 sent.append([row["task"] for row in evidence])
                 self.assertTrue(all(row["task"][0] == "seen" for revision in history for row in revision["trials"]))
+                feedback.append(previous["error"] if previous else None)
                 return next(proposals)
 
             with closing(open_store(state / STORE)) as db:
@@ -64,7 +66,8 @@ class ArcSelfPlayTests(TestCase):
                 self.assertEqual(improved["lineage"], [improved["active_revision"], improved["initial_revision"]])
                 receipts = [json.loads(row[0]) for row in db.execute("SELECT receipt FROM arc_trials")]
                 self.assertTrue(all(row["verified"] and row["task"][0] == "seen" for row in receipts))
-                self.assertEqual(sent, [[["seen", 0]], [["seen", 0]]])
+                self.assertEqual(sent, [[["seen", 0]]] * 3)
+                self.assertEqual(feedback, [None, "Unbound name: unknown", None])
 
             contents = (state / STORE).read_bytes()
             comparison = evaluate_saved(
