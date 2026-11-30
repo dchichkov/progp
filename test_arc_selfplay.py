@@ -94,28 +94,54 @@ class ArcSelfPlayTests(TestCase):
                 self.assertFalse(trainer.better(policies, policies))
                 self.assertFalse(trainer.better([worse[0], policies[1]], policies))
 
-    def test_policy_calls_a_checked_guest_inside_play_and_replays_the_effect(self):
-        questions = []
+    def test_policy_delegates_work_reuses_a_skill_and_probes_before_acting(self):
+        assignments = []
+        sessions = []
 
-        def assist(view, memory, question):
-            questions.append((view, memory, question))
-            return {"source": ADAPTIVE.replace("arc-policy", "arc-guest"), "usage": {"output_tokens": 25}}
+        def work(view, role, objective, evidence):
+            assignments.append((view, role, objective, evidence))
+            source = ADAPTIVE.replace("arc-policy", "arc-worker")
+            if role == "marker":
+                source = '''(defprog arc-worker [view memory]
+                              (let [parts (delegate [["pixel" "Locate the exact pixel" []]])]
+                                ((get parts 0) view memory)))'''
+            return {"source": source, "usage": {"output_tokens": 25}}
+
+        def tracked_world(task):
+            world = worlds(task)
+            sessions.append(world)
+            return world
 
         with TemporaryDirectory() as folder:
-            player = Player(worlds, 4, assist, 1)
+            player = Player(tracked_world, 4, work, 3, 1)
             with closing(open_store(Path(folder) / STORE)) as db:
                 trainer = Trainer(db, player, [("seen", 0)], [("seen", 1)], None)
                 baseline = trainer.run(0)
                 parent = trainer.space.load(baseline["active_revision"])
                 policy = trainer.space.commit(
-                    '(defprog arc-policy [view memory] '
-                    '(let [guest (consult "Read the marker" memory)] (guest view memory)))', parent,
+                    '''(defprog arc-policy [view memory]
+                         (let [parts (delegate [["marker" "Read the marker" []]
+                                                ["backup" "Produce an alternative" []]])
+                               saved (remember-skill "marker" (get parts 0))
+                               worker (skill "marker")
+                               decision (worker view memory)
+                               trial (probe [(get decision 0)])]
+                           (if (= (get (get trial 0) "state") "WIN")
+                               decision
+                               ((get parts 1) view memory))))''', parent,
                 )
+                sessions.clear()
                 receipt = player.trial(policy, ("unseen", 2))
                 self.assertEqual(receipt["state"], "WIN")
                 self.assertTrue(receipt["verified"])
                 self.assertEqual(receipt["steps"], 1)
-                self.assertEqual(len(questions), 1)  # Independent replay plays the actions without AI.
-                self.assertEqual(questions[0][1:], ({}, "Read the marker"))
-                self.assertNotIn("game_id", questions[0][0])
-                self.assertEqual(receipt["consultations"][0]["usage"], {"output_tokens": 25})
+                self.assertEqual(receipt["probe_steps"], 1)
+                self.assertEqual(receipt["probe_sdk_calls"], 1)
+                self.assertEqual(len(sessions), 3)
+                self.assertCountEqual([assignment[1:] for assignment in assignments], [
+                    ("marker", "Read the marker", []), ("backup", "Produce an alternative", []),
+                    ("pixel", "Locate the exact pixel", []),
+                ])
+                self.assertTrue(all("game_id" not in assignment[0] for assignment in assignments))
+                self.assertEqual([worker["role"] for worker in receipt["workers"]], ["marker", "backup", "pixel"])
+                self.assertTrue(all(worker["usage"] == {"output_tokens": 25} for worker in receipt["workers"]))
