@@ -7,6 +7,10 @@ import tempfile
 from activity import record_codex_event, transport_event
 
 
+class SubscriptionTimeout(RuntimeError):
+    """A signed-in Codex request did not finish before its deadline."""
+
+
 def codex_events(output):
     events = []
     for line in output.splitlines():
@@ -21,7 +25,7 @@ def codex_events(output):
     return events
 
 
-def subscription_client(*, prompt_limit=4096):
+def subscription_client(*, prompt_limit=4096, request_timeout=None):
     from run_budget import time_limit
 
     env = os.environ.copy()
@@ -50,7 +54,9 @@ def subscription_client(*, prompt_limit=4096):
                 "-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"',
                 "-c", 'web_search="disabled"', "-c", "model_reasoning_effort=" + json.dumps(policy["effort"]),
                 "--model", policy["model"], "-"]
-        timeout = 300 if policy["effort"] in ("high", "xhigh") else 90
+        timeout = request_timeout if request_timeout is not None else (
+            300 if policy["effort"] in ("high", "xhigh") else 90
+        )
         try:
             with tempfile.TemporaryDirectory(prefix="articoder-proposal-") as workdir:
                 transport_event("codex.request", args=args, instructions=instructions.read_text())
@@ -59,7 +65,7 @@ def subscription_client(*, prompt_limit=4096):
         except subprocess.TimeoutExpired as error:
             codex_events(error.stdout or "")
             transport_event("codex.timeout", seconds=error.timeout)
-            raise RuntimeError(f"Codex subscription request timed out after {error.timeout}s.") from error
+            raise SubscriptionTimeout(f"Codex subscription request timed out after {error.timeout}s.") from error
         except OSError as error:
             raise RuntimeError(f"Codex subscription request failed: {error}") from error
 
