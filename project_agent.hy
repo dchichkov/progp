@@ -137,13 +137,27 @@
   (setv present (set (gfor f view.fields f.name))
         fields ["work" "previous_attempts" "activity" "tracked_files"])
   (when (in "documents" present)
-    (setv documents (json.loads (. (.field view "documents") view)))
+    (setv doc-field (.field view "documents")
+          documents (json.loads doc-field.view))
     (when (isinstance documents dict)
       (setv projected (dfor [path text] (.items documents) path
         (if (and (isinstance text str) (> (len (.encode text "utf-8")) 131072))
           (ctx.reference text) text)))
       (when (!= projected documents)
-        (setv view (ctx.project view "documents" projected "reference")))))
+        (setv view (ctx.project view "documents" projected "reference")))
+      (when (in "sources" present)
+        (setv sources (json.loads (. (.field view "sources") view)))
+        (when (isinstance sources dict)
+          (setv originals (if (= doc-field.view doc-field.original) documents None)
+                changed False)
+          (for [[path text] (.items sources)
+                :if (and (isinstance text str) (in path documents))]
+            (when (is originals None)
+              (setv originals (json.loads doc-field.original)))
+            (when (= text (.get originals path))
+              (setv (get sources path) {"same_as_document" path} changed True)))
+          (when changed
+            (setv view (ctx.project view "sources" sources "extract")))))))
   (for [field (if (= stage "edit")
                  (+ fields ["sources" "documents"])
                  (+ ["documents"] fields))
@@ -475,6 +489,10 @@
     (setv (get retry "candidate") proposal))
   None)
 
+(defn selected-sources [run paths documents]
+  (dfor path paths path
+    (if (in path documents) (get documents path) (read-file run path))))
+
 (defn choose-milestone [run intent files]
   (import project_forms [UnknownContextFiles])
   (setv milestone-contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files. You can select (todo) and (guidelines) by name. Include the implementations of interfaces the acceptance test will call."
@@ -486,7 +504,7 @@
     (setv [selection] (parts form 'inspect 1)
           paths (context-paths selection files)
           (get run :report "inspected") paths
-          context (| context {"sources" (dfor p paths p (read-file run p))})
+          context (| context {"sources" (selected-sources run paths (.get context "documents" {}))})
           form (ask run "plan" contract context))
 
     (and (isinstance form Expression) form (= (get form 0) 'inspect-activity))
@@ -620,7 +638,7 @@
     (nonlocal gap)
     (require-stage (and (is-not plan None) (not (submitted?)) (is gap None)) "prove-gap!")
     (setv (get report "milestone") plan
-          sources (dfor path (get plan "files") path (read-file run path))
+          sources (selected-sources run (get plan "files") docs)
           gap (prove-gap! run (| intent {"milestone" plan "sources" sources
             "fixture_testing" "When an acceptance test runs a trusted inner project fixture, use (import project_fixture [check-fixture]) and wrap the inner experiment with (patch \"project_agent.check_project\" :side-effect check-fixture) from unittest.mock. This opt-in checker runs real unittest cases inside the enclosing sandbox and reports case counts and diagnostics. Keep production CI unchanged."}))))
 
