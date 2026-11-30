@@ -344,7 +344,10 @@ def live_proposer(path):
         } | {"recent_moves": [event["move"] for event in row["trace"][-24:]]} for row in rows]
         prompt = (
             "You are Articoder's ARC policy developer. Evolve your own checked program using the "
-            "training evidence below. Return (defprog arc-policy [view memory] ...) as one bare Lisp form. "
+            "training evidence below. An independent evaluator will run your saved policies on a held-out "
+            "set of ARC-AGI-3 games. Your feedback contains training data only. Develop policies that "
+            "transfer to unfamiliar games by adapting to their public observations during play. "
+            "Return (defprog arc-policy [view memory] ...) as one bare Lisp form. "
             "The policy sees only public view and its own memory; start with an empty map each episode. "
             "Return [[id] new-memory] for simple moves or [[6 x y] new-memory] for a click. "
             "Read view keys state, levels, total, actions, grid, frames, width and height. "
