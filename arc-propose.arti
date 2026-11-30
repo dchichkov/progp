@@ -1,0 +1,8 @@
+(defprog arc-propose [incumbent evidence previous remaining]
+  (if (> remaining 0)
+    (let [proposal (need "propose" incumbent evidence previous)
+          revision (get proposal "revision")]
+      (if (= revision None)
+        (arc-propose incumbent evidence proposal (- remaining 1))
+        revision))
+    None))

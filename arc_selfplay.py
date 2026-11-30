@@ -219,7 +219,8 @@ class Trainer:
         self.propose = propose
         self.space = Space(db, capabilities())
         self.better = program("arc-better")
-        self.evolve = program("arc-evolve", {"need": need, "better?": self.better})
+        draft = program("arc-propose", {"need": need})
+        self.evolve = program("arc-evolve", {"need": need, "better?": self.better, "draft-policy": draft})
         self.trials = 0
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps})
         self.suite = "arc-train/" + sha256(config.encode()).hexdigest()
@@ -231,6 +232,10 @@ class Trainer:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS arc_trials ("
                 "id INTEGER PRIMARY KEY, stage TEXT NOT NULL, revision TEXT NOT NULL, receipt TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS arc_proposals ("
+                "id INTEGER PRIMARY KEY, incumbent TEXT NOT NULL, revision TEXT, source TEXT, error TEXT)"
             )
 
     def evaluate(self, revision, tasks, stage):
@@ -285,7 +290,7 @@ class Trainer:
             return pending.resume(self.publish(*request.args))
         if request.name != "propose":
             raise ValueError(f"Unexpected training effect: {request.name}")
-        incumbent, evidence = request.args
+        incumbent, evidence, previous = request.args
         history = {}
         for revision, receipt in self.db.execute(
             "SELECT revision,receipt FROM arc_trials WHERE stage='training' AND revision<>? "
@@ -296,17 +301,25 @@ class Trainer:
                 history[revision] = {"revision": revision, "source": self.space.load(revision).source[:2500],
                                      "trials": []}
             history[revision]["trials"].append({key: trial[key] for key in ("task", "state", "steps", "quality", "error")})
-        source = self.propose(incumbent, evidence, list(history.values()))
+        source = self.propose(incumbent, evidence, list(history.values()), previous)
         candidate = None
+        error = "The developer returned no policy"
         if source:
             try:
                 form = read_prog(source)
                 if str(form[1]) != POLICY or tuple(map(str, form[2])) != POLICY_SIGNATURE:
                     raise ValueError("Expected (defprog arc-policy [view memory] ...)")
                 candidate = self.space.commit(form, incumbent)
+                error = None
             except (ValueError, TypeError, SyntaxError) as exc:
-                print(f"Rejected Articoder policy proposal: {exc}", file=sys.stderr)
-        return pending.resume(candidate)
+                error = str(exc)
+                print(f"Rejected Articoder policy proposal: {error}", file=sys.stderr)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO arc_proposals(incumbent,revision,source,error) VALUES (?,?,?,?)",
+                (incumbent.id, candidate.id if candidate is not None else None, source, error),
+            )
+        return pending.resume({"revision": candidate, "source": source, "error": error})
 
     def run(self, rounds):
         incumbent = self.bootstrap()
@@ -325,7 +338,7 @@ def live_proposer(path):
 
     journal = Journal(subscription_client(prompt_limit=None), path, "subscription")
 
-    def propose(incumbent, rows, history):
+    def propose(incumbent, rows, history, previous):
         evidence = [{
             key: row[key] for key in ("task", "game_id", "state", "levels", "total", "steps", "observations", "error")
         } | {"recent_moves": [event["move"] for event in row["trace"][-24:]]} for row in rows]
@@ -335,12 +348,17 @@ def live_proposer(path):
             "The policy sees only public view and its own memory; start with an empty map each episode. "
             "Return [[id] new-memory] for simple moves or [[6 x y] new-memory] for a click. "
             "Read view keys state, levels, total, actions, grid, frames, width and height. "
+            "Use only defprog, let, if, fn, do, vector literals and the listed calls. In a let, each binding "
+            "can reference earlier bindings. Use nested if for short-circuit conditions. "
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress. Use actual observations, with no fixed action traces. "
             "Available functions: " + ", ".join(capabilities()) + ".\n\nIncumbent:\n" + incumbent.source
             + "\n\nTraining evidence (rows are hexadecimal colors):\n" + json.dumps(evidence)
             + "\n\nRecent training challengers:\n" + json.dumps(history)
         )
+        if previous:
+            prompt += ("\n\nRepair your rejected proposal using this compiler diagnostic: " + previous["error"]
+                       + "\n" + (previous["source"] or ""))
         call = model_call(journal, standard, prompt, "arc-trainer", "arc-policy")
         if "error" in call:
             raise RuntimeError(call["error"])
