@@ -1,6 +1,9 @@
 "The public board forms shared by Desktop and the project planner."
 (import hy re)
 (import hy.models [Integer String])
+(import uuid [uuid4])
+(import agent_forms [source-of])
+(import coder_context [digest])
 (import project_forms [parts])
 
 (setv board-action-pattern (re.compile r"^\s*\(\s*(?:signal!|tally)(?=[\s)])"))
@@ -25,3 +28,49 @@
   (if (= op 'tally)
     (board-tally root backend actor (int parent) event)
     (board-signal! root backend actor (int parent) (str mark) event)))
+
+(setv planner-board-limit 4)
+
+(defn planner-board-turn [root backend actor report phase persist]
+  "Reopen a bounded sequence of board forms. Each accepted form has a stable slot."
+  (setv run-id (.get report "board_run_id") restored [] used 0 latest None)
+  (defn slot [i]
+    (+ "project-signal/" (digest (source-of (hy.as-model [run-id actor phase i])))))
+  (defn recheck [receipt]
+    (setv form (hy.read (get receipt "action")))
+    (board-action root backend actor `(tally ~(get form 1)) None))
+  (defn observation [receipt]
+    (| {"remaining_actions" (- planner-board-limit used)}
+       (if receipt {"action" (get receipt "action") "tally" (get receipt "tally")} {})))
+  (when run-id
+    (setv by-event (dfor receipt (.get report "board_actions" []) (get receipt "event") receipt))
+    (for [i (range planner-board-limit)]
+      (setv receipt (.get by-event (slot i)))
+      (when (is receipt None) (break))
+      (.append restored receipt))
+    (setv used (len restored))
+    (for [receipt (reversed restored)]
+      (try (recheck receipt) (setv latest receipt) (break)
+           (except [ValueError] (continue)))))
+  (defn perform [form]
+    (nonlocal run-id used)
+    (setv action (source-of form)
+          prior (next (gfor r restored :if (= (get r "action") action) r) None))
+    (when prior
+      (recheck prior)
+      (.remove restored prior)
+      (return (observation prior)))
+    (when (>= used planner-board-limit) (raise (ValueError "No board actions remain for this planning turn.")))
+    (when (and persist (is run-id None))
+      (setv run-id (. (uuid4) hex))
+      (persist (| report {"board_run_id" run-id}))
+      (setv (get report "board_run_id") run-id))
+    (setv event (slot used)
+          tally (board-action root backend actor form (when persist event))
+          receipt {"actor" actor "event" event "action" action "tally" (source-of tally)})
+    (.append (.setdefault report "board_actions" []) receipt)
+    (when persist (persist report))
+    (.clear restored)
+    (+= used 1)
+    (observation receipt))
+  #((when used (observation latest)) perform))

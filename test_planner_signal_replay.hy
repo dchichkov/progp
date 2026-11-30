@@ -105,14 +105,16 @@
       (setv [folder root base _ _ _ actor] values post (seed-post values)
             positive `(signal! ~post "+1") query `(tally ~post)
             out (/ folder "lost-receipt") report-path (/ out "report.json")
-            tree (snapshot root base) save project_agent.save-report)
+            tree (snapshot root base) save project_agent.save-report prompts [])
       (.mkdir out)
       (defn plan [#* forms]
         (setv replies (iter forms)
               report (if (.exists report-path) (json.loads (.read-text report-path))
                        {"status" "running" "base" base "backend" backend "identity" actor.address "requests" []})
               run {:out out :principal actor :snapshot tree :report report
-                   :invoke (fn [policy prompt] {"fixture" True "source" (source-of (next replies))})})
+                   :invoke (fn [policy prompt]
+                             (.append prompts prompt)
+                             {"fixture" True "source" (source-of (next replies))})})
         (project_agent.choose-milestone run {"goal" claim} ["topic_fixture_value.hy"]))
       (defn interrupt-save [directory report]
         (when (.get report "board_actions") (raise (OSError "lost local receipt")))
@@ -130,4 +132,12 @@
       (plan positive `(milestone ~claim ["topic_fixture_value.hy"] "Continue"))
       (setv [recovered] (get (json.loads (.read-text report-path)) "board_actions"))
       (self.assertEqual (hy.read (get recovered "tally")) (counts post 1 0))
-      (self.assertEqual (board-action root backend actor.address query None) (counts post 0 1)))))
+      (self.assertEqual (board-action root backend actor.address query None) (counts post 0 1))
+      (.clear prompts)
+      (plan query `(milestone ~claim ["topic_fixture_value.hy"] "Continue"))
+      (self.assertIn "3 board actions remain" (get prompts 0))
+      (self.assertIn (source-of (counts post 1 0)) (get prompts 0))
+      (setv [original current] (get (json.loads (.read-text report-path)) "board_actions"))
+      (self.assertEqual original recovered)
+      (self.assertEqual (hy.read (get current "tally")) (counts post 0 1))
+      (self.assertNotEqual (get current "event") (get original "event")))))
