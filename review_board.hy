@@ -79,7 +79,10 @@
              (not (and (isinstance parent-id int) (not (isinstance parent-id bool))
                        (<= -9223372036854775808 parent-id 9223372036854775807))))
     (raise (ValueError "Use a valid message ID as the board parent.")))
-  (setv path (board-file root backend :create False) rows [])
+  (setv path (board-file root backend :create False)
+        rows []
+        page-size 5
+        thread-page (and (is-not after None) (is-not parent-id None)))
   (if (not (.is-file path))
     (when (is-not parent-id None) (raise (ValueError "No such public parent on this topic.")))
     (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=ro") :uri True))]
@@ -99,11 +102,14 @@
                      (if (is after None) "" " AND m.id>?")
                      (if (is needle None) "" " AND instr(m.body, ?) > 0")
                      (if (is after None) " ORDER BY m.id DESC" " ORDER BY m.id")
-                     " LIMIT 5"))
+                     f" LIMIT {(if thread-page (+ page-size 1) page-size)}"))
       (when (is-not parent-id None) (.append params parent-id))
       (when (is-not after None) (.append params after))
       (when (is-not needle None) (.append params needle))
       (setv rows (.fetchall (.execute db query params)))
       (when (is after None) (.reverse rows))))
+  (setv has-more (> (len rows) page-size))
+  (when has-more (setv rows (cut rows 0 page-size)))
   (hy.as-model `(board ~board (notices ~@(map desktop-notice rows))
-                       (cursor ~(if rows (get rows -1 0) (or after 0))))))
+                       (cursor ~(if rows (get rows -1 0) (or after 0)))
+                       ~@(if thread-page [`(has-more ~has-more)] []))))
