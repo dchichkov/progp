@@ -5,6 +5,7 @@
 (import agent_forms [source-of])
 (import board_actions [board-action])
 (import project_fixture [check-fixture])
+(import repo_files [snapshot])
 (import test_project_planner_signals [claim seed-post])
 (import test_project_public_planning [backend])
 (import test_project_topic_reply [fixture render strings])
@@ -97,3 +98,33 @@
 (defclass PlannerSignalReplay [unittest.TestCase]
   (defn test_resending_interrupted_vote_preserves_later_vote [self]
     (exercise self True)))
+
+(defclass LostPlannerReceipt [unittest.TestCase]
+  (defn test_committed_slot_recovers_its_action_and_original_tally [self]
+    (with [values (fixture)]
+      (setv [folder root base _ _ _ actor] values post (seed-post values)
+            positive `(signal! ~post "+1") query `(tally ~post)
+            out (/ folder "lost-receipt") report-path (/ out "report.json")
+            tree (snapshot root base) save project_agent.save-report)
+      (.mkdir out)
+      (defn plan [#* forms]
+        (setv replies (iter forms)
+              report (if (.exists report-path) (json.loads (.read-text report-path))
+                       {"status" "running" "base" base "backend" backend "identity" actor.address "requests" []})
+              run {:out out :principal actor :snapshot tree :report report
+                   :invoke (fn [policy prompt] {"fixture" True "source" (source-of (next replies))})})
+        (project_agent.choose-milestone run {"goal" claim} ["topic_fixture_value.hy"]))
+      (defn interrupt-save [directory report]
+        (when (.get report "board_actions") (raise (OSError "lost local receipt")))
+        (save directory report))
+      (with [_ (patch "project_agent.save_report" :side-effect interrupt-save)
+             _ (self.assertRaisesRegex OSError "lost local receipt")]
+        (plan positive))
+      (self.assertFalse (.get (json.loads (.read-text report-path)) "board_actions"))
+      (self.assertEqual (board-action root backend actor.address `(signal! ~post "-1") "later")
+                        (counts post 0 1))
+      (with [(self.assertRaisesRegex ValueError "slot")] (plan query))
+      (plan positive `(milestone ~claim ["topic_fixture_value.hy"] "Continue"))
+      (setv [recovered] (get (json.loads (.read-text report-path)) "board_actions"))
+      (self.assertEqual (hy.read (get recovered "tally")) (counts post 1 0))
+      (self.assertEqual (board-action root backend actor.address query None) (counts post 0 1)))))

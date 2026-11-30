@@ -4,7 +4,7 @@
 (import abstract.mail [matches?])
 (import pathlib [Path])
 (import agent_forms [source-of])
-(import mail_store [fields member? notice publish-topic! record-signal! signal-tally subscribe! subscription-snapshot])
+(import mail_store [fields member? notice publish-topic! record-signal! signal-event signal-tally subscribe! subscription-snapshot])
 
 (setv board '(topic "patches@progp.test" review)
       desktop-reader "articoder@progp.test")
@@ -138,12 +138,14 @@
       (return)))
   (raise (_unavailable-post)))
 
-(defn board-tally [root backend actor parent]
+(defn board-tally [root backend actor parent [event None]]
   "Read the tally for a currently visible main-board post."
   (with [connection (_reaction-board root backend parent "ro")]
     (setv [db path] connection)
     (.execute db "BEGIN")
     (_require-reaction-access db root backend path actor parent)
+    (when (signal-event db event)
+      (raise (ValueError "This action slot already committed a signal.")))
     (signal-tally db board parent)))
 
 (defn board-signal! [root backend actor parent mark event]
@@ -154,9 +156,9 @@
       (.execute db "PRAGMA foreign_keys=ON")
       ;; Keep the write transaction open through the tally, beyond the signal savepoint.
       (.execute db "BEGIN IMMEDIATE")
-      (record-signal! db (fn [] (_require-reaction-access db root backend path actor parent))
-                      event actor board parent mark)
-      (signal-tally db board parent))))
+      (setv position (record-signal! db (fn [] (_require-reaction-access db root backend path actor parent))
+                                     event actor board parent mark))
+      (signal-tally db board parent :through position))))
 
 (defn board-page [root backend actor topic [after None] [needle None] [parent-id None]]
   ;; The host supplies the actor. This view only decodes public posts on the review topic.

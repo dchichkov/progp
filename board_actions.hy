@@ -23,5 +23,5 @@
   (when (not (and (isinstance parent Integer) (<= 1 parent 9223372036854775807)))
     (raise (ValueError "Use a positive board post ID.")))
   (if (= op 'tally)
-    (board-tally root backend actor (int parent))
+    (board-tally root backend actor (int parent) event)
     (board-signal! root backend actor (int parent) (str mark) event)))

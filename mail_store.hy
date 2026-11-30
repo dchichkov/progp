@@ -93,8 +93,15 @@
     (raise (ValueError "Signal parent is not on this public topic.")))
   route)
 
+(defn signal-log? [db]
+  (.fetchone (.execute db "SELECT 1 FROM sqlite_master WHERE type='table' AND name='signal_events'")))
+
+(defn signal-event [db event]
+  (when (and (is-not event None) (signal-log? db))
+    (.fetchone (.execute db "SELECT id,topic,parent,actor,mark FROM signal_events WHERE event=?" [event]))))
+
 (defn record-signal! [db authorize event actor topic parent mark]
-  "Append a public vote or offer without sending a message."
+  "Append a public signal and return its original position in the immutable log."
   (with [(mail-write db)]
     (authorize)
     (setv route (_signal-route db topic parent))
@@ -107,23 +114,20 @@
       topic TEXT NOT NULL, parent INTEGER NOT NULL REFERENCES messages(id),
       actor TEXT NOT NULL, mark TEXT NOT NULL CHECK(mark IN ('+1','-1','+λ')))")
     (.execute db "CREATE INDEX IF NOT EXISTS signal_events_post ON signal_events(topic,parent)")
-    (setv payload #(route parent actor mark)
-          old (.fetchone (.execute db "SELECT topic,parent,actor,mark FROM signal_events WHERE event=?"
-                                   [event])))
-    (if (is old None)
-      (.execute db "INSERT INTO signal_events(event,topic,parent,actor,mark) VALUES (?,?,?,?,?)"
-                [event #* payload])
-      (when (!= old payload)
-        (raise (ValueError "A committed signal cannot change on retry.")))))
-  None)
+    (setv payload #(route parent actor mark) old (signal-event db event))
+    (when old
+      (when (!= (cut old 1 None) payload) (raise (ValueError "A committed signal cannot change on retry.")))
+      (return (get old 0)))
+    (. (.execute db "INSERT INTO signal_events(event,topic,parent,actor,mark) VALUES (?,?,?,?,?)"
+                 [event #* payload]) lastrowid)))
 
-(defn signal-tally [db topic parent]
-  "Tally a public post after the caller has authorized the read."
+(defn signal-tally [db topic parent * [through 9223372036854775807]]
+  "Count through a signal's log position for a receipt, or through the latest event for a live read."
   (setv route (_signal-route db topic parent) votes {} offers (set))
-  (when (.fetchone (.execute db "SELECT 1 FROM sqlite_master WHERE type='table' AND name='signal_events'"))
+  (when (signal-log? db)
     ;; The first vote seen for an actor is the newest; offers are independent.
     (for [[actor mark] (.execute db "SELECT actor,mark FROM signal_events
-                                     WHERE topic=? AND parent=? ORDER BY id DESC" [route parent])]
+                                     WHERE topic=? AND parent=? AND id<=? ORDER BY id DESC" [route parent through])]
       (if (= mark "+λ")
         (.add offers actor)
         (.setdefault votes actor mark))))
