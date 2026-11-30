@@ -14,12 +14,14 @@ from threading import Lock
 import hy
 from arc_sdk import DEFAULT_CACHE, SDKWorlds
 from audit import Journal, model_call
+from coder_context import estimate
 from inference import standard
 from prog_eval import compile_prog, read_prog
 from prog_live import run_requests
 from prog_search import attempt, pmap
 from prog_store import Space
 from releases import open_store
+from run_budget import InsufficientTokens, RunBudget
 
 
 ROOT = Path(__file__).resolve().parent
@@ -29,6 +31,45 @@ ROUTE = "arc-training"
 POLICY = "arc-policy"
 STORE = "policies.sqlite3"
 POLICY_SIGNATURE = ("view", "memory")
+PLAY_FUEL = 8_000_000
+INPUT_TOKENS = 1_000_000
+OUTPUT_TOKENS = 100_000
+REQUEST_INPUT_OVERHEAD = 11_000
+REQUEST_OUTPUT_RESERVATION = 4096
+
+
+class ArcModelBudget:
+    def __init__(self, input_tokens, output_tokens):
+        self.input = RunBudget(input_tokens, None)
+        self.output = RunBudget(output_tokens, None)
+        self.lock = Lock()
+
+    def call(self, provider, prompt, actor, stage):
+        input_hold = estimate(len(prompt.encode())) + REQUEST_INPUT_OVERHEAD
+        output_hold = REQUEST_OUTPUT_RESERVATION
+        with self.lock:
+            for name, allowance, requested in (("input", self.input, input_hold), ("output", self.output, output_hold)):
+                remaining = allowance.snapshot()["tokens-left"]
+                if requested > remaining:
+                    raise InsufficientTokens(
+                        f"ARC {name} token allowance cannot reserve {requested} tokens ({remaining} available)."
+                    )
+            self.input.reserve(input_hold)
+            self.output.reserve(output_hold)
+
+        usage = {}
+        try:
+            reply = model_call(provider, standard, prompt, actor, stage)
+            usage = reply.get("usage") or {}
+            return reply
+        finally:
+            with self.lock:
+                self.input.settle(input_hold, {"input_tokens": usage.get("input_tokens"), "output_tokens": 0})
+                self.output.settle(output_hold, {"input_tokens": 0, "output_tokens": usage.get("output_tokens")})
+
+    def report(self):
+        with self.lock:
+            return {"input": self.input.snapshot(), "output": self.output.snapshot()}
 
 
 def integer_op(operation):
@@ -185,13 +226,14 @@ def view_delta(before, after):
 
 
 class Player:
-    def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0):
+    def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0, fuel=PLAY_FUEL):
         self.worlds = worlds
         self.steps = steps
         self.worker = worker
         self.worker_limit = worker_limit
         self.probe_limit = probe_limit
-        self.play = program("arc-play", {"need": need}, fuel=2_000_000)
+        self.fuel = fuel
+        self.play = program("arc-play", {"need": need}, fuel=fuel)
 
     def trial(self, revision, task):
         session = self.worlds(task)
@@ -357,7 +399,7 @@ class Trainer:
         self.evolve = program("arc-evolve", {"need": need, "better?": self.better, "draft-policy": draft})
         self.trials = 0
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
-                             "workers": player.worker_limit, "probe_steps": player.probe_limit})
+                             "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
         self.suite = "arc-train/" + sha256(config.encode()).hexdigest()
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS arc_training (id INTEGER PRIMARY KEY, config TEXT NOT NULL)")
@@ -458,22 +500,29 @@ class Trainer:
 
     def run(self, rounds):
         incumbent = self.bootstrap()
-        active = run_requests(
-            self.evolve, [incumbent, self.training, self.confirmation, rounds], self.effect,
-        )
+        stopped = None
+        try:
+            active = run_requests(
+                self.evolve, [incumbent, self.training, self.confirmation, rounds], self.effect,
+            )
+        except InsufficientTokens as error:
+            stopped = str(error)
+            active = self.space.active(ROUTE, POLICY)
         return {
             "initial_revision": incumbent.id, "active_revision": active.id,
             "lineage": self.space.history(active), "trials": self.trials,
             "training_games": sorted({game for game, _ in self.training}),
+            "stopped": stopped,
         }
 
 
-def live_proposer(path):
+def live_proposer(path, budget):
     from subscription import subscription_client
 
     journal = Journal(subscription_client(prompt_limit=None), path, "subscription")
 
     def propose(incumbent, rows, history, previous):
+        remaining = budget.report()
         evidence = [{
             key: row[key] for key in ("task", "game_id", "state", "levels", "total", "steps", "observations", "error")
         } | {"recent_moves": [event["move"] for event in row["trace"][-24:]],
@@ -484,6 +533,8 @@ def live_proposer(path):
             "You are Articoder. Evolve yourself into a specialized ARC-AGI-3 harness, using only your "
             "training episodes for development and selection. An independent evaluator will run your saved "
             "harness revisions on a held-out set of games. Your feedback contains only training evidence. "
+            f"This run has {remaining['input']['tokens-left']} input and {remaining['output']['tokens-left']} "
+            "output tokens left for both evolution and delegated work across the training games. "
             "Develop a harness that transfers to unfamiliar games through its own observation and adaptation. "
             "Combine efficient Python-backed frame primitives with checked Lisp policy logic and prog/Articoder "
             "child instances for AI work. The checked harness includes the coder and decides when to decompose "
@@ -517,7 +568,7 @@ def live_proposer(path):
         if previous:
             prompt += ("\n\nRepair your rejected proposal using this compiler diagnostic: " + previous["error"]
                        + "\n" + (previous["source"] or ""))
-        call = model_call(journal, standard, prompt, "arc-trainer", "arc-policy")
+        call = budget.call(journal, prompt, "arc-trainer", POLICY)
         if "error" in call:
             raise RuntimeError(call["error"])
         return call["source"]
@@ -525,7 +576,7 @@ def live_proposer(path):
     return propose
 
 
-def live_worker():
+def live_worker(budget):
     from subscription import subscription_client
 
     provider = None
@@ -550,7 +601,7 @@ def live_worker():
             + ", ".join(policy_capabilities()) + ".\n\n"
             + json.dumps({"view": view, "role": role, "task": objective, "evidence": evidence})
         )
-        return provider(standard, prompt)
+        return budget.call(provider, prompt, "arc-worker", "arc-worker")
 
     return work
 
@@ -583,6 +634,9 @@ def argument_parser():
     parser.add_argument("--steps", type=int, default=128)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--probe-steps", type=int, default=16)
+    parser.add_argument("--fuel", type=int, default=PLAY_FUEL, help="checked instructions per episode")
+    parser.add_argument("--input-tokens", type=int, default=INPUT_TOKENS, help="shared model input allowance")
+    parser.add_argument("--output-tokens", type=int, default=OUTPUT_TOKENS, help="shared model output allowance")
     commands = parser.add_subparsers(dest="command", required=True)
     train = commands.add_parser("train")
     train.add_argument("--rounds", type=int, default=1)
@@ -599,14 +653,17 @@ def main():
         parser.error("--steps must be between 1 and 3000")
     if not 0 <= args.workers <= 32 or not 0 <= args.probe_steps <= 256:
         parser.error("Use 0 to 32 workers and 0 to 256 probe steps per episode")
+    if min(args.fuel, args.input_tokens, args.output_tokens) <= 0:
+        parser.error("Fuel and token allowances must be positive")
+    budget = ArcModelBudget(args.input_tokens, args.output_tokens)
     with redirect_stdout(sys.stderr):
-        worker = live_worker() if args.workers else None
-        player = Player(SDKWorlds(args.cache), args.steps, worker, args.workers, args.probe_steps)
+        worker = live_worker(budget) if args.workers else None
+        player = Player(SDKWorlds(args.cache), args.steps, worker, args.workers, args.probe_steps, args.fuel)
         if args.command == "train":
             if args.rounds < 0:
                 parser.error("--rounds must be nonnegative")
             args.state.mkdir(parents=True, exist_ok=True)
-            propose = live_proposer(args.state / "activity.sqlite3") if args.rounds else None
+            propose = live_proposer(args.state / "activity.sqlite3", budget) if args.rounds else None
             with closing(open_store(args.state / STORE)) as db:
                 trainer = Trainer(
                     db, player, [(game, 0) for game in TRAIN], [(game, 1) for game in TRAIN], propose,
@@ -614,6 +671,7 @@ def main():
                 result = trainer.run(args.rounds)
         else:
             result = evaluate_saved(args.state, player, args.revision, args.seed or [2])
+    result["model_budget"] = budget.report()
     print(json.dumps(result, indent=2))
     return 0
 

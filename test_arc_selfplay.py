@@ -5,8 +5,9 @@ from unittest import TestCase
 from contextlib import closing
 
 from arc_sdk import observation
-from arc_selfplay import Player, STORE, TRAIN, Trainer, evaluate_saved
+from arc_selfplay import ArcModelBudget, Player, STORE, TRAIN, Trainer, evaluate_saved
 from releases import open_store
+from run_budget import InsufficientTokens
 
 
 ADAPTIVE = """
@@ -41,6 +42,23 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_training_and_workers_share_the_model_allowance(self):
+        budget = ArcModelBudget(50_000, 6000)
+        calls = []
+
+        def invoke(policy, prompt):
+            calls.append(prompt)
+            return {"source": ADAPTIVE, "usage": {"input_tokens": 14000, "output_tokens": 2000}}
+
+        budget.call(invoke, "draft a harness", "arc-trainer", "arc-policy")
+        with self.assertRaisesRegex(InsufficientTokens, "ARC output token allowance"):
+            budget.call(invoke, "choose an action", "arc-worker", "arc-worker")
+        self.assertEqual(calls, ["draft a harness"])
+        report = budget.report()
+        self.assertEqual(report["input"]["tokens-charged"], 14000)
+        self.assertEqual(report["output"]["tokens-charged"], 2000)
+        self.assertTrue(all(entry["tokens-reserved"] == 0 for entry in report.values()))
+
     def test_checked_revision_evolves_on_training_then_replays_on_disjoint_validation(self):
         with TemporaryDirectory() as folder:
             state = Path(folder)
