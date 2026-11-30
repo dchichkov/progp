@@ -3,16 +3,16 @@
 (import unittest.mock [patch])
 (import agent_forms [source-of])
 (import chat_agent [respond])
-(import mail_store [open-mail send!])
+(import mail_store [open-mail])
 (import review_board [board board-identity desktop-reader])
-(import test_project_topic_reply [fixture host])
+(import test_project_topic_reply [fixture])
 (import turn_forms [turn-field])
 
 (defclass DesktopBoardSignals [unittest.TestCase]
   (defn test_visible_tally_and_replay_through_chat [self]
     (with [values (fixture)]
       (setv [folder root _ path post off-topic _] values)
-      (with [(patch "chat_agent.project_root" root) (patch "chat_inspection.project_root" root)
+      (with [_ (patch "chat_agent.project_root" root) _ (patch "chat_inspection.project_root" root)
              db (closing (open-mail path (board-identity "fixture")))]
         (defn turn [key text [invoke None] [writable True]]
           (respond invoke (/ folder "chat-mail") "thread" key text [] "fixture" writable))

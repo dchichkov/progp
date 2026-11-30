@@ -17,7 +17,7 @@
     (= op 'signal!)
     (do (when (is event None) (raise (ValueError "This turn has read-only board access.")))
         (setv [parent mark] (parts form 'signal! 2))
-        (when (not (and (isinstance mark String) (in mark ["+1" "-1" "+λ"])))
+        (when (not (and (isinstance mark String) (in (str mark) ["+1" "-1" "+λ"])))
           (raise (ValueError "Use a signal string: \"+1\", \"-1\" or \"+λ\"."))))
     True (raise (ValueError "Expected (tally post) or (signal! post mark).")))
   (when (not (and (isinstance parent Integer) (<= 1 parent 9223372036854775807)))

@@ -83,10 +83,11 @@
     (send! db event sender topic body (if (is parent _unthreaded) None parent))))
 
 (defn _signal-route [db topic parent]
-  (setv route (if (isinstance topic hy.models.Expression) (source-of topic) None))
+  (setv route (when (and (isinstance topic hy.models.Expression) topic (= (get topic 0) 'topic))
+                (source-of topic)))
   (when (not (and (is-not route None)
                   (isinstance parent int) (not (isinstance parent bool))
-                  (<= -9223372036854775808 parent 9223372036854775807)
+                  (<= 1 parent 9223372036854775807)
                   (.fetchone (.execute db "SELECT 1 FROM messages WHERE id=? AND destination=?"
                                       [parent route]))))
     (raise (ValueError "Signal parent is not on this public topic.")))
@@ -98,8 +99,9 @@
     (authorize)
     (setv route (_signal-route db topic parent))
     (when (not (and (in (type mark) #(str hy.models.String))
-                    (in mark #("+1" "-1" "+λ"))))
+                    (in (str mark) #("+1" "-1" "+λ"))))
       (raise (ValueError "Expected a signal mark of +1, -1, or +λ.")))
+    (setv mark (str mark))
     (.execute db "CREATE TABLE IF NOT EXISTS signal_events (
       id INTEGER PRIMARY KEY, event TEXT NOT NULL UNIQUE,
       topic TEXT NOT NULL, parent INTEGER NOT NULL REFERENCES messages(id),
