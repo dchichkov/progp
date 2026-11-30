@@ -312,9 +312,44 @@ def explore(env, action_type, limit):
                 if action not in frame.available_actions:
                     break
                 advance(action, {})
-            if frame.levels_completed == 1:
+            seen = set()
+            while (steps < limit and frame.state.name == 'NOT_FINISHED'
+                   and frame.levels_completed == 1):
+                divider = [x for x, color in enumerate(pixels[0]) if color == 10]
+                if len(divider) != 3:
+                    break
+                columns = range(divider[0])
+                piece = silhouette(4, columns)
+                target = silhouette(11, columns)
+                if not piece or not target:
+                    break
+                x, y = min(px for px, _ in piece), min(py for _, py in piece)
+                tx, ty = min(px for px, _ in target), min(py for _, py in target)
+                # Moving the divider shifts the left piece by twice its displacement.
+                # The dark divider marker indicates divider control; action 5
+                # transfers control to the piece and moves the marker off the divider.
+                divider_active = any(row[divider[1]] == 0 for row in pixels[:63])
+                key = (tuple(divider), x, y, divider_active)
+                if key in seen:
+                    break
+                seen.add(key)
+                if divider_active:
+                    action = 3 if x > tx else 4 if x < tx else 5
+                elif y != ty:
+                    action = 2 if y < ty else 1
+                else:
+                    break
+                if action not in frame.available_actions:
+                    break
+                advance(action, {})
+            if frame.levels_completed >= 1:
+                if observations[-1]['event'] != len(events) - 1:
+                    observations.append(dict(event=len(events) - 1, **evidence(pixels)))
+                reason = ('terminal' if frame.state.name != 'NOT_FINISHED' else
+                          'second level cleared' if frame.levels_completed >= 2 else
+                          'step budget exhausted' if steps == limit else 'second-level alignment stopped')
                 return dict(**outcome(frame, steps), events=events, visible_changes=changed,
-                            observations=observations, stop_reason='first level cleared')
+                            observations=observations, stop_reason=reason)
 
     if frame.game_id.startswith('vc33-') and len(pixels) == len(pixels[0]) == 64:
         current = lambda: (frame, pixels)
