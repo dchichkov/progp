@@ -114,15 +114,20 @@ class ArcSelfPlayTests(TestCase):
                 self.assertFalse(trainer.better(policies, policies))
                 self.assertFalse(trainer.better([worse[0], policies[1]], policies))
 
-    def test_runtime_failure_returns_the_full_candidate_source_to_articoder(self):
-        failing = '(defprog arc-policy [view memory] (let [padding "' + "x" * 2600 + '"] (put [] 0 7)))'
+    def test_confirmation_failure_returns_the_full_candidate_source_to_articoder(self):
+        failing = f'''(defprog arc-policy [view memory]
+                       (let [padding "{"x" * 2600}"
+                             row (get (get view "grid") 0)]
+                         (if (= (get row 2) 9) (put [] 0 7) [[6 1 0] memory])))'''
 
         def propose(incumbent, evidence, history, previous):
             if not history:
                 return failing
             latest = history[0]
             self.assertIn("(put [] 0 7)", latest["source"])
-            self.assertEqual(latest["trials"][0]["error"], "put requires a memory map and a string key")
+            trial = latest["trials"][0]
+            self.assertEqual(trial["stage"], "confirmation")
+            self.assertEqual(trial["error"], "put requires a memory map and a string key")
             return ADAPTIVE
 
         with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
@@ -136,7 +141,14 @@ class ArcSelfPlayTests(TestCase):
 
         def work(view, role, objective, evidence):
             assignments.append((view, role, objective, evidence))
-            source = ADAPTIVE.replace("arc-policy", "arc-worker")
+            source = '''(defprog arc-worker [view memory]
+                           (let [row (get (get view "grid") 0)
+                                 in-row (fn [x] (< x (len row)))
+                                 marked (fn [x] (= (get row x) 9))
+                                 xs (range (len row))]
+                             (if (all in-row xs)
+                               (if (any marked xs) [[6 (get (filter marked xs) 0) 0] memory] None)
+                               None)))'''
             if role == "marker":
                 source = '''(defprog arc-worker [view memory]
                               (let [parts (delegate [["pixel" "Locate the exact pixel" []]])]
