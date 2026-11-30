@@ -3,7 +3,7 @@
 (import contextlib [closing])
 (import pathlib [Path])
 (import agent_forms [source-of])
-(import mail_store [fields member? notice publish-topic! subscription-snapshot])
+(import mail_store [fields member? notice publish-topic! subscribe! subscription-snapshot])
 
 (setv board '(topic "patches@progp.test" review)
       desktop-reader "articoder@progp.test")
@@ -26,14 +26,42 @@
   (= (.fetchone (.execute db "SELECT identity FROM run WHERE singleton=1"))
      #((board-identity backend))))
 
-(defn board-subscription-snapshot [root backend actor]
-  "Read the actor's subscriptions from the active repository and backend board."
+(defn shared-board? [root backend path]
+  "Only a local opt-in naming this Git common directory enables shared reads."
   (try
-    (setv path (board-file root backend :create False))
+    (setv upstream (Path (os.fsdecode (.rstrip (subprocess.check-output
+      ["git" "-C" (str root) "config" "--local" "--get" "articoder.reviewBoardUpstream"]) b"\n"))))
+    (and (.is-absolute upstream)
+         (= (.resolve (. (board-file upstream backend :create False) parent parent))
+            (.resolve (. path parent parent))))
+    (except [[ValueError OSError RuntimeError subprocess.SubprocessError]] False)))
+
+(defn board-subscription-snapshot [root backend actor * [main-only False]]
+  "Default the main-topic subscription and read bounded public evidence."
+  (try
+    (setv path (board-file root backend :create False) route (source-of board))
     (when (not (.is-file path)) (return []))
-    (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=ro") :uri True :timeout 1))]
-      (.execute db "BEGIN")
-      (if (board-identity? db backend) (subscription-snapshot db actor) []))
+    ;; Open a writer only if a default is missing. If the write fails,
+    ;; recheck access and read the existing subscriptions in a fresh transaction.
+    (for [[mode ensure-default] [["ro" True] ["rw" True] ["ro" False]]]
+      (try
+        (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=" mode) :uri True :timeout 1))
+               _ db]
+          (when (= mode "rw") (.execute db "PRAGMA foreign_keys=ON"))
+          (.execute db (if (= mode "ro") "BEGIN" "BEGIN IMMEDIATE"))
+          (when (not (board-identity? db backend)) (return []))
+          (setv reader (cond (member? db actor route) actor
+                             (and (not main-only) (member? db desktop-reader route)
+                                  (shared-board? root backend path)) desktop-reader))
+          (when (and ensure-default (is-not reader None)
+                     (not (.fetchone (.execute db "SELECT 1 FROM subscriptions WHERE topic=? AND actor=? LIMIT 1"
+                                                [route reader]))))
+            (when (= mode "ro") (continue))
+            (subscribe! db reader board '_))
+          (return (subscription-snapshot db actor :topic (when main-only route)
+                    :shared (when (and (is-not reader None) (!= reader actor)) #(reader route)))))
+        (except [sqlite3.Error]
+          (when (= mode "ro") (raise)))))
     (except [[ValueError OSError subprocess.SubprocessError sqlite3.Error]] [])))
 
 (defn board-reply-context [root backend actor [parent-id None]]

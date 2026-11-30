@@ -107,14 +107,22 @@
   [(lfor row rows :if (matches? pattern (hy.read (get row 3))) (notice row))
    (if rows (get rows -1 0) cursor)])
 
-(defn subscription-snapshot [db actor]
+(defn subscription-snapshot [db actor * [topic None] [shared None]]
   "Read a bounded newest-first snapshot under the actor's current public subscriptions."
   (import json)
+  (setv scope "s.actor=?" args [actor])
+  (when (is-not topic None)
+    (+= scope " AND s.topic=?")
+    (.append args topic))
+  ;; The alternate reader is authorized for exactly one topic, never its entire feed.
+  (when (is-not shared None)
+    (setv scope (+ "(" scope ") OR (s.actor=? AND s.topic=?)"))
+    (.extend args shared))
   ;; Keep messages outermost so SQLite can stream the descending message IDs.
   (setv rows (.execute db (+ f"SELECT {fields},s.pattern FROM messages m "
                             "CROSS JOIN subscriptions s ON s.topic=m.destination "
                             "CROSS JOIN members a ON a.topic=s.topic AND a.actor=s.actor "
-                            "WHERE s.actor=? ORDER BY m.id DESC") [actor])
+                            "WHERE " scope " ORDER BY m.id DESC") args)
         notices [] last-id None remaining (- 4096 2))
   (for [row rows]
     (setv ident (get row 0))
