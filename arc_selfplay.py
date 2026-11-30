@@ -39,7 +39,9 @@ REQUEST_OUTPUT_RESERVATION = 4096
 POLICY_DATA_CONTRACT = (
     'Arithmetic and comparisons take exactly two operands. (put memory "key" value) returns a new '
     'map and requires a string key. For vectors, use (append items value), (get items index), '
-    'map, or filter. Use (get view "key") to read public fields.'
+    'map, or filter. For any and all, pass a vector or a pure predicate and a vector. '
+    'Use True, False and None as literals and nested if forms for short-circuit conditions. '
+    'Use (get view "key") to read public fields.'
 )
 
 
@@ -122,6 +124,15 @@ def pixel_changes(before, after):
     ]
 
 
+def quantify(aggregate):
+    def apply(values_or_predicate, values=None):
+        if values is None:
+            return aggregate(values_or_predicate)
+        return aggregate(values_or_predicate(item) for item in values)
+
+    return apply
+
+
 def capabilities():
     return {
         "get": operator.getitem, "lookup": lambda table, key, default: table.get(key, default),
@@ -131,7 +142,7 @@ def capabilities():
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],
         "filter": lambda function, values: [x for x in values if function(x)],
         "zip": lambda left, right: list(zip(left, right)), "sort": sorted,
-        "min": min, "max": max, "abs": abs, "sum": sum, "all": all, "any": any,
+        "min": min, "max": max, "abs": abs, "sum": sum, "all": quantify(all), "any": quantify(any),
         "+": integer_op(operator.add), "-": integer_op(operator.sub),
         "*": integer_op(operator.mul), "//": integer_op(operator.floordiv),
         "%": integer_op(operator.mod), "=": operator.eq, "!=": operator.ne,
@@ -475,8 +486,8 @@ class Trainer:
             raise ValueError(f"Unexpected training effect: {request.name}")
         incumbent, evidence, previous = request.args
         history = {}
-        for revision, receipt in self.db.execute(
-            "SELECT revision,receipt FROM arc_trials WHERE stage='training' AND revision<>? "
+        for revision, stage, receipt in self.db.execute(
+            "SELECT revision,stage,receipt FROM arc_trials WHERE stage IN ('training','confirmation') AND revision<>? "
             "ORDER BY id DESC LIMIT 6", (incumbent.id,),
         ):
             trial = json.loads(receipt)
@@ -484,7 +495,7 @@ class Trainer:
                 source = self.space.load(revision).source
                 history[revision] = {"revision": revision, "source": source[:2500] if history else source,
                                      "trials": []}
-            summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")}
+            summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")} | {"stage": stage}
             if trial["error"]:
                 summary["recent_moves"] = [event["move"] for event in trial["trace"][-8:]]
                 if trial["workers"]:
