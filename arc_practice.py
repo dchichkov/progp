@@ -417,12 +417,97 @@ def explore(env, action_type, limit):
                                         break
                             else:
                                 break
+            if frame.levels_completed == 3 and frame.state.name == 'NOT_FINISHED':
+                def fourth_tiles(color):
+                    # Sample tile edges: the selection dots are in the centers.
+                    return {(x, y) for y in range(21) for x in range(21)
+                            if pixels[3*y][3*x] == color}
+
+                def move_fourth(action):
+                    if (steps >= limit or frame.levels_completed != 3
+                            or frame.state.name != 'NOT_FINISHED'
+                            or action not in frame.available_actions):
+                        return False
+                    advance(action, {})
+                    return True
+
+                # Separate the two movable gray bodies; the colored guide
+                # and divider are not part of either selection.
+                pending = fourth_tiles(5)
+                bodies = []
+                while pending:
+                    body = {pending.pop()}
+                    frontier = list(body)
+                    while frontier:
+                        x, y = frontier.pop()
+                        for cell in ((x-1, y), (x+1, y), (x, y-1), (x, y+1)):
+                            if cell in pending:
+                                pending.remove(cell)
+                                body.add(cell)
+                                frontier.append(cell)
+                    bodies.append(body)
+
+                if len(bodies) == 2:
+                    # The broad body identifies the horizontal registration
+                    # of the pair. Match its outline to the blue guide while
+                    # allowing a different row: the divider supplies the
+                    # reflection, so guide rows aren't movement commands.
+                    wide = max(bodies, key=lambda body: len({x for x, _ in body}))
+                    guide = fourth_tiles(11)
+                    ax, ay = min(wide)
+                    offsets = {gx - ax for gx, gy in guide
+                               if {(x + gx - ax, y + gy - ay) for x, y in wide} <= guide}
+                    if len(offsets) == 1:
+                        shift = offsets.pop()
+                        # Moving the divider changes the reflected copies, not
+                        # the gray originals. Center it between the blue halves.
+                        guide_rows = [y for _, y in guide]
+                        axis = (min(guide_rows) + max(guide_rows)) // 2
+                        rail = fourth_tiles(10)
+                        while rail:
+                            row = max(range(21), key=lambda y: sum(ry == y for _, ry in rail))
+                            if row == axis or not move_fourth(1 if row > axis else 2):
+                                break
+                            updated = fourth_tiles(10)
+                            if updated == rail:
+                                break
+                            rail = updated
+                        remaining_bodies = list(bodies)
+                        for _ in bodies:
+                            if not move_fourth(5):
+                                break
+                            origin = None
+                            seen = set()
+                            while frame.levels_completed == 3:
+                                # The selected body's black center dots tell
+                                # us which body action 5 handed control to.
+                                marked = {(x, y) for x, y in fourth_tiles(5)
+                                          if pixels[3*y+1][3*x+1] == 0}
+                                if not marked:
+                                    break
+                                x = min(px for px, _ in marked)
+                                if origin is None:
+                                    selected = next((body for body in remaining_bodies
+                                                     if marked <= body), None)
+                                    if selected is None:
+                                        break
+                                    remaining_bodies.remove(selected)
+                                    origin = x
+                                target = origin + shift
+                                if x == target or x in seen:
+                                    break
+                                seen.add(x)
+                                if not move_fourth(4 if x < target else 3):
+                                    break
             if frame.levels_completed >= 1:
                 if observations[-1]['event'] != len(events) - 1:
                     observations.append(dict(event=len(events) - 1, **evidence(pixels)))
                 reason = ('terminal' if frame.state.name != 'NOT_FINISHED' else
-                          'second level cleared' if frame.levels_completed >= 2 else
-                          'step budget exhausted' if steps == limit else 'second-level alignment stopped')
+                          'fourth level cleared' if frame.levels_completed >= 4 else
+                          'step budget exhausted' if steps == limit else
+                          'fourth-level alignment stopped' if frame.levels_completed == 3 else
+                          'third-level alignment stopped' if frame.levels_completed == 2 else
+                          'second-level alignment stopped')
                 return dict(**outcome(frame, steps), events=events, visible_changes=changed,
                             observations=observations, stop_reason=reason)
 
