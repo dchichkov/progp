@@ -59,6 +59,29 @@ class ArcSelfPlayTests(TestCase):
         self.assertEqual(report["output"]["tokens-charged"], 2000)
         self.assertTrue(all(entry["tokens-reserved"] == 0 for entry in report.values()))
 
+    def test_training_rounds_restart_both_allowances_after_budget_exhaustion(self):
+        budget = ArcModelBudget(50_000, 6000)
+        sources = iter(["(defprog arc-policy [view memory] (unknown))", ADAPTIVE])
+
+        def invoke(policy, prompt):
+            return {"source": next(sources), "usage": {"input_tokens": 26000, "output_tokens": 2500}}
+
+        def propose(incumbent, evidence, history, previous):
+            return budget.call(invoke, "Draft the harness", "arc-trainer", "arc-policy")["source"]
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            result = trainer.run(2, budget)
+
+        first, second = result["rounds"]
+        self.assertIn("ARC output token allowance cannot reserve", first["stopped"])
+        self.assertIsNone(second["stopped"])
+        self.assertEqual(first["active_revision"], second["initial_revision"])
+        self.assertNotEqual(result["active_revision"], result["initial_revision"])
+        for report in (first, second):
+            self.assertEqual(report["model_budget"]["input"]["tokens-charged"], 26000)
+            self.assertEqual(report["model_budget"]["output"]["tokens-charged"], 2500)
+
     def test_checked_revision_evolves_on_training_then_replays_on_disjoint_validation(self):
         with TemporaryDirectory() as folder:
             state = Path(folder)

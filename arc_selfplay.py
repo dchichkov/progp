@@ -53,9 +53,18 @@ POLICY_DATA_CONTRACT = (
 
 class ArcModelBudget:
     def __init__(self, input_tokens, output_tokens):
+        self.limits = (input_tokens, output_tokens)
         self.input = RunBudget(input_tokens, None)
         self.output = RunBudget(output_tokens, None)
         self.lock = Lock()
+
+    def begin_round(self):
+        with self.lock:
+            if any(allowance.snapshot()["tokens-reserved"] for allowance in (self.input, self.output)):
+                raise RuntimeError("Cannot start an ARC round with model calls in flight")
+            input_tokens, output_tokens = self.limits
+            self.input = RunBudget(input_tokens, None)
+            self.output = RunBudget(output_tokens, None)
 
     def call(self, provider, prompt, actor, stage):
         input_hold = estimate(len(prompt.encode())) + REQUEST_INPUT_OVERHEAD
@@ -558,21 +567,33 @@ class Trainer:
             )
         return pending.resume({"revision": candidate, "source": source, "error": error})
 
-    def run(self, rounds):
+    def run(self, rounds, budget=None):
+        if budget is not None:
+            budget.begin_round()
         incumbent = self.bootstrap()
+        active = incumbent
         stopped = None
-        try:
-            active = run_requests(
-                self.evolve, [incumbent, self.training, self.confirmation, rounds], self.effect,
-            )
-        except InsufficientTokens as error:
-            stopped = str(error)
-            active = self.space.active(ROUTE, POLICY)
+        round_reports = []
+        for index in range(rounds):
+            if index and budget is not None:
+                budget.begin_round()
+            previous = active.id
+            stopped = None
+            try:
+                active = run_requests(self.evolve, [active, self.training, self.confirmation], self.effect)
+            except InsufficientTokens as error:
+                stopped = str(error)
+                active = self.space.active(ROUTE, POLICY)
+            report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
+            if budget is not None:
+                report["model_budget"] = budget.report()
+            round_reports.append(report)
         return {
             "initial_revision": incumbent.id, "active_revision": active.id,
             "lineage": self.space.history(active), "trials": self.trials,
             "training_games": sorted({game for game, _ in self.training}),
             "stopped": stopped,
+            "rounds": round_reports,
         }
 
 
@@ -593,7 +614,7 @@ def live_proposer(path, budget):
             "You are Articoder. Evolve yourself into a specialized ARC-AGI-3 harness, using only your "
             "training episodes for development and selection. An independent evaluator will run your saved "
             "harness revisions on a held-out set of games. Your feedback contains only training evidence. "
-            f"This run has {remaining['input']['tokens-left']} input and {remaining['output']['tokens-left']} "
+            f"This evolution round has {remaining['input']['tokens-left']} input and {remaining['output']['tokens-left']} "
             "output tokens left for both evolution and delegated work across the training games. "
             "Develop a harness that transfers to unfamiliar games through its own observation and adaptation. "
             "Combine efficient Python-backed frame primitives with checked Lisp policy logic and prog/Articoder "
@@ -704,8 +725,8 @@ def argument_parser():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--probe-steps", type=int, default=16)
     parser.add_argument("--fuel", type=int, default=PLAY_FUEL, help="checked instructions per episode")
-    parser.add_argument("--input-tokens", type=int, default=INPUT_TOKENS, help="shared model input allowance")
-    parser.add_argument("--output-tokens", type=int, default=OUTPUT_TOKENS, help="shared model output allowance")
+    parser.add_argument("--input-tokens", type=int, default=INPUT_TOKENS, help="model input allowance per training round or validation run")
+    parser.add_argument("--output-tokens", type=int, default=OUTPUT_TOKENS, help="model output allowance per training round or validation run")
     commands = parser.add_subparsers(dest="command", required=True)
     train = commands.add_parser("train")
     train.add_argument("--rounds", type=int, default=1)
@@ -737,7 +758,7 @@ def main():
                 trainer = Trainer(
                     db, player, [(game, 0) for game in TRAIN], [(game, 1) for game in TRAIN], propose,
                 )
-                result = trainer.run(args.rounds)
+                result = trainer.run(args.rounds, budget)
         else:
             result = evaluate_saved(args.state, player, args.revision, args.seed or [2])
     result["model_budget"] = budget.report()
