@@ -110,7 +110,7 @@ class ArcSelfPlayTests(TestCase):
             first = db.execute("SELECT source,error FROM arc_proposals ORDER BY id LIMIT 1").fetchone()
 
         self.assertEqual(first, (None, diagnostic))
-        self.assertEqual(attempts, [None, {"revision": None, "source": None, "error": diagnostic}])
+        self.assertEqual(attempts, [None, {"revision": None, "source": None, "error": diagnostic, "finished": False}])
         self.assertNotEqual(result["active_revision"], result["initial_revision"])
         self.assertEqual(result["rounds"][0]["model_budget"]["output"]["tokens-charged"],
                          REQUEST_OUTPUT_RESERVATION + 2500)
@@ -307,7 +307,7 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(json.loads(bad_receipt[0])["error"], "lookup requires a map")
             self.assertNotEqual(result["active_revision"], result["initial_revision"])
 
-    def test_rejected_trials_use_at_most_three_proposals_per_round(self):
+    def test_unmetered_rejected_trials_have_a_finite_retry_limit(self):
         attempts = []
 
         def propose(incumbent, evidence, history, previous):
@@ -322,6 +322,27 @@ class ArcSelfPlayTests(TestCase):
         self.assertEqual(attempts, [None] + ["The training trial did not show a verified improvement."] * 2)
         self.assertEqual(result["active_revision"], result["initial_revision"])
         self.assertEqual(result["trials"], 25)
+
+    def test_metered_training_can_use_more_attempts_and_finish_voluntarily(self):
+        budget = ArcModelBudget(300_000, 40_000)
+        invalid = "(defprog arc-policy [view memory] (unknown))"
+        sources = iter([invalid] * 4 + ["(finish-round)"])
+
+        def invoke(policy, prompt):
+            return {"source": next(sources), "usage": {"input_tokens": 12_000, "output_tokens": 3000}}
+
+        def propose(incumbent, evidence, history, previous):
+            return budget.call(invoke, "Draft the harness", "arc-trainer", "arc-policy")["source"]
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            result = trainer.run(1, budget)
+            records = db.execute("SELECT source,error FROM arc_proposals ORDER BY id").fetchall()
+
+        self.assertEqual(result["active_revision"], result["initial_revision"])
+        self.assertIsNone(result["stopped"])
+        self.assertEqual(records, [(invalid, "Unbound name: unknown")] * 4 + [("(finish-round)", None)])
+        self.assertEqual(budget.report()["input"]["tokens-charged"], 60_000)
 
     def test_policy_recovers_from_a_worker_error_and_keeps_shared_fuel_and_probes(self):
         bad_worker = '''(defprog arc-worker [view memory]
