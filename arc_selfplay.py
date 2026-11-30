@@ -12,11 +12,12 @@ import sys
 from threading import Lock
 
 import hy
+from hy.models import Expression, Symbol
 from arc_sdk import DEFAULT_CACHE, SDKWorlds
 from audit import Journal, model_call
 from coder_context import estimate
 from inference import standard
-from prog_eval import FuelExhausted, compile_prog, fuel_left, read_prog
+from prog_eval import FuelExhausted, compile_prog, fuel_left, read_form, read_prog
 from prog_live import drive_requests, run_requests
 from prog_search import attempt, pmap
 from prog_store import Space
@@ -582,10 +583,14 @@ class Trainer:
             print(f"Articoder policy proposal timed out: {error}", file=sys.stderr)
         if source:
             try:
-                form = read_prog(source)
-                if str(form[1]) != POLICY or tuple(map(str, form[2])) != POLICY_SIGNATURE:
-                    raise ValueError("Expected (defprog arc-policy [view memory] ...)")
-                candidate = self.space.commit(form, incumbent)
+                form = read_form(source)
+                if isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
+                    candidate = self.space.edit(incumbent, form)
+                else:
+                    form = read_prog(source)
+                    if str(form[1]) != POLICY or tuple(map(str, form[2])) != POLICY_SIGNATURE:
+                        raise ValueError("Expected (defprog arc-policy [view memory] ...)")
+                    candidate = self.space.commit(form, incumbent)
                 error = None
             except (ValueError, TypeError, SyntaxError) as exc:
                 error = str(exc)
@@ -651,7 +656,10 @@ def live_proposer(path, budget):
             "child instances for AI work. The checked harness includes the coder and decides when to decompose "
             "the problem, delegate, test a hypothesis, reuse skills, or act directly. Use local computation "
             "for routine work and spend worker calls where they improve decisions. "
-            "Return (defprog arc-policy [view memory] ...) as one bare Lisp form. "
+            "Return one bare Lisp form. Prefer (template-edit pattern replacement) for a local change to "
+            "Incumbent below. The pattern must match exactly one subtree. Use (? name) to capture a subtree "
+            "in the pattern and reuse it in the replacement. For broader changes, return "
+            "(defprog arc-policy [view memory] ...). "
             "The policy sees only public view and its own memory; start with an empty map each episode. "
             "Return [[id] new-memory] for simple moves or [[6 x y] new-memory] for a click. "
             "Use (fuel-left) to read the remaining checked instruction allowance and limit expensive work. "
@@ -688,11 +696,13 @@ def live_proposer(path, budget):
         if previous:
             prompt += "\n\nPrevious proposal attempt: " + previous["error"]
             if previous["revision"] is not None:
-                prompt += "\nRepair the rejected challenger using its recorded outcomes above."
+                prompt += ("\nUse the rejected challenger's recorded outcomes to revise your proposal. "
+                           "A template edit matches against Incumbent.")
             elif previous["source"]:
-                prompt += "\nRepair this rejected source:\n" + previous["source"]
+                prompt += ("\nRepair this rejected source or start a fresh template edit against Incumbent:\n"
+                           + previous["source"])
             else:
-                prompt += "\nProvide a complete, concise proposal for this round."
+                prompt += "\nProvide a concise proposal for this round."
         call = budget.call(journal, prompt, "arc-trainer", POLICY)
         if "error" in call:
             raise RuntimeError(call["error"])

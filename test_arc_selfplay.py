@@ -114,6 +114,34 @@ class ArcSelfPlayTests(TestCase):
         self.assertEqual(result["rounds"][0]["model_budget"]["output"]["tokens-charged"],
                          REQUEST_OUTPUT_RESERVATION + 2500)
 
+    def test_template_edit_uses_a_unique_incumbent_subtree_and_passes_the_same_gates(self):
+        sources = iter([
+            '(template-edit (get view (? key)) None)',
+            """
+            (template-edit [move (? updated-memory)]
+              (let [mark (get (points (get view "grid") 9) 0)]
+                [[6 (get mark 0) (get mark 1)] (? updated-memory)]))
+            """,
+        ])
+        feedback = []
+
+        def propose(incumbent, evidence, history, previous):
+            if previous:
+                feedback.append(previous["error"])
+            return next(sources)
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            result = trainer.run(1)
+            active = trainer.space.load(result["active_revision"])
+            stages = db.execute("SELECT stage FROM arc_trials WHERE revision=?", (active.id,)).fetchall()
+
+        self.assertEqual(len(feedback), 1)
+        self.assertIn("Ambiguous template edit", feedback[0])
+        self.assertEqual(active.parent, result["initial_revision"])
+        self.assertIn('(put memory "turn" (+ turn 1))', active.source)
+        self.assertEqual(stages, [("training",), ("confirmation",)])
+
     def test_checked_revision_evolves_on_training_then_replays_on_disjoint_validation(self):
         with TemporaryDirectory() as folder:
             state = Path(folder)
