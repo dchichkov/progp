@@ -41,23 +41,27 @@
   (try
     (setv path (board-file root backend :create False) route (source-of board))
     (when (not (.is-file path)) (return []))
-    ;; Open a writer only if a default is missing, and recheck under its lock.
-    (for [mode ["ro" "rw"]]
-      (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=" mode) :uri True :timeout 1))
-             _ db]
-        (when (= mode "rw") (.execute db "PRAGMA foreign_keys=ON"))
-        (.execute db (if (= mode "ro") "BEGIN" "BEGIN IMMEDIATE"))
-        (when (not (board-identity? db backend)) (return []))
-        (setv reader (cond (member? db actor route) actor
-                           (and (not main-only) (member? db desktop-reader route)
-                                (shared-board? root backend path)) desktop-reader))
-        (when (and (is-not reader None)
-                   (not (.fetchone (.execute db "SELECT 1 FROM subscriptions WHERE topic=? AND actor=? LIMIT 1"
-                                              [route reader]))))
-          (when (= mode "ro") (continue))
-          (subscribe! db reader board '_))
-        (return (subscription-snapshot db actor :topic (when main-only route)
-                  :shared (when (and (is-not reader None) (!= reader actor)) #(reader route))))))
+    ;; Open a writer only if a default is missing. If the write fails,
+    ;; recheck access and read the existing subscriptions in a fresh transaction.
+    (for [[mode ensure-default] [["ro" True] ["rw" True] ["ro" False]]]
+      (try
+        (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=" mode) :uri True :timeout 1))
+               _ db]
+          (when (= mode "rw") (.execute db "PRAGMA foreign_keys=ON"))
+          (.execute db (if (= mode "ro") "BEGIN" "BEGIN IMMEDIATE"))
+          (when (not (board-identity? db backend)) (return []))
+          (setv reader (cond (member? db actor route) actor
+                             (and (not main-only) (member? db desktop-reader route)
+                                  (shared-board? root backend path)) desktop-reader))
+          (when (and ensure-default (is-not reader None)
+                     (not (.fetchone (.execute db "SELECT 1 FROM subscriptions WHERE topic=? AND actor=? LIMIT 1"
+                                                [route reader]))))
+            (when (= mode "ro") (continue))
+            (subscribe! db reader board '_))
+          (return (subscription-snapshot db actor :topic (when main-only route)
+                    :shared (when (and (is-not reader None) (!= reader actor)) #(reader route)))))
+        (except [sqlite3.Error]
+          (when (= mode "ro") (raise)))))
     (except [[ValueError OSError subprocess.SubprocessError sqlite3.Error]] [])))
 
 (defn board-reply-context [root backend actor [parent-id None]]
