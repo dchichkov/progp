@@ -469,8 +469,8 @@ class Trainer:
         self.propose = propose
         self.space = Space(db, policy_capabilities())
         self.better = program("arc-better")
-        draft = program("arc-propose", {"need": need})
-        self.evolve = program("arc-evolve", {"need": need, "better?": self.better, "draft-policy": draft})
+        draft = program("arc-propose", {"need": need, "better?": self.better})
+        self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft})
         self.trials = 0
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
@@ -683,7 +683,9 @@ def live_proposer(path, budget):
         )
         if previous:
             prompt += "\n\nPrevious proposal attempt: " + previous["error"]
-            if previous["source"]:
+            if previous["revision"] is not None:
+                prompt += "\nRepair the rejected challenger using its recorded outcomes above."
+            elif previous["source"]:
                 prompt += "\nRepair this rejected source:\n" + previous["source"]
             else:
                 prompt += "\nProvide a complete, concise proposal for this round."
