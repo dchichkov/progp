@@ -169,6 +169,46 @@
 
 (import contextlib [contextmanager])
 
+(setv project-check-recorder (ContextVar "project_check_recorder" :default None))
+
+(defn [contextmanager] observe-project-check [record]
+  (setv token (.set project-check-recorder record))
+  (try (yield) (finally (.reset project-check-recorder token))))
+
+(defn prepare-project-checks [db]
+  "Create or migrate CI receipts inside the caller's write transaction."
+  (.execute db "CREATE TABLE IF NOT EXISTS project_checks(
+    id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, stage TEXT NOT NULL,
+    module_count INTEGER, seconds REAL, outcome TEXT, baseline_comparison_id TEXT,
+    queue_wait_seconds REAL, sandbox_active_seconds REAL)")
+  (setv columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1))))
+  (for [[name kind] [["module_count" "INTEGER"] ["seconds" "REAL"] ["outcome" "TEXT"]
+                     ["baseline_comparison_id" "TEXT"] ["queue_wait_seconds" "REAL"]
+                     ["sandbox_active_seconds" "REAL"]]
+        :if (not (in name columns))]
+    (.execute db f"ALTER TABLE project_checks ADD COLUMN {name} {kind}")))
+
+(defn [contextmanager] project-check-session [path stage]
+  "Record check-project calls in an existing activity journal under a host-supplied stage label."
+  (setv uri (+ (.as-uri (.resolve (Path path))) "?mode=rw")
+        errors [])
+  (defn record [started-at module-count seconds outcome queue active]
+    (try
+      (with [db (closing (sqlite3.connect uri :uri True :timeout 15))]
+        (with [db]
+          (.execute db "BEGIN IMMEDIATE")
+          (prepare-project-checks db)
+          (.execute db "INSERT INTO project_checks
+            (started_at,stage,module_count,seconds,outcome,queue_wait_seconds,sandbox_active_seconds)
+            VALUES (?,?,?,?,?,?,?)" [started-at stage module-count seconds outcome queue active])))
+      (except [err sqlite3.Error] (.append errors err))))
+  (with [_ (observe-project-check record)]
+    (try (yield)
+         (except [err BaseException]
+           (when errors (.add-note err "Failed to record project CI timing."))
+           (raise))))
+  (when errors (raise (RuntimeError "Failed to record project CI timing.") :from (get errors 0))))
+
 (setv _measurement-session (ContextVar "baseline_measurement_session" :default None))
 
 (defn [contextmanager] baseline-measurement-session [path]
@@ -216,7 +256,7 @@
       (except [err Exception]
         (setv (get session "error") err)))))
 
-(defn timing-profile [path * [include-cache-usage False] [include-baseline-comparisons False]]
+(defn timing-profile [path * [include-cache-usage False] [include-baseline-comparisons False] [include-ci-timing False]]
   "Read model and CI timings, with optional cache coverage and baseline comparisons."
   (with [db (closing (open-history path))]
     (setv calls []
@@ -253,13 +293,14 @@
     ;; Read CI attempts and aggregates from the same snapshot during concurrent checks.
     (.execute db "BEGIN")
     (setv columns (set (gfor row (.execute db "PRAGMA table_info(project_checks)") (get row 1)))
-          checks (if columns
-                     (lfor row (.execute db (if (in "seconds" columns)
-                       "SELECT rowid AS id,started_at,stage,module_count,seconds AS elapsed_seconds,outcome
-                        FROM project_checks ORDER BY rowid"
-                       "SELECT rowid AS id,started_at,stage,NULL AS module_count,NULL AS elapsed_seconds,NULL AS outcome
-                        FROM project_checks ORDER BY rowid")) (dict row))
-                     []))
+          fields (if (in "seconds" columns) "module_count,seconds AS elapsed_seconds,outcome"
+                    "NULL AS module_count,NULL AS elapsed_seconds,NULL AS outcome"))
+    (when include-ci-timing
+      (for [name ["queue_wait_seconds" "sandbox_active_seconds"]]
+        (+= fields (+ "," (if (in name columns) name (+ "NULL AS " name))))))
+    (setv checks (if columns
+      (lfor row (.execute db f"SELECT rowid AS id,started_at,stage,{fields} FROM project_checks ORDER BY rowid") (dict row))
+      []))
     (setv report {"calls" calls "checks" checks})
     (when include-baseline-comparisons
       (setv (get report "baseline_comparisons")
@@ -285,10 +326,10 @@
   (.add-argument cli "database" :type Path)
   (.add-argument cli "--id" :help "show the complete input, response and protocol events for this call")
   (.add-argument cli "--context" :action "store_true" :help "profile coder context by stage, or by field with --id")
-  (.add-argument cli "--timing" :action "store_true" :help "show elapsed seconds for model calls and project CI attempts")
+  (.add-argument cli "--timing" :action "store_true" :help "show model and CI elapsed time, including initial CI queue wait and sandbox activity when measured")
   (setv args (.parse-args cli))
   (when args.timing
-    (print (json.dumps (timing-profile args.database :include-cache-usage True :include-baseline-comparisons True) :indent 2))
+    (print (json.dumps (timing-profile args.database :include-cache-usage True :include-baseline-comparisons True :include-ci-timing True) :indent 2))
     (return))
   (when args.context
     (import coder_context :as ctx)

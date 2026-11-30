@@ -218,10 +218,44 @@
   (.pop result "_empty" None)
   result)
 
+(defn _active-seconds [spans started stopped]
+  "Measure the union of sandbox calls, clipped to the attempt window."
+  (setv covered-until started seconds 0.0)
+  (for [[entered exited] (sorted spans)]
+    (setv left (max covered-until entered) right (min stopped exited))
+    (when (> right left)
+      (+= seconds (- right left))
+      (setv covered-until right)))
+  (min seconds (- stopped started)))
+
 (defn check-project [checkout modules]
   "Check the requested modules, sharing subprocess slots when CI workers are configured."
+  (import audit [now project-check-recorder])
+  (setv record (.get project-check-recorder))
+  (when (is record None) (return (_check-project checkout modules _check-sandbox)))
+  (setv started-at (now) started (monotonic) modules (list modules)
+        spans [] dispatched [] outcome "error")
+  (defn sandbox [#* args]
+    (setv entered (monotonic))
+    (try
+      (_check-sandbox #* args)
+      (finally (.append spans #(entered (monotonic))))))
+  (try
+    (setv result (_check-project checkout modules sandbox dispatched)
+          outcome (cond (.get result "passed") "pass" (.get result "failed") "fail" True "invalid"))
+    (return result)
+    (finally
+      (setv stopped (monotonic)
+            first-entry (min (gfor [entered _] spans entered) :default stopped)
+            ;; Initial dispatch wait ends at the first sandbox entry, or at
+            ;; attempt completion if every submitted shard was cancelled.
+            queue (if dispatched (max 0.0 (- (min first-entry stopped) (get dispatched 0))) 0.0))
+      (record started-at (len modules) (- stopped started) outcome queue
+              (_active-seconds spans started stopped)))))
+
+(defn _check-project [checkout modules sandbox [dispatched None]]
   (setv scope (.get _ci-scope))
-  (when (is scope None) (return (_public-result (_check-sandbox checkout modules))))
+  (when (is scope None) (return (_public-result (sandbox checkout modules))))
   (setv [pool n] scope
         modules (list modules)
         deadline (+ (monotonic) (time-limit (_stage-timeout modules)))
@@ -230,7 +264,9 @@
   (try
     (for [i (range count)]
       (setv context (copy-context))
-      (.append futures (.submit pool context.run _check-sandbox
+      (when (and (= i 0) (is-not dispatched None))
+        (.append dispatched (monotonic)))
+      (.append futures (.submit pool context.run sandbox
                                 checkout (cut modules i None count) deadline)))
     (setv [done pending] (wait futures :timeout (_remaining deadline modules)
                                :return_when FIRST_EXCEPTION)
