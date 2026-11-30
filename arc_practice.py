@@ -499,6 +499,81 @@ def explore(env, action_type, limit):
                                 seen.add(x)
                                 if not move_fourth(4 if x < target else 3):
                                     break
+            if frame.levels_completed == 4 and frame.state.name == 'NOT_FINISHED':
+                def fifth_view():
+                    # Exclude the status bars and sample tile corners, not dots.
+                    cells = [(x, y, pixels[3*y][3*x]) for y in range(21) for x in range(21)]
+                    rail, body, guide = ({(x, y) for x, y, c in cells if c == color}
+                                         for color in (10, 5, 11))
+                    column = max(range(21), key=lambda x: sum(px == x for px, _ in rail))
+                    row = max(range(21), key=lambda y: sum(py == y for _, py in rail))
+                    marks = [any(pixels[3*y+1][3*x+1] == 0 for x, y in group)
+                             for group in ({(x, y) for x, y in rail if y == row and x != column},
+                                           {(x, y) for x, y in rail if x == column and y != row},
+                                           body)]
+                    selected = marks.index(True) if sum(marks) == 1 else None
+                    return (row, column), body, guide, selected
+
+                rails, body, guide, _ = fifth_view()
+                if body and guide:
+                    ox, oy = min(x for x, _ in body), min(y for _, y in body)
+                    shape = {(x - ox, y - oy) for x, y in body}
+                    width, height = max(x for x, _ in shape), max(y for _, y in shape)
+                    opposite = {(width - x, height - y) for x, y in shape}
+
+                    def registrations(outline):
+                        return [(x, y) for y in range(21 - height) for x in range(21 - width)
+                                if all((x + dx, y + dy) in guide for dx, dy in outline)]
+
+                    # The fixed guide contains the original outline and its
+                    # double reflection; the midpoints register the two rails.
+                    goals = {( (y + ry + height) // 2, (x + rx + width) // 2, x, y)
+                             for x, y in registrations(shape)
+                             for rx, ry in registrations(opposite)
+                             if (x + rx + width) % 2 == (y + ry + height) % 2 == 0}
+                    if goals:
+                        ty_rail, tx_rail, tx, ty = min(
+                            goals, key=lambda g: (abs(g[0] - rails[0]) + abs(g[1] - rails[1])
+                                                  + abs(g[2] - ox) + abs(g[3] - oy), g))
+                        seen = set()
+                        while (steps < limit and frame.levels_completed == 4
+                               and frame.state.name == 'NOT_FINISHED'):
+                            rails, body, _, selected = fifth_view()
+                            if not body:
+                                break
+                            x, y = min(x for x, _ in body), min(y for _, y in body)
+                            key = rails, frozenset(body), selected
+                            if key in seen:
+                                break
+                            seen.add(key)
+                            row, column = rails
+                            if row != ty_rail:
+                                control, direction = 0, 1 if row > ty_rail else 2
+                            elif column != tx_rail:
+                                control, direction = 1, 3 if column > tx_rail else 4
+                            elif x != tx:
+                                control, direction = 2, 3 if x > tx else 4
+                            elif y != ty:
+                                control, direction = 2, 1 if y > ty else 2
+                            else:
+                                break
+                            action = direction if selected == control else 5
+                            if action not in frame.available_actions:
+                                break
+                            advance(action, {})
+                            if frame.levels_completed != 4 or frame.state.name != 'NOT_FINISHED':
+                                break
+                            next_rails, next_body, _, next_selected = fifth_view()
+                            # Verify each action against its own frame diff:
+                            # selection changes dots, not either outline.
+                            if action == 5:
+                                if next_selected == selected or next_rails != rails or next_body != body:
+                                    break
+                            elif control == 2:
+                                if next_rails != rails or next_body == body:
+                                    break
+                            elif next_rails == rails or next_body != body:
+                                break
             if frame.levels_completed >= 1:
                 if observations[-1]['event'] != len(events) - 1:
                     observations.append(dict(event=len(events) - 1, **evidence(pixels)))
