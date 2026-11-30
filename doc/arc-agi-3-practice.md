@@ -7,7 +7,9 @@ The player and its evolution loop are checked Articoder programs. `arc-play.arti
 | Training | `ar25`, `bp35`, `vc33` | `0` for search and `1` for confirmation |
 | Held-out validation | `ft09`, `ls20` | `2` by default |
 
-The trainer gives the developer its current checked policy, public training observations and recent training results. It retains each previously verified training level and win. A revision improves the score by clearing more levels, reaching `WIN`, or reaching the same progress in fewer actions. Independent replay checks every observed frame against a new SDK session before progress counts. An external validation command reads the deployed revision store and uses fresh instances of the held-out games. The comparison uses actual levels, wins and SDK steps. Fixed public games can produce identical layouts across seeds.
+The trainer gives the developer its current checked policy, public training observations and recent training results. The developer knows its saved policies face held-out evaluation. It receives feedback from training only. Policies can use Python-backed frame operations in checked Lisp, maintain episode memory and call `(consult question memory)` for an isolated Articoder guest. The parent runs the guest’s checked program and chooses the SDK action. Every consultation is recorded in the episode that requested it.
+
+A revision retains each previously verified training level and win. It improves the score by clearing more levels, reaching `WIN`, reaching the same progress in fewer SDK actions, or spending fewer consultations at the same level and action count. Independent replay checks every observed frame against a fresh SDK session. Validation reads the deployed revision store and uses fresh instances of the held-out games. Fixed public games can produce identical layouts across seeds.
 
 ## Run
 
@@ -21,4 +23,4 @@ python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" train
 python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" validate
 ```
 
-Use `validate --revision ID` to replay a saved policy. Repeat `--revision` or `--seed` to compare several revisions or fresh sessions. Use the same `--steps` value for a training store across resumes and for comparable validation results. The store contains checked policy lineage, activation receipts and training trials. Save validation reports separately as JSON for independent monitoring.
+Use `validate --revision ID` to replay a saved policy. Repeat `--revision` or `--seed` to compare several revisions or fresh sessions. Use the same `--steps` and `--consults` values for a training store across resumes and for comparable validation results. `--consults` defaults to two calls per episode. The store contains checked policy lineage, activation receipts and training trials. Save validation reports separately as JSON for independent monitoring.
