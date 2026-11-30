@@ -1,9 +1,10 @@
 "Shared project review topic and its Desktop view."
 (import hy os sqlite3 subprocess)
-(import contextlib [closing])
+(import contextlib [closing contextmanager])
+(import abstract.mail [matches?])
 (import pathlib [Path])
 (import agent_forms [source-of])
-(import mail_store [fields member? notice publish-topic! subscribe! subscription-snapshot])
+(import mail_store [fields member? notice publish-topic! record-signal! signal-tally subscribe! subscription-snapshot])
 
 (setv board '(topic "patches@progp.test" review)
       desktop-reader "articoder@progp.test")
@@ -93,6 +94,56 @@
           (raise (ValueError "Sender is outside the authorized review topic."))))
       (publish-topic! db authorize event actor board body parent)))
   #((desktop-notice row) publish))
+
+(defn _unavailable-post []
+  (ValueError "No accessible post on the project's review topic."))
+
+(defn [contextmanager] _reaction-board [root backend parent mode]
+  (when (not (and (isinstance parent int) (not (isinstance parent bool))
+                  (<= 1 parent 9223372036854775807)))
+    (raise (_unavailable-post)))
+  (setv path (try (board-file root backend :create False)
+                  (except [[ValueError OSError subprocess.SubprocessError]]
+                    (raise (_unavailable-post) :from None))))
+  (try
+    (with [db (closing (sqlite3.connect (+ (.as-uri path) "?mode=" mode) :uri True :timeout 1))]
+      (yield #(db path)))
+    (except [sqlite3.Error] (raise (_unavailable-post) :from None))))
+
+(defn _require-reaction-access [db root backend path actor parent]
+  (when (not (board-identity? db backend)) (raise (_unavailable-post)))
+  (setv route (source-of board)
+        row (.fetchone (.execute db "SELECT body FROM messages WHERE destination=? AND id=?"
+                                  [route parent])))
+  (when (is row None) (raise (_unavailable-post)))
+  (when (member? db actor route) (return))
+  (when (and (member? db desktop-reader route) (shared-board? root backend path))
+    (setv body (hy.read (get row 0)))
+    (when (any (gfor [pattern] (.execute db "SELECT pattern FROM subscriptions WHERE topic=? AND actor=?"
+                                         [route desktop-reader])
+                     (matches? (hy.read pattern) body)))
+      (return)))
+  (raise (_unavailable-post)))
+
+(defn board-tally [root backend actor parent]
+  "Read the tally for a currently visible main-board post."
+  (with [connection (_reaction-board root backend parent "ro")]
+    (setv [db path] connection)
+    (.execute db "BEGIN")
+    (_require-reaction-access db root backend path actor parent)
+    (signal-tally db board parent)))
+
+(defn board-signal! [root backend actor parent mark event]
+  "Record the host-bound actor's signal and return its tally atomically."
+  (with [connection (_reaction-board root backend parent "rw")]
+    (setv [db path] connection)
+    (with [db]
+      (.execute db "PRAGMA foreign_keys=ON")
+      ;; Keep the write transaction open through the tally, beyond the signal savepoint.
+      (.execute db "BEGIN IMMEDIATE")
+      (record-signal! db (fn [] (_require-reaction-access db root backend path actor parent))
+                      event actor board parent mark)
+      (signal-tally db board parent))))
 
 (defn board-page [root backend actor topic [after None] [needle None] [parent-id None]]
   ;; The host supplies the actor. This view only decodes public posts on the review topic.
