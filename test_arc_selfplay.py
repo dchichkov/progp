@@ -5,7 +5,7 @@ from unittest import TestCase
 from contextlib import closing
 
 from arc_sdk import observation
-from arc_selfplay import Player, STORE, Trainer, evaluate_saved
+from arc_selfplay import Player, STORE, TRAIN, Trainer, evaluate_saved
 from releases import open_store
 
 
@@ -74,7 +74,9 @@ class ArcSelfPlayTests(TestCase):
                 state, player, [improved["initial_revision"], improved["active_revision"]], [2]
             )
             old, new = (row["trials"] for row in comparison["revisions"])
-            self.assertEqual({row["task"][0] for row in new}, {"ft09", "ls20"})
+            held_out = {row["task"][0] for row in new}
+            self.assertEqual(held_out, {"dc22", "tr87"})
+            self.assertTrue(held_out.isdisjoint(TRAIN))
             self.assertTrue(all(row["state"] == "GAME_OVER" for row in old))
             self.assertTrue(all(row["state"] == "WIN" and row["steps"] == 1 and row["verified"] for row in new))
             self.assertEqual((state / STORE).read_bytes(), contents)

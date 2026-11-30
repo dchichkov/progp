@@ -23,8 +23,8 @@ from releases import open_store
 
 
 ROOT = Path(__file__).resolve().parent
-TRAIN = ("ar25", "bp35", "vc33")
-VALIDATION = ("ft09", "ls20")
+TRAIN = ("ar25", "bp35", "ft09", "ls20", "vc33")
+VALIDATION = ("dc22", "tr87")
 ROUTE = "arc-training"
 POLICY = "arc-policy"
 STORE = "policies.sqlite3"

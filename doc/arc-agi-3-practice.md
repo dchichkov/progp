@@ -4,8 +4,8 @@ Articoder evolves itself into a specialized ARC-AGI-3 harness. The checked harne
 
 | Split | Public environments | Seeds |
 | --- | --- | --- |
-| Training | `ar25`, `bp35`, `vc33` | `0` for search and `1` for confirmation |
-| Held-out validation | `ft09`, `ls20` | `2` by default |
+| Training | `ar25`, `bp35`, `ft09`, `ls20`, `vc33` | `0` for search and `1` for confirmation |
+| Held-out validation | `dc22`, `tr87` | `2` by default |
 
 The training Articoder gets its current harness, public training observations, and recent training results. Its assignment tells it that an independent evaluator will run saved revisions on held-out games. The trainer gives it feedback from training only.
 
@@ -19,10 +19,10 @@ Install Hy and the pinned SDK in one environment, and cache the pinned public ve
 
 ```sh
 python -m pip install hy==1.3.1 arc-agi==0.9.10
-python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" train --rounds 0
-python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" validate
-python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" train --rounds 6
-python arc_selfplay.py --state .articoder-runs/arc-native --cache "$CACHE" validate
+python arc_selfplay.py --state .articoder-runs/arc-native-five --cache "$CACHE" train --rounds 0
+python arc_selfplay.py --state .articoder-runs/arc-native-five --cache "$CACHE" validate
+python arc_selfplay.py --state .articoder-runs/arc-native-five --cache "$CACHE" train --rounds 6
+python arc_selfplay.py --state .articoder-runs/arc-native-five --cache "$CACHE" validate
 ```
 
-Use `validate --revision ID` to replay a saved harness. Repeat `--revision` or `--seed` to compare several revisions or fresh sessions. Use the same `--steps`, `--workers`, and `--probe-steps` values for a training store across resumes and for comparable validation results. By default, each episode allows 128 live moves, four worker calls, and 16 trial moves through `probe`. Each evolution round allows up to three proposal calls, including compiler retries. The subscription transport records token use and applies call and episode limits. The store contains checked harness lineage, activation receipts, and training trials. Save validation reports separately as JSON for independent monitoring.
+Use `validate --revision ID` to replay a saved harness. Repeat `--revision` or `--seed` to compare several revisions or fresh sessions. Start a fresh training store whenever the game split changes. Use the same `--steps`, `--workers`, and `--probe-steps` values for a training store across resumes and for comparable validation results. By default, each episode allows 128 live moves, four worker calls, and 16 trial moves through `probe`. Each evolution round allows up to three proposal calls, including compiler retries. The subscription transport records token use and applies call and episode limits. The store contains checked harness lineage, activation receipts, and training trials. Save validation reports separately as JSON for independent monitoring.

@@ -8,9 +8,11 @@ import sysconfig
 VERSIONS = {
     "ar25": "ar25-0c556536",
     "bp35": "bp35-0a0ad940",
-    "vc33": "vc33-5430563c",
+    "dc22": "dc22-fdcac232",
     "ft09": "ft09-0d8bbf25",
     "ls20": "ls20-9607627b",
+    "tr87": "tr87-cd924810",
+    "vc33": "vc33-5430563c",
 }
 DEFAULT_CACHE = Path(sysconfig.get_path("purelib")) / "arc_practice_environments"
 SDK_VERSION = "0.9.10"
