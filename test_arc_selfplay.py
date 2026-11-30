@@ -6,6 +6,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, STORE, TRAIN, Trainer, evaluate_saved, program
+from prog_eval import read_prog
 from releases import open_store
 from run_budget import InsufficientTokens
 from subscription import SubscriptionTimeout
@@ -43,6 +44,11 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_delimiter_diagnostics_identify_the_mismatch_and_its_opener(self):
+        source = '(defprog invalid [view memory]\n  (let [answer [1 2)] answer))'
+        with self.assertRaisesRegex(ValueError, r"Mismatched delimiters at line 2, column 20.*line 2, column 16"):
+            read_prog(source)
+
     def test_training_and_workers_share_the_model_allowance(self):
         budget = ArcModelBudget(50_000, 6000)
         calls = []

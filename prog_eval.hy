@@ -139,13 +139,19 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (run #* args)
     (finally (del _invocation.budget))))
 
+(defn _source-location [source offset]
+  (setv newline (chr 10)
+        line (+ 1 (.count source newline 0 offset))
+        column (- offset (.rfind source newline 0 offset)))
+  f"line {line}, column {column}")
+
 (defn _scan [source]
   ;; Run before the Hy reader. Only plain double-quoted strings, comments,
   ;; parentheses, brackets and the apostrophe shorthand can affect nesting.
   (setv delimiters [] depth 0 pending 0 atom False
         quoted False escaped False comment False
         newline (chr 10) double-quote (chr 34) backslash (chr 92))
-  (for [c source]
+  (for [[offset c] (enumerate source)]
     (cond
       comment
       (when (= c newline) (setv comment False))
@@ -175,23 +181,28 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
 
       (in c "([")
       (do
-        (.append delimiters #((if (= c "(") ")" "]") depth))
+        (.append delimiters #((if (= c "(") ")" "]") depth offset))
         (setv depth (+ depth pending 1) pending 0 atom False))
 
       (in c ")]")
       (do
         (when (or pending (not delimiters))
-          (raise (ValueError "Unexpected closing delimiter.")))
-        (setv [closing depth] (.pop delimiters))
-        (when (!= closing c) (raise (ValueError "Mismatched delimiters.")))
+          (raise (ValueError f"Unexpected closing delimiter {(repr c)} at {(_source-location source offset)}.")))
+        (setv [closing depth opener] (.pop delimiters))
+        (when (!= closing c)
+          (raise (ValueError (+ f"Mismatched delimiters at {(_source-location source offset)}. "
+                                f"Found {(repr c)}, expected {(repr closing)} for the opener at {(_source-location source opener)}."))))
         (setv atom False))
 
       True
       (setv atom True pending 0))
     (when (> (+ depth pending) _max-depth)
       (raise (ValueError "Source nesting limit exceeded."))))
-  (when (or quoted pending delimiters)
-    (raise (ValueError "Incomplete program source."))))
+  (when (or quoted pending)
+    (raise (ValueError "Incomplete program source.")))
+  (when delimiters
+    (setv [closing _ opener] (get delimiters -1))
+    (raise (ValueError f"Incomplete program source. Expected {(repr closing)} for the opener at {(_source-location source opener)}."))))
 
 (defn _symbol-spelling [name]
   (and (not (.startswith name "__")) (_identifier.fullmatch name)))

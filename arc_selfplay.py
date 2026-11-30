@@ -38,6 +38,7 @@ OUTPUT_TOKENS = 100_000
 REQUEST_INPUT_OVERHEAD = 11_000
 REQUEST_OUTPUT_RESERVATION = 4096
 TRAINER_REQUEST_TIMEOUT = 180
+HISTORY_WORKER_SOURCE_LIMIT = 8000
 WORKER_ROLE_LIMIT = 60
 WORKER_TASK_LIMIT = 4096
 DELEGATION_LIMITS = (
@@ -543,6 +544,7 @@ class Trainer:
             raise ValueError(f"Unexpected training effect: {request.name}")
         incumbent, evidence, previous = request.args
         history = {}
+        worker_source_left = HISTORY_WORKER_SOURCE_LIMIT
         for revision, stage, receipt in self.db.execute(
             "WITH recent AS (SELECT revision FROM arc_trials "
             "WHERE stage IN ('training','confirmation') AND revision<>? "
@@ -564,8 +566,10 @@ class Trainer:
             if worker is None and trial["error"] and trial["workers"]:
                 worker = trial["workers"][-1]
             if worker is not None:
+                excerpt = worker.get("source", "")[:min(2500, worker_source_left)]
+                worker_source_left -= len(excerpt)
                 summary["last_worker"] = {
-                    "role": worker["role"], "source": worker.get("source", "")[:2500], "error": worker.get("error"),
+                    "role": worker["role"], "source": excerpt, "error": worker.get("error"),
                 }
             history[revision]["trials"].append(summary)
         candidate = None
@@ -678,8 +682,8 @@ def live_proposer(path, budget):
             "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
             "Available functions: " + ", ".join(capabilities()) + ".\n\nIncumbent:\n" + incumbent.source
-            + "\n\nTraining evidence (rows are hexadecimal colors):\n" + json.dumps(evidence)
-            + "\n\nRecent training challengers:\n" + json.dumps(history)
+            + "\n\nTraining evidence (rows are hexadecimal colors):\n" + json.dumps(evidence, separators=(",", ":"))
+            + "\n\nRecent training challengers:\n" + json.dumps(history, separators=(",", ":"))
         )
         if previous:
             prompt += "\n\nPrevious proposal attempt: " + previous["error"]
