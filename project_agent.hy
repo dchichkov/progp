@@ -128,7 +128,33 @@
   (disposition invoke reply "parsed")
   form)
 
-(defn prepare-context [run stage view [read-allowance None]]
+(setv _select-traceback
+  (compile-prog
+    '(defprog select-traceback [frames omitted read-at]
+       (if frames
+         (let [frame (first frames)
+               member (first frame)
+               line (second frame)
+               excerpt (if (contains? omitted member)
+                         (read-at member line (max 1 (- line 1)) 3)
+                         None)]
+           (if excerpt excerpt (select-traceback (rest frames) omitted read-at)))
+         None))
+    {"first" (fn [items] (get items 0)) "second" (fn [items] (get items 1))
+     "rest" (fn [items] (cut items 1 None)) "contains?" (fn [items value] (in value items))
+     "max" max "-" (fn [a b] (- a b))}))
+
+(defn _traceback-excerpt [run view]
+  (setv omitted (ctx.omitted-sources view))
+  (when omitted
+    (_select-traceback (list (ctx.traceback-frames view (.get run ':checkout))) omitted
+      (fn [member line start count]
+        (setv excerpt (ctx.read view "sources" member start count))
+        (when (<= line (get excerpt "total_lines"))
+          ;; A long neighboring line must not clip away the failing line.
+          (if (get excerpt "clipped") (ctx.read view "sources" member line 1) excerpt))))))
+
+(defn prepare-context [run stage view [read-allowance None] * [prefetch-traceback False]]
   (setv actor (.get run ':principal))
   (when (isinstance actor Principal)
     (setv view (ctx.put view "mail" (lfor msg (private-mail actor) (source-of msg)))))
@@ -176,6 +202,20 @@
   (for [round (range 2)]
     (setv info (context-profile run view) size (get info "bytes")
           projected (+ (get info "estimated_input_tokens") (get info "output_reserve")))
+    ;; Prefetch only after compaction, and include it in the exact view being confirmed.
+    (when (and prefetch-traceback (= stage "edit") (not (in "traceback_excerpt" present))
+               (<= projected ceiling))
+      (setv excerpt (_traceback-excerpt run view))
+      (when excerpt
+        (setv candidate (ctx.put view "traceback_excerpt" excerpt)
+              candidate-info (context-profile run candidate)
+              candidate-tokens (+ (get candidate-info "estimated_input_tokens")
+                                  (get candidate-info "output_reserve")))
+        ;; Optional evidence should not by itself add a confirmation call.
+        (when (and (<= candidate-tokens ceiling)
+                   (or (>= projected threshold) (< candidate-tokens threshold)))
+          (setv view candidate info candidate-info size (get info "bytes")
+                projected candidate-tokens prefetch-traceback False))))
     (when (> projected ceiling)
       (setv largest (get (max (get info "fields") :key (fn [f] (get f "bytes"))) "field"))
       (raise (ProjectContextError f"{stage} request was not sent: {size} bytes, {projected} estimated tokens including output reserve (limit: {ceiling} tokens); largest field: {largest}.")))
@@ -214,13 +254,19 @@
   (setv (get info "confirmed_ref") confirmation)
   [view info])
 
-(defn request-context [run stage view [allowance None] [topic-reply False]]
+(defn request-context [run stage view [allowance None] [topic-reply False] * [prefetch-traceback False]]
   ;; A stage observer may deliver mail. Announce before taking the inbox snapshot.
   (setv observed (and (isinstance (.get run ':principal) Principal)
                       (is-not (.get run ':progress-observer) None)))
   (when observed (record-step run stage))
-  (setv [prepared info] (prepare-context run stage view allowance))
-  [prepared info (invoke-context run stage prepared info topic-reply :announce (not observed))])
+  (setv [prepared info] (prepare-context run stage view allowance :prefetch-traceback prefetch-traceback)
+        reply (invoke-context run stage prepared info topic-reply :announce (not observed)))
+  ;; The first prompt's optional excerpt is not part of interactive read history.
+  (when (and prefetch-traceback (any (gfor f prepared.fields (= f.name "traceback_excerpt")))
+             (not (any (gfor f view.fields (= f.name "traceback_excerpt")))))
+    (setv prepared (dataclasses.replace prepared :fields
+                    (tuple (gfor f prepared.fields :if (!= f.name "traceback_excerpt") f)))))
+  [prepared info reply])
 
 (defn dispatch-context [run stage view]
   (get (request-context run stage view) 2))
@@ -234,7 +280,7 @@
   (ctx.read view (str field) (str member)
     (if (isinstance start Integer) (int start) (str start)) (min (int count) 80)))
 
-(defn ask [run stage contract context * [plan-phase "initial"]]
+(defn ask [run stage contract context * [plan-phase "initial"] [prefetch-traceback True]]
   (when (in stage ["test" "edit" "amend"])
     (setv plan (.get context "milestone"))
     (when (and (isinstance plan dict) (.get plan "needs_edit"))
@@ -297,7 +343,10 @@
   (defn board-request? [form] (or (tagged form 'tally) (tagged form 'signal!)))
   (defn read [q] (observe q run :step stage))
   (defn request-stage [current allowance]
-    (request-context run stage current allowance topic-reply))
+    (nonlocal prefetch-traceback)
+    (setv prefetch? (and prefetch-traceback (= stage "edit"))
+          prefetch-traceback False)
+    (request-context run stage current allowance topic-reply :prefetch-traceback prefetch?))
   (while True
     (setv remaining (- excerpt-limit (len excerpts))
           allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"

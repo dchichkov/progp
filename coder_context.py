@@ -2,9 +2,11 @@
 from dataclasses import dataclass, replace
 import ast
 from bisect import bisect_right
+from collections import deque
 import hashlib
 from itertools import chain
 import json
+from pathlib import PurePath
 import re
 
 
@@ -351,6 +353,57 @@ def read(ctx, name, member="", start=1, count=40):
     excerpt = "\n".join(lines[start-1:start-1+count])
     return dict(field=key(name), member=member, start=start, total_lines=len(lines),
                 text=excerpt[:8192], clipped=len(excerpt)>8192)
+
+
+_TRACEBACK_FRAME = re.compile(
+    r'^[ \t]*File "([^"\r\n]+)", line ([1-9][0-9]{0,8})(?:, in [^\r\n]*)?[ \t]*\r?$',
+    re.MULTILINE,
+)
+
+
+def traceback_frames(ctx, checkout=None):
+    """Yield bounded, innermost-first coordinates from pinned diagnostics."""
+    fields = {field.name: field for field in ctx.fields}
+    root = PurePath(checkout) if checkout is not None else None
+    for name in ("failure", "test_error"):
+        if name not in fields:
+            continue
+        text = json.loads(fields[name].original)
+        if not isinstance(text, str):
+            continue
+        for match in reversed(deque(_TRACEBACK_FRAME.finditer(text), maxlen=32)):
+            filename, line = match.groups()
+            path = PurePath(filename)
+            if ".." in path.parts:
+                continue
+            if path.is_absolute():
+                if root is None or not path.is_relative_to(root):
+                    continue
+                path = path.relative_to(root)
+            yield path.as_posix(), int(line)
+
+
+def omitted_sources(ctx):
+    """Identify selected text members whose bodies are absent from this view."""
+    fields = {field.name: field for field in ctx.fields}
+    sources = fields.get("sources")
+    if sources is None or sources.mode == "full":
+        return frozenset()
+    visible = json.loads(sources.view)
+    if not isinstance(visible, dict):
+        return frozenset()
+    milestone = json.loads(fields["milestone"].original) if "milestone" in fields else None
+    selected = milestone.get("files") if isinstance(milestone, dict) else None
+    candidates = [path for path, item in visible.items()
+                  if (not isinstance(selected, list) or path in selected)
+                  and isinstance(item, dict)
+                  and ("sha256" in item or item.get("same_as_document") == path)]
+    if not candidates:
+        return frozenset()
+    original = json.loads(sources.original)
+    documents = json.loads(fields["documents"].view) if "documents" in fields else {}
+    return frozenset(path for path in candidates
+                     if isinstance(original.get(path), str) and original[path] != documents.get(path))
 
 
 def _chunks(ctx):
