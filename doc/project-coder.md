@@ -49,6 +49,17 @@ In the first two live milestones, Sol wrote `(common-ancestor store left right)`
 
 A single milestone uses up to seven planning, test, edit and review calls, plus up to four requested source excerpts per stage response, a correction for an invalid range, and any model-facing cost checks. The reader accepts one Lisp reply of up to 65,536 characters. The checked program and revision readers accept program forms up to the same size. The restricted revision grammar also limits the alphabet and allows at most 32 opening parentheses. API requests also set a 4,096-token output limit. Candidate tests run in a temporary checkout, read-only to the child interpreter, with private scratch space and network access disabled. The implementation currently targets projects with this repository’s top-level unittest layout. Passing establishes the behavior exercised by those tests. Choosing which review branch to integrate remains a project decision.
 
+## Read process output in a checked strategy
+
+Project strategies bind `process-lines` to the run's pinned checkout. They also provide `len` as an alias for `length` and `first` as an alias for `car`. `count` is an alias for `length` that takes exactly one list argument, as in `(count files)`. The same bindings are available to standalone checked programs through `(process-bindings checkout)` from `process_lines.hy`:
+
+```lisp
+(defprog count-forms []
+  (length (process-lines "git" "ls-files" "*.arti")))
+```
+
+`process-lines` returns a list of strings. `git ls-files` returns tracked paths and accepts project-relative pathspecs, including globs and spaces, with an optional `"--"` before them. `printf` accepts only one or more `%s` directives, each immediately followed by a literal newline or the two-character `\n` escape. Pass operands as separate strings, for example `(process-lines "printf" "%s\n%s\n" left right)`. Blank output lines are preserved. Neither command uses a shell. Other commands and options are rejected, and calls honor the active run deadline. `length`/`len` return `0` for an empty list; `car`/`first` return `None`. Both pairs treat `None` as an empty list and reject other non-list arguments.
+
 ## Project coder context
 
 When the edit request offers a named template for a selected strategy, match the Lisp form instead of counting subtree indices. For example, if `(select!)` occurs exactly once:

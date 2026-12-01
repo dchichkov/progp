@@ -22,6 +22,7 @@
 (import project_ci [check-project ci-workers share-baselines shared-baseline])
 (import run_budget [run-budget time-limit])
 (import project_witness)
+(import process_lines [process-bindings])
 (import review_board [board board-reply-context])
 (import project_witness [pin-witness run-retry])
 (import project_forms [EditMatchError acceptance context-paths edits literal milestone parts read-response])
@@ -747,7 +748,7 @@
       {"requested-stage" (fn [] (when (in stage waits) stage))
        "authorize" AuthorizationNeed "perform" operation}))
 
-  (setv capabilities {#** bindings "goal" (fn [] goal) "=" (fn [a b] (= a b))
+  (setv capabilities {#** bindings #** (process-bindings (get run :checkout)) "goal" (fn [] goal) "=" (fn [a b] (= a b))
                       "contains?" (fn [items value] (in value items)) "baseline!" (guarded "baseline-ci" '[files] baseline) "select!" select-plan "submitted-plan?" submitted?
                       "prove-gap!" (guarded "prove-gap!" '[] reproduce)
                       "verified-patch!" (guarded "verified-patch!" '[] repair)
