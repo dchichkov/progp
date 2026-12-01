@@ -34,6 +34,7 @@ POLICY = "arc-policy"
 STORE = "policies.sqlite3"
 POLICY_SIGNATURE = ("view", "memory")
 PLAY_FUEL = 8_000_000
+EVOLVE_FUEL = 8_000_000
 INPUT_TOKENS = 1_000_000
 OUTPUT_TOKENS = 100_000
 REQUEST_INPUT_OVERHEAD = 11_000
@@ -490,7 +491,7 @@ class Trainer:
         self.space = Space(db, policy_capabilities())
         self.better = program("arc-better")
         draft = program("arc-propose", {"need": need, "better?": self.better})
-        self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft})
+        self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft}, fuel=EVOLVE_FUEL)
         self.trials = 0
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})

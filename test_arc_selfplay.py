@@ -326,7 +326,9 @@ class ArcSelfPlayTests(TestCase):
     def test_metered_training_can_use_more_attempts_and_finish_voluntarily(self):
         budget = ArcModelBudget(300_000, 40_000)
         invalid = "(defprog arc-policy [view memory] (unknown))"
-        sources = iter([invalid] * 4 + ["(finish-round)"])
+        rejected = "(defprog arc-policy [view memory] None)"
+        sources = iter([invalid] + [rejected] * 8 + ["(finish-round)"])
+        suite = [(str(game), 0) for game in range(5)]
 
         def invoke(policy, prompt):
             return {"source": next(sources), "usage": {"input_tokens": 12_000, "output_tokens": 3000}}
@@ -335,14 +337,15 @@ class ArcSelfPlayTests(TestCase):
             return budget.call(invoke, "Draft the harness", "arc-trainer", "arc-policy")["source"]
 
         with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
-            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            trainer = Trainer(db, Player(worlds, 4), suite, suite, propose)
             result = trainer.run(1, budget)
             records = db.execute("SELECT source,error FROM arc_proposals ORDER BY id").fetchall()
 
         self.assertEqual(result["active_revision"], result["initial_revision"])
         self.assertIsNone(result["stopped"])
-        self.assertEqual(records, [(invalid, "Unbound name: unknown")] * 4 + [("(finish-round)", None)])
-        self.assertEqual(budget.report()["input"]["tokens-charged"], 60_000)
+        self.assertEqual(records, [(invalid, "Unbound name: unknown")] + [(rejected, None)] * 8 + [("(finish-round)", None)])
+        self.assertEqual(result["trials"], 50)
+        self.assertEqual(budget.report()["input"]["tokens-charged"], 120_000)
 
     def test_policy_recovers_from_a_worker_error_and_keeps_shared_fuel_and_probes(self):
         bad_worker = '''(defprog arc-worker [view memory]
