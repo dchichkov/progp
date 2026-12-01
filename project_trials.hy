@@ -329,7 +329,10 @@ class HeldOut(unittest.TestCase):
           pin (when (isinstance strategy dict) (.get strategy "id")))
     (when (not (and (isinstance pin str) pin (= pin (.get row "revision"))))
       (raise (ValueError "Trial does not match its pinned revision.")))
-    (setv key #((get families task) pin)
+    (setv family (get families task) host (.get row "host_commit"))
+    (when (and (is-not host None) (not (and (isinstance host str) host)))
+      (raise (ValueError "Invalid trial host commit.")))
+    (setv key (if (is host None) #(family pin) #(family pin host))
           counts (.setdefault groups key {"passed" 0 "failed" 0 "unverified" 0 "cost" 0})
           [outcome _] (_stored-holdout-verdict row)
           cost (receipt-total row))
@@ -337,9 +340,9 @@ class HeldOut(unittest.TestCase):
     (when (is-not (get counts "cost") None)
       (setv (get counts "cost") (when (is-not cost None) (+ (get counts "cost") cost)))))
   (setv entries [])
-  (for [[[family pin] counts] (sorted (.items groups))]
+  (for [[key counts] (sorted (.items groups))]
     (setv cost (get counts "cost"))
-    (.append entries `(group ~family ~pin (passed ~(get counts "passed")) (failed ~(get counts "failed"))
+    (.append entries `(group ~@key (passed ~(get counts "passed")) (failed ~(get counts "failed"))
                              (unverified ~(get counts "unverified")) (actual-usd ~(if (is cost None) 'unknown cost)))))
   `(study-review ~@entries))
 
