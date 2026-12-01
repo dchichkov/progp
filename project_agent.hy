@@ -243,6 +243,9 @@
       (when missing
         (raise (ProjectContextError (+ "Missing from pinned edit scope: " (.join ", " missing)))))))
   (when (in stage ["edit" "amend"])
+    (setv context (| context
+      (dfor field ["documents" "sources"] :if (isinstance (.get context field) dict)
+        field (dict (sorted (.items (get context field)))))))
     (import project_forms [named-template-guidance])
     (+= contract (named-template-guidance (.get context "sources" {}))))
   (setv context (| (dfor field ["tracked_files" "documents" "sources" "guidelines"]
