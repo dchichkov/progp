@@ -344,7 +344,7 @@ class HeldOut(unittest.TestCase):
   `(study-review ~@entries))
 
 (defn publish-review [report-path board actor topic grant * [run-ref None]]
-  "Publish a completed study summary, optionally with a matching public finding on its topic."
+  "Publish a completed study summary, optionally replying to an operator-selected public finding."
   (when (and (is-not run-ref None) (not (and (isinstance run-ref str) run-ref)))
     (raise (ValueError "Expected an opaque public finding reference.")))
   (import hashlib)
@@ -359,10 +359,10 @@ class HeldOut(unittest.TestCase):
   (authorize)
   (setv summary (study-summary (json.loads (.read-text path :encoding "utf-8")))
         event (+ "study-review:" (.hexdigest (hashlib.sha256 (.encode (json.dumps grant))))))
-  (defn visible-run-finding []
+  (defn selected-finding []
     (authorize)
     (when (is-not run-ref None)
-      (for [[text] (.execute board "SELECT body FROM messages
+      (for [[ident text] (.execute board "SELECT id,body FROM messages
           WHERE destination=? AND body GLOB '(usage-finding *' AND instr(body, ?) > 0
           ORDER BY id" [route run-ref])]
         (setv form (hy.read text))
@@ -370,18 +370,22 @@ class HeldOut(unittest.TestCase):
                    (= (list (cut form 0 2)) (list '(usage-finding reproduce-error)))
                    (isinstance (get form 2) hy.models.Integer) (<= 2 (get form 2))
                    (isinstance (get form 3) hy.models.String) (= (str (get form 3)) run-ref))
-          (return form)))))
+          (return #(ident form))))))
+  (defn visible-run-finding []
+    (setv selected (selected-finding))
+    (when (is-not selected None) (get selected 1)))
   (defn post [body [finding None]]
     (with [board]
       (authorize)
       (when (!= body summary) (raise (ValueError "Expected the granted study summary.")))
-      (setv payload summary)
+      (setv payload summary parent None)
       (when (is-not finding None)
-        (setv visible (visible-run-finding))
-        (when (or (is visible None) (!= (hy.as-model finding) visible))
+        (setv selected (selected-finding))
+        (when (or (is selected None) (!= (hy.as-model finding) (get selected 1)))
           (raise (PermissionError "Expected the current run's visible finding.")))
-        (setv payload (hy.models.Expression (+ (list summary) [visible]))))
-      (send! board event actor topic payload)))
+        (setv [parent visible] selected
+              payload (hy.models.Expression (+ (list summary) [visible]))))
+      (send! board event actor topic payload parent)))
   ((library "study-review" {"read-study-summary" (fn [] summary)
                             "read-visible-run-finding" visible-run-finding
                             "post-study-summary!" (fn [body] (post body))
