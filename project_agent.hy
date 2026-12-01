@@ -726,7 +726,8 @@
         route (.get strategy-route)
         pinned (when route (route))
         source (if pinned pinned.source (.read-text (/ project-root "project-strategy.arti")))
-        (get report "strategy") {"version" 1 "sha256" (digest source) "revision" (getattr pinned "id" None)}
+        revision-id (getattr pinned "id" None)
+        (get report "strategy") {"version" 1 "sha256" (digest source) "revision" revision-id}
         decision (.get review-policy)
         modules None plan None gap None issued None
         reviewed False issued-review None approved None)
@@ -816,7 +817,12 @@
   (setv skills (.get run ':skills) on-request (.get run ':on-request))
   (when (or (is-not skills None) (is-not on-request None))
     (setv (get capabilities "need") Need))
-  (setv (get capabilities "help") (fn [] (sorted capabilities)))
+  (defn strategy-help [[topic None]]
+    (cond
+      (is topic None) (sorted capabilities)
+      (= topic "self") {"revision" revision-id "source" source}
+      True (raise (ValueError "Use (help) or (help \"self\")."))))
+  (setv (get capabilities "help") strategy-help)
   (setv supervisor (.get run ':supervisor) supervisor-error None)
   (defn supervise [process]
     (nonlocal supervisor-error)
@@ -827,7 +833,7 @@
         (raise))))
   (try
     (setv develop (compile-prog (read-prog source) capabilities)
-          develop.revision_id (getattr pinned "id" None))
+          develop.revision_id revision-id)
     (when (and (is on-request None) (is-not skills None))
       (setv on-request (live-handler #* skills)))
     (setv result (proc.run-supervised develop [files] on-request (when (is-not supervisor None) supervise)))
