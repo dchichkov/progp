@@ -589,6 +589,7 @@
   (defn request-edit []
     (ask run "edit"
           (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. An (edits ...) reply starts from the supplied sources. For text replacements, use the shortest unique exact source anchor that identifies the change. Prefer a local form edit where applicable. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
+             "If a required file is outside the selected scope, return " (source-of '(blocked "reason")) ". "
              (if parents
                  "To keep the preceding CI-failed candidate, return (amend (replace ...) ...). Match anchors against the latest draft. " "")
              (if available (+ "To open a granted tested draft, return one of: "
@@ -605,6 +606,9 @@
     (setv (get retry "recovered") recovered available {}
           parents [#* (get recovered "parents") (get recovered "edits")]
           proposal (request-edit)))
+  (when (tagged proposal 'blocked)
+    (setv [reason] (parts proposal 'blocked 1))
+    (raise (ProjectContextError (literal reason))))
   (setv parents (if (tagged proposal 'amend) parents [])
         changes (edits proposal root selected name :history (lfor source parents (parse-edit source)))
         source (get report "requests" -1 "source")
