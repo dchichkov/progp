@@ -331,9 +331,13 @@
   (setv excerpt-limit 4 excerpts [] corrected False reply-replayed False
         can-inspect True help-used False
         strategy-help (.get run ':strategy-help)
+        strategy-grants (.get run ':strategy-grants)
         protocol (+ read-syntax
                     (if strategy-help
                       " Once per stage, return (help self) to see the running checked strategy's pinned definition and the revision ID of its visible successor, if any. Then return the stage reply."
+                      "")
+                    (if strategy-grants
+                      " Use (help) instead to list the running checked strategy's callable grants under the same once-per-stage allowance."
                       "")
                     (if (or (.get context "sources") (.get context "documents"))
                       " For a pinned text member of sources or documents, start may instead be a non-empty double-quoted literal substring. The excerpt begins at the first line containing it and reports that line number as start."
@@ -356,10 +360,13 @@
           allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"
                        (if (= remaining 0) " No pinned excerpts remain; return the stage reply." ""))
           [view info result] (request-stage view allowance))
-    (when (= result '(help self))
-      (when (or (is strategy-help None) help-used)
+    (when (in result '((help) (help self)))
+      (setv bare? (= result '(help))
+            describe (if bare? strategy-grants strategy-help))
+      (when (or (is describe None) help-used)
         (raise (ProjectContextError "Contextual help is not available for this reply.")))
-      (setv view (ctx.put view "strategy_help" (strategy-help))
+      (setv details (describe)
+            view (ctx.put view "strategy_help" (if bare? {"callables" details} details))
             help-used True)
       (continue))
     (when (tagged result 'send!)
@@ -752,7 +759,6 @@
     (when (and (isinstance successor str) successor (!= successor revision-id))
       (setv (get description "successor") {"revision" successor}))
     description)
-  (setv run (| run {:strategy-help describe-strategy}))
   (when (and (is-not decision None) (not review-required))
     (raise (ValueError "A review policy requires a pinned GUIDELINES.md.")))
 
@@ -841,10 +847,11 @@
     (setv (get capabilities "need") Need))
   (defn strategy-help [[topic None]]
     (cond
-      (is topic None) (sorted capabilities)
+      (is topic None) (sorted (gfor [name grant] (.items capabilities) :if (callable grant) name))
       (= topic "self") (running-strategy)
       True (raise (ValueError "Use (help) or (help \"self\")."))))
-  (setv (get capabilities "help") strategy-help)
+  (setv (get capabilities "help") strategy-help
+        run (| run {:strategy-help describe-strategy :strategy-grants strategy-help}))
   (setv supervisor (.get run ':supervisor) supervisor-error None)
   (defn supervise [process]
     (nonlocal supervisor-error)
