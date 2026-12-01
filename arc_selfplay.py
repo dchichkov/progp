@@ -63,6 +63,7 @@ class ArcModelBudget:
         self.limits = (input_tokens, output_tokens)
         self.input = RunBudget(input_tokens, None)
         self.output = RunBudget(output_tokens, None)
+        self.input_overhead = {}
         self.lock = Lock()
 
     def begin_round(self):
@@ -74,9 +75,10 @@ class ArcModelBudget:
             self.output = RunBudget(output_tokens, None)
 
     def call(self, provider, prompt, actor, stage):
-        input_hold = estimate(len(prompt.encode())) + REQUEST_INPUT_OVERHEAD
+        prompt_tokens = estimate(len(prompt.encode()))
         output_hold = REQUEST_OUTPUT_RESERVATION
         with self.lock:
+            input_hold = prompt_tokens + self.input_overhead.get(stage, REQUEST_INPUT_OVERHEAD)
             for name, allowance, requested in (("input", self.input, input_hold), ("output", self.output, output_hold)):
                 remaining = allowance.snapshot()["tokens-left"]
                 if requested > remaining:
@@ -93,7 +95,11 @@ class ArcModelBudget:
             return reply
         finally:
             with self.lock:
-                self.input.settle(input_hold, {"input_tokens": usage.get("input_tokens"), "output_tokens": 0})
+                input_tokens = usage.get("input_tokens")
+                if type(input_tokens) is int:
+                    self.input_overhead[stage] = max(self.input_overhead.get(stage, REQUEST_INPUT_OVERHEAD),
+                                                     input_tokens - prompt_tokens)
+                self.input.settle(input_hold, {"input_tokens": input_tokens, "output_tokens": 0})
                 self.output.settle(output_hold, {"input_tokens": 0, "output_tokens": usage.get("output_tokens")})
 
     def report(self):
