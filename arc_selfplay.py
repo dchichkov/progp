@@ -12,7 +12,7 @@ import sys
 from threading import Lock
 
 import hy
-from hy.models import Expression, Symbol
+from hy.models import Expression, Integer, String, Symbol
 from arc_sdk import DEFAULT_CACHE, SDKWorlds
 from audit import Journal, model_call
 from coder_context import estimate
@@ -489,17 +489,20 @@ class Player:
         }
 
     def verify(self, task, game_id, initial, trace):
+        return self.replay(task, game_id, initial, trace) is not None
+
+    def replay(self, task, game_id, initial, trace):
         session = self.worlds(task)
         frame = session.reset()
         if session.game_id != game_id or fingerprint(frame) != initial:
-            return False
+            return None
         for event in trace:
             if frame["state"] != "NOT_FINISHED" or event["move"][0] not in frame["actions"]:
-                return False
+                return None
             frame = session.step(event["move"])
             if fingerprint(frame) != event["frame"]:
-                return False
-        return True
+                return None
+        return frame
 
 
 class Trainer:
@@ -577,6 +580,27 @@ class Trainer:
             return incumbent
         return challenger
 
+    def inspect_training(self, form, recordings):
+        if len(form) != 5 or not all(isinstance(arg, String) for arg in form[1:3]) or not all(
+            isinstance(arg, Integer) for arg in form[3:]
+        ):
+            raise ValueError('Expected (inspect-training "revision" "game" seed action-number).')
+        _, revision, game, seed, action = form
+        task = (str(game), int(seed))
+        trial = recordings.get((str(revision), task))
+        if trial is None:
+            raise ValueError("No matching training episode in the current proposal context.")
+        trace = trial["trace"]
+        if not 0 <= action <= len(trace):
+            raise ValueError(f"Action number must be between 0 and {len(trace)} for this training replay.")
+        frame = self.player.replay(task, trial["game_id"], trial["initial"], trace[:action])
+        if frame is None:
+            raise ValueError("The recorded training observations could not be reproduced.")
+        return {
+            "revision": trial["revision"], "task": trial["task"], "action_number": int(action),
+            "move": trace[action - 1]["move"] if action else None, "view": compact_view(frame),
+        }
+
     def effect(self, pending, comparison=None):
         request = pending.request
         if request.name == "evaluate":
@@ -588,6 +612,7 @@ class Trainer:
         incumbent, evidence, previous = request.args
         history = {}
         baseline_by_task = {tuple(trial["task"]): trial for trial in evidence}
+        recordings = {("incumbent", task): trial for task, trial in baseline_by_task.items()}
         latest = previous["revision"] if previous else None
         worker_source_left = HISTORY_WORKER_SOURCE_LIMIT
         for revision, stage, receipt in self.db.execute(
@@ -603,9 +628,11 @@ class Trainer:
                 history[revision] = {"revision": revision, "source": source[:12000] if history else source,
                                      "trials": []}
             summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")} | {"stage": stage}
-            if latest is not None and revision == latest.id and stage == "training":
-                baseline = baseline_by_task.pop(tuple(trial["task"]), None)
-                if baseline is not None and baseline["initial"] == trial["initial"]:
+            task = tuple(trial["task"])
+            if stage == "training" and task in baseline_by_task and (revision, task) not in recordings:
+                recordings[revision, task] = trial
+                baseline = baseline_by_task[task]
+                if latest is not None and revision == latest.id and baseline["initial"] == trial["initial"]:
                     summary["trace_difference"] = trace_difference(baseline["trace"], trial["trace"])
             if "fuel" in trial:
                 summary["fuel"] = trial["fuel"]
@@ -624,6 +651,7 @@ class Trainer:
         candidate = None
         source = None
         finished = False
+        inspection = None
         error = "The developer returned no policy"
         try:
             source = self.propose(incumbent, evidence, list(history.values()), previous)
@@ -635,6 +663,8 @@ class Trainer:
                 form = read_form(source)
                 if form == Expression([Symbol("finish-round")]):
                     finished = True
+                elif isinstance(form, Expression) and form and form[0] == Symbol("inspect-training"):
+                    inspection = self.inspect_training(form, recordings)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
                     candidate = self.space.edit(incumbent, form)
                 else:
@@ -651,7 +681,10 @@ class Trainer:
                 "INSERT INTO arc_proposals(incumbent,revision,source,error) VALUES (?,?,?,?)",
                 (incumbent.id, candidate.id if candidate is not None else None, source, error),
             )
-        return pending.resume({"revision": candidate, "source": source, "error": error, "finished": finished})
+        reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
+        if inspection is not None:
+            reply["inspection"] = inspection
+        return pending.resume(reply)
 
     def run(self, rounds, budget=None):
         if budget is not None:
@@ -748,6 +781,9 @@ def live_proposer(path, budget):
             "The last challenger's trace_difference gives the first differing action or frame versus the "
             "incumbent on the same training task, with up to four moves per policy starting there. "
             "A null difference means the recorded moves and frames match. "
+            'To see a public observation at a recorded step, return (inspect-training "revision" "game" seed '
+            'action-number) and read the result in the next prompt. Use "incumbent" or a listed challenger '
+            'revision, a recorded training seed, and action number 0 for the initial view. '
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
@@ -755,7 +791,9 @@ def live_proposer(path, budget):
             + "\n\nTraining evidence (rows are hexadecimal colors):\n" + json.dumps(evidence, separators=(",", ":"))
             + "\n\nRecent training challengers:\n" + json.dumps(history, separators=(",", ":"))
         )
-        if previous:
+        if previous and "inspection" in previous:
+            prompt += "\n\nRequested training observation:\n" + json.dumps(previous["inspection"], separators=(",", ":"))
+        elif previous:
             prompt += "\n\nPrevious proposal attempt: " + previous["error"]
             if previous["revision"] is not None:
                 prompt += ("\nUse the rejected challenger's recorded outcomes to revise your proposal. "
