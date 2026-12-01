@@ -260,7 +260,19 @@
                       (is-not (.get run ':progress-observer) None)))
   (when observed (record-step run stage))
   (setv [prepared info] (prepare-context run stage view allowance :prefetch-traceback prefetch-traceback)
-        reply (invoke-context run stage prepared info topic-reply :announce (not observed)))
+        sent prepared)
+  ;; Leave confirmed views and interactive read history unchanged. An optional
+  ;; prefix must fit without adding a confirmation call or changing compaction.
+  (when (and (in stage ["test" "edit"]) (is (get info "confirmed_ref") None)
+             (any (gfor f prepared.fields (= f.name "milestone"))))
+    (setv candidate (ctx.with-pinned-prefix prepared read-syntax))
+    (when (is-not candidate prepared)
+      (setv candidate-info (context-profile run candidate)
+            projected (+ (get candidate-info "estimated_input_tokens") (get candidate-info "output_reserve")))
+      (when (and (< projected (.get run ':confirm-tokens 16000))
+                 (<= projected (.get run ':context-tokens default-context-tokens)))
+        (setv (get candidate-info "confirmed_ref") None sent candidate info candidate-info))))
+  (setv reply (invoke-context run stage sent info topic-reply :announce (not observed)))
   ;; The first prompt's optional excerpt is not part of interactive read history.
   (when (and prefetch-traceback (any (gfor f prepared.fields (= f.name "traceback_excerpt")))
              (not (any (gfor f view.fields (= f.name "traceback_excerpt")))))
