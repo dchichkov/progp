@@ -31,6 +31,8 @@ In `(optimize quicksort)`, the argument is a stored revision of the sorting prog
 
 See: [How the optimizer selects a revision](doc/experiments.md#optimizing-a-stored-program)
 
+See also: [What if a number is misspelled?](doc/experiments.md#what-if-a-number-is-misspelled)
+
 
 ## Articoder — a first glimpse
 

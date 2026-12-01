@@ -22,6 +22,35 @@ In the multilingual sort experiment, `optimize` is an ordinary Lisp program buil
 
 The model proposed calling the host’s `parse-integer` with the language tag and spelling of each row. The selected proposal needed one closing parenthesis before testing. On the fresh jobs the original delegated 31 decoding jobs and the child delegated zero. Reloaded from the program store, the child preserved the stable ordering of all 3,000 entries.
 
+## What if a number is misspelled?
+
+Change `eighty` to `eigthy` in the 3,000-entry sort. The optimized revision stops at the English parser. Luna Flex reads the same batch as `(defprog keys [] [484 602 80])`. Using that 80 as the sort key puts `eigthy` in its intended place and preserves the spelling the caller supplied.
+
+We changed one entry per run. The worker saw the original prompt and three entries, with no hint about the edit or the intended value. We made one fresh request for each changed batch and replayed the other 999 worker answers. The check compared all 3,000 keys and original input spellings in stable order against the pre-edit numeric values.
+
+| Single change | Intended key | Optimized parser | Luna’s first answer |
+| --- | ---: | --- | ---: |
+| Clean control, `eighty` | 80 | 80 | 80 (recorded) |
+| English `eighty` → `eigthy` | 80 | Rejected | 80 |
+| French `quatre-vingts` → `quatre-vignts` | 80 | Rejected | 80 |
+| Decimal `80` → `8O` (letter O) | 80 | Rejected | 80 |
+| French `quatre-vingts` → `quatre-vingt` | 80 | Rejected | 80 |
+| English `eight` → `eighty` | 8 | 80 | 80 |
+
+We also tried a hand-written Articoder fallback. `parse-batch` returns the keyed rows if all three entries parse locally. On a rejection, `read-batch` supplies the worker’s answer for that batch.
+
+```lisp
+(defprog decode-or-defer [job]
+  (let [local (parse-batch job)]
+    (if local local (read-batch job))))
+```
+
+The fallback reproduced the full intended ordering for each of the four rejected spellings, using one worker answer per run. The clean run used none. The fallback replayed the same replies so the comparison tests the routing decision. Across the five fresh Luna Flex requests, usage was 8,213 input tokens (6,456 cache reads) and 75 output tokens.
+
+**What should the optimizer select?** We ran `discover` on those results, requiring an exact sort before comparing worker counts. On clean input both strategies tied at zero calls, so the local parser kept its place. With the English transposition as a trial and the French and decimal errors as held-out checks, the fallback won.
+
+When the held-out check required recovering `eight` from `eighty`, neither strategy qualified. Both read a valid English 80. This particular dataset has one entry per number per language, so a count revealed a missing English 8 and two English 80s. That flags the corruption. Choosing which of the two identical spellings to correct would require more evidence.
+
 ## Fork, evaluate and select
 
 **A massively parallel coding harness** runs that same coder on independent forks and selects the result that best meets the goal.
