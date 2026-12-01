@@ -329,8 +329,12 @@
               contract (+ contract f" Before the milestone, {remaining-board} board actions remain. Use one per response. {examples}"
                           " A +λ offers your own fuel for later work. The next view shows the tally and remaining actions.")))))
   (setv excerpt-limit 4 excerpts [] corrected False reply-replayed False
-        can-inspect True
+        can-inspect True help-used False
+        strategy-help (.get run ':strategy-help)
         protocol (+ read-syntax
+                    (if strategy-help
+                      " Once per stage, return (help self) to see the running checked strategy's pinned definition and the revision ID of its visible successor, if any. Then return the stage reply."
+                      "")
                     (if (or (.get context "sources") (.get context "documents"))
                       " For a pinned text member of sources or documents, start may instead be a non-empty double-quoted literal substring. The excerpt begins at the first line containing it and reports that line number as start."
                       "")
@@ -352,6 +356,12 @@
           allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"
                        (if (= remaining 0) " No pinned excerpts remain; return the stage reply." ""))
           [view info result] (request-stage view allowance))
+    (when (= result '(help self))
+      (when (or (is strategy-help None) help-used)
+        (raise (ProjectContextError "Contextual help is not available for this reply.")))
+      (setv view (ctx.put view "strategy_help" (strategy-help))
+            help-used True)
+      (continue))
     (when (tagged result 'send!)
       (when (or (not topic-reply) reply-replayed)
         (raise (ProjectContextError "No further public topic reply is available.")))
@@ -412,7 +422,7 @@
                                  "(read-allowance :excerpts 0 :work False) Optional requests are disabled; return only the stage reply.")
                                2))
               (when (or (query final) (board-request? final) (tagged final 'inspect)
-                        (tagged final 'context-read) (tagged final 'send!))
+                        (tagged final 'context-read) (tagged final 'send!) (tagged final 'help))
                 (raise (ProjectContextError "Optional requests are disabled for the final stage reply.")))
               (return final))
             (setv page `(context-read ~field ~member 1 80)
@@ -731,6 +741,18 @@
         decision (.get review-policy)
         modules None plan None gap None issued None
         reviewed False issued-review None approved None)
+  (defn running-strategy []
+    {"revision" revision-id "source" source})
+  (defn describe-strategy []
+    ;; Only prompt help refreshes the existing read route; execution stays pinned.
+    (setv description {"running" (running-strategy)}
+          visible (when route
+                    (try (route) (except [[ValueError PermissionError]] None)))
+          successor (getattr visible "id" None))
+    (when (and (isinstance successor str) successor (!= successor revision-id))
+      (setv (get description "successor") {"revision" successor}))
+    description)
+  (setv run (| run {:strategy-help describe-strategy}))
   (when (and (is-not decision None) (not review-required))
     (raise (ValueError "A review policy requires a pinned GUIDELINES.md.")))
 
@@ -820,7 +842,7 @@
   (defn strategy-help [[topic None]]
     (cond
       (is topic None) (sorted capabilities)
-      (= topic "self") {"revision" revision-id "source" source}
+      (= topic "self") (running-strategy)
       True (raise (ValueError "Use (help) or (help \"self\")."))))
   (setv (get capabilities "help") strategy-help)
   (setv supervisor (.get run ':supervisor) supervisor-error None)
