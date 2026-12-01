@@ -67,8 +67,23 @@ class ArcSelfPlayTests(TestCase):
         self.assertEqual(report["output"]["tokens-charged"], 2000)
         self.assertTrue(all(entry["tokens-reserved"] == 0 for entry in report.values()))
 
+    def test_input_reservations_learn_from_measured_provider_usage(self):
+        budget = ArcModelBudget(116_348, 100_000)
+        prompt = "x" * 131_034
+        calls = []
+
+        def invoke(policy, prompt):
+            calls.append(prompt)
+            return {"source": ADAPTIVE, "usage": {"input_tokens": 59_202, "output_tokens": 2527}}
+
+        budget.call(invoke, prompt, "arc-trainer", "arc-policy")
+        with self.assertRaisesRegex(InsufficientTokens, "ARC input token allowance"):
+            budget.call(invoke, prompt, "arc-trainer", "arc-policy")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(budget.report()["input"]["tokens-left"], 57_146)
+
     def test_training_rounds_restart_both_allowances_after_budget_exhaustion(self):
-        budget = ArcModelBudget(50_000, 6000)
+        budget = ArcModelBudget(55_000, 6000)
         sources = iter(["(defprog arc-policy [view memory] (unknown))", ADAPTIVE])
 
         def invoke(policy, prompt):
