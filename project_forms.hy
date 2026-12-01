@@ -3,7 +3,7 @@
 (import pathlib [Path])
 (import work [documents document-view])
 (import list_forms [compile-write mutations read-value])
-(import agent_forms [checked-source])
+(import agent_forms [checked-source source-of])
 (import prog_eval [compile-prog read-form read-prog])
 (import prog_store [replace-subtree])
 (import abstract.mail [lower-template-edit])
@@ -89,8 +89,20 @@
     (isinstance value List) (lfor item value (_call-data item))
     True (raise (ValueError "call-case data must be strings, integers or lists."))))
 
+(setv _call-case-tag 'call-case
+      _call-case-fields '(["module" "shift_value"]
+                          ["function" "shift"]
+                          [[args ...] [7 4]]
+                          [expected 11]))
+
+(defn _call-case-form [column]
+  (Expression [_call-case-tag #* (gfor field _call-case-fields (get field column))]))
+
+(defn call-case-signature []
+  (source-of (_call-case-form 0)))
+
 (defn _call-case-source [form]
-  (setv [module function args expected] (parts form 'call-case 4)
+  (setv [module function args expected] (parts form _call-case-tag (len _call-case-fields))
         module (literal module)
         function (literal function)
         identifier r"[A-Za-z_][A-Za-z0-9_]*")
@@ -110,10 +122,17 @@
      "    (self.assertEqual ((_resolve) #* " (hy.repr (_call-data args)) ") "
      (hy.repr (_call-data expected)) ")))\n"))
 
+(defn call-case-help []
+  (setv example (_call-case-form 1))
+  (_call-case-source example)
+  {"signature" (call-case-signature) "example" (source-of example)
+   "note" "The example assumes shift_value.shift adds its two arguments."})
+
 (defn acceptance [form root]
   (setv [name body] (parts form 'acceptance 2)
-        name (literal name)
-        source (if (_tagged body 'call-case) (_call-case-source body) (literal body)))
+        ;; Direct Hy callers can splice a native string into the form.
+        name (literal (if (is (type name) str) (String name) name))
+        source (if (_tagged body _call-case-tag) (_call-case-source body) (literal body)))
   (when (or (not (re.fullmatch r"test_[a-z][a-z0-9_]*\.hy" name))
             (.exists (/ root name)) (.is-symlink (/ root name))
             (.exists (/ root (+ (. (Path name) stem) ".py"))))

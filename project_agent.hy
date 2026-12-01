@@ -25,7 +25,7 @@
 (import process_lines [process-bindings])
 (import review_board [board board-reply-context])
 (import project_witness [pin-witness run-retry])
-(import project_forms [EditMatchError acceptance context-paths edits literal milestone parts read-response])
+(import project_forms [EditMatchError acceptance call-case-help call-case-signature context-paths edits literal milestone parts read-response])
 (import board_actions [board-action-pattern planner-board-limit planner-board-turn signal-forms])
 (import repo_files [project-root read-file snapshot staged-paths])
 (import runtime [backend-options live-client])
@@ -341,6 +341,9 @@
                     (if strategy-grants
                       " Use (help) instead to list the running checked strategy's callable grants under the same once-per-stage allowance."
                       "")
+                    (if (= stage "test")
+                      " Use (help call-case) for a signature and example, under the same once-per-stage help allowance."
+                      "")
                     (if (or (.get context "sources") (.get context "documents"))
                       " For a pinned text member of sources or documents, start may instead be a non-empty double-quoted literal substring. The excerpt begins at the first line containing it and reports that line number as start."
                       "")
@@ -364,13 +367,17 @@
           allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"
                        (if (= remaining 0) " No pinned excerpts remain; return the stage reply." ""))
           [view info result] (request-stage view allowance))
-    (when (in result '((help) (help self)))
+    (when (in result '((help) (help self) (help call-case)))
       (setv bare? (= result '(help))
-            describe (if bare? strategy-grants strategy-help))
+            call-case? (= result '(help call-case))
+            describe (cond bare? strategy-grants
+                           call-case? (when (= stage "test") call-case-help)
+                           True strategy-help))
       (when (or (is describe None) help-used)
         (raise (ProjectContextError "Contextual help is not available for this reply.")))
       (setv details (describe)
-            view (ctx.put view "strategy_help" (if bare? {"callables" details} details))
+            view (ctx.put view (if call-case? "call_case_help" "strategy_help")
+                     (if bare? {"callables" details} details))
             help-used True)
       (continue))
     (when (tagged result 'send!)
@@ -679,7 +686,7 @@
             root (get run :checkout)
             form (ask (| run {:witness-initial-view (retry-view feedback amendment)
                               :witness-view-observer remember-view}) "test"
-        (+ "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). For a single positional call, you may instead return (acceptance \"test_feature_name.hy\" (call-case \"module\" \"function\" [args ...] expected)). Use an importable module name and its callable attribute name. Arguments and the expected value may contain only strings, integers and lists. The host generates a callable-only preflight and a separate return-value assertion. Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. If the test relies on a fixture, declare a unittest.TestCase named FixturePreflight with at least one test_ method. Use defclass directly at module level or inside module-level do groups, which may be nested. Do not generate the declaration with a macro. Exercise the same fixture setup and call contract used by the behavioral test, without calling or requiring the proposed behavior. FixturePreflight must pass in isolation on the pinned baseline before the behavioral red check. No mocks of that behavior, skips or expected failures."
+        (+ "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). For a single positional call, you may instead return (acceptance \"test_feature_name.hy\" " (call-case-signature) "). Use an importable module name and its callable attribute name. Arguments and the expected value may contain only strings, integers and lists. The host generates a callable-only preflight and a separate return-value assertion. Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. If the test relies on a fixture, declare a unittest.TestCase named FixturePreflight with at least one test_ method. Use defclass directly at module level or inside module-level do groups, which may be nested. Do not generate the declaration with a macro. Exercise the same fixture setup and call contract used by the behavioral test, without calling or requiring the proposed behavior. FixturePreflight must pass in isolation on the pinned baseline before the behavioral red check. No mocks of that behavior, skips or expected failures."
            (or amendment ""))
         (| context feedback)))
       (when (and name (tagged form 'amend))
