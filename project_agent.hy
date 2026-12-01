@@ -757,6 +757,7 @@
   (setv skills (.get run ':skills) on-request (.get run ':on-request))
   (when (or (is-not skills None) (is-not on-request None))
     (setv (get capabilities "need") Need))
+  (setv (get capabilities "help") (fn [] (sorted capabilities)))
   (setv supervisor (.get run ':supervisor) supervisor-error None)
   (defn supervise [process]
     (nonlocal supervisor-error)
