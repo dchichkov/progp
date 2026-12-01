@@ -1,0 +1,5 @@
+(defprog review-rubric []
+  '(rubric
+     (purpose (audience work) (intended-effect work) (actual-effect work))
+     (elegance (compare work (simplify work)) (justify complexity))
+     (enduring-merit (ignore reputation fashion))))

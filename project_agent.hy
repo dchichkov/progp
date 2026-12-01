@@ -655,10 +655,15 @@
     (raise (ValueError "Both edit proposals were rejected before CI.")))
   (raise (ValueError "Two edit attempts exhausted without passing CI.")))
 
+(defn _review-rubric []
+  (setv path (.with-name (Path __file__) "GUIDELINES.arti")
+        rubric (compile-prog (read-prog (.read-text path :encoding "utf-8")) {}))
+  (source-of (rubric)))
+
 (defn critique [run guidelines plan patch]
   (setv [sentence score] (parts (ask run "review"
-    "Apply GUIDELINES.md to the finished change. Return (review \"one sentence grounded in a specific detail\" score) with an integer score from 1 to 10."
-    {"guidelines" guidelines "milestone" plan "patch" patch}) 'review 2))
+    "Apply GUIDELINES.md to the finished change. Use the supplied rubric alongside the project guidelines. Return (review \"one sentence grounded in a specific detail\" score) with an integer score from 1 to 10."
+    {"guidelines" guidelines "rubric" (_review-rubric) "milestone" plan "patch" patch}) 'review 2))
   (when (not (and (isinstance score Integer) (<= 1 score 10))) (raise (ValueError "Invalid review score.")))
   {"sentence" (literal sentence) "score" (int score)})
 
