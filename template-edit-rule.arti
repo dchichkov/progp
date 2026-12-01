@@ -1,0 +1,4 @@
+(defprog template-edit-rule []
+  '(template-edit-rule
+     (pattern (matches exactly-one subtree) (capture (? name) subtree))
+     (replacement (reuse (? name)))))

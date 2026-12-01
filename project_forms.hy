@@ -4,7 +4,7 @@
 (import work [documents document-view])
 (import list_forms [compile-write mutations read-value])
 (import agent_forms [checked-source])
-(import prog_eval [read-form read-prog])
+(import prog_eval [compile-prog read-form read-prog])
 (import prog_store [replace-subtree])
 (import abstract.mail [lower-template-edit])
 
@@ -169,9 +169,10 @@
         (try
           (lower-template-edit program (get example 2))
           (except [ValueError] (continue)))
-        (return (+ "\nFor a selected defprog with a unique (select!), use a path-free entry such as "
-                   (.removeprefix (hy.repr example) "'")
-                   ". The pattern must match exactly one subtree. Use (? name) to capture a subtree in the pattern and reuse it in the replacement.")))))
+        (setv path (.with-name (Path __file__) "template-edit-rule.arti")
+              rule (compile-prog (read-prog (.read-text path :encoding "utf-8")) {}))
+        (return (+ "\n" (.removeprefix (hy.repr (rule)) "'")
+                   "\nPath-free example: " (.removeprefix (hy.repr example) "'"))))))
   "")
 
 (defn _prog-source [form]
