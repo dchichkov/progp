@@ -24,9 +24,27 @@
              (any (map _checked-edit-entry (cut form 1 None))))
     form))
 
+(setv _quoted-literal #[["(?:[^"\\]|\\.)*"]]
+      _tagged-acceptance-prefix (re.compile
+        (+ r"\s*\(\s*acceptance\s+" _quoted-literal r"\s*(#\[([^][]+)\[)")))
+
+(defn _mask-tagged-source [text]
+  (setv opener (.match _tagged-acceptance-prefix text))
+  (when opener
+    (setv tag (.group opener 2))
+    ;; Interpolated bracket strings are not literal source.
+    (when (not (or (= tag "f") (.startswith tag "f-")))
+      (setv closer (+ "]" tag "]") end (.find text closer (.end opener)))
+      ;; The first closer ends the string; never mask anything after it.
+      (when (>= end 0)
+        (setv tail (cut text (+ end (len closer)) None))
+        (when (re.fullmatch r"\s*\)\s*" tail)
+          (+ (cut text 0 (.start opener 1)) "@" tail))))))
+
 (defn read-response [text [mail False] [agents False] [lists False] [project-edits False]]
   ;; Mail additionally admits quoted bodies, send! and :in-reply-to.
-  (setv skeleton (re.sub #[["(?:[^"\\]|\\.)*"]] "@" text))
+  (setv skeleton (re.sub _quoted-literal "@"
+                   (or (when (<= (len text) 65536) (_mask-tagged-source text)) text)))
   (when (or (> (len text) 65536) (> (+ (.count skeleton "(") (.count skeleton "[")) (if agents 96 32))
             (re.search r"[\w-]@" skeleton)
             (and mail (re.search r"'(?!\()" skeleton))
