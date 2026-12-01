@@ -281,6 +281,8 @@
     (if (isinstance start Integer) (int start) (str start)) (min (int count) 80)))
 
 (defn ask [run stage contract context * [plan-phase "initial"] [prefetch-traceback True]]
+  (setv initial-view (when (= stage "test") (.get run ':witness-initial-view))
+        on-view (when (= stage "test") (.get run ':witness-view-observer)))
   (when (in stage ["test" "edit" "amend"])
     (setv plan (.get context "milestone"))
     (when (and (isinstance plan dict) (.get plan "needs_edit"))
@@ -346,7 +348,7 @@
                     (source-of `(inspect ~@queries))
                     ". List operations include (first (todo)) and (nth 0 (guidelines)). Use (todo 1 3) for entries or (guidelines 1 10) for lines. For referenced work results, use (context-read \"work\" \"(todo)\" 1 1) with the displayed query as member. Work members use 1024-character pages; continue at next_start. Then return the stage response.")
         contract (if (.get context "sources") (+ contract source-read-hint) contract)
-        view (ctx.for-stage protocol contract stage context (.get (get run :report) "base")))
+        view (or initial-view (ctx.for-stage protocol contract stage context (.get (get run :report) "base"))))
   (defn query [q] (or (is-work-query q) (is-list-query q)))
   (defn board-request? [form] (or (tagged form 'tally) (tagged form 'signal!)))
   (defn read [q] (observe q run :step stage))
@@ -354,7 +356,9 @@
     (nonlocal prefetch-traceback)
     (setv prefetch? (and prefetch-traceback (= stage "edit"))
           prefetch-traceback False)
-    (request-context run stage current allowance topic-reply :prefetch-traceback prefetch?))
+    (setv reply (request-context run stage current allowance topic-reply :prefetch-traceback prefetch?))
+    (when (is-not on-view None) (on-view (get reply 0)))
+    reply)
   (while True
     (setv remaining (- excerpt-limit (len excerpts))
           allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"
@@ -653,14 +657,30 @@
                  files))))
 
 (defn prove-gap! [run context]
+  (setv previous-view None)
+  (defn remember-view [view]
+    (nonlocal previous-view)
+    (setv previous-view (when (any (gfor field view.fields (= field.name "requested_excerpt"))) view)))
+
+  (defn retry-view [feedback amendment]
+    (when (and previous-view (in "test_error" feedback))
+      ;; Append rather than rebuild: rebuilding can reproject the sources and move the excerpt.
+      ;; A separate field also keeps any earlier rejection of a prior witness intact.
+      (setv retry (if amendment (| feedback {"reply_hint" amendment}) feedback))
+      (ctx.project (ctx.put previous-view "witness_retry" retry) "witness_retry"
+        (| retry {"test_error" (ctx.diagnostic (get feedback "test_error"))}) "extract")))
+
   (defn propose [feedback]
     (try
       (setv name (.get feedback "previous_test_name")
+            amendment (when name
+                        (+ " Instead of a full replacement, you may amend your rejected proposal with "
+                           (source-of `(amend (replace ~name "unique exact old text" "new text"))) "."))
             root (get run :checkout)
-            form (ask run "test"
+            form (ask (| run {:witness-initial-view (retry-view feedback amendment)
+                              :witness-view-observer remember-view}) "test"
         (+ "Return (acceptance \"test_feature_name.hy\" \"Hy unittest source\"). For a single positional call, you may instead return (acceptance \"test_feature_name.hy\" (call-case \"module\" \"function\" [args ...] expected)). Use an importable module name and its callable attribute name. Arguments and the expected value may contain only strings, integers and lists. The host generates a callable-only preflight and a separate return-value assertion. Exercise the milestone using real project values. Demonstrate the gap with a failing unittest assertion. Assert that a new interface exists before using it. Unhandled exceptions are test errors. Use the supplied interfaces and keep the test focused on the requested behavior. If the test relies on a fixture, declare a unittest.TestCase named FixturePreflight with at least one test_ method. Use defclass directly at module level or inside module-level do groups, which may be nested. Do not generate the declaration with a macro. Exercise the same fixture setup and call contract used by the behavioral test, without calling or requiring the proposed behavior. FixturePreflight must pass in isolation on the pinned baseline before the behavioral red check. No mocks of that behavior, skips or expected failures."
-           (if name (+ " Instead of a full replacement, you may amend your rejected proposal with "
-                       (source-of `(amend (replace ~name "unique exact old text" "new text"))) ".") ""))
+           (or amendment ""))
         (| context feedback)))
       (when (and name (tagged form 'amend))
         (setv [change] (parts form 'amend 1)
