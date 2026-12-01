@@ -285,8 +285,8 @@
   (setv excerpt-limit 4 excerpts [] corrected False reply-replayed False
         can-inspect True
         protocol (+ read-syntax
-                    (if (.get context "sources")
-                      " For a pinned source member, start may instead be a non-empty double-quoted literal substring. The excerpt begins at the first line containing it and reports that line number as start."
+                    (if (or (.get context "sources") (.get context "documents"))
+                      " For a pinned text member of sources or documents, start may instead be a non-empty double-quoted literal substring. The excerpt begins at the first line containing it and reports that line number as start."
                       "")
                     " You may inspect work once on this turn, individually or together: "
                     (source-of `(inspect ~@queries))
@@ -354,9 +354,9 @@
         (try
           (setv excerpt (read-excerpt view request))
           (except [error ctx.SourceAnchorMiss]
-            (setv member error.member
+            (setv member error.member field error.field
                   label (source-of (hy.as-model member))
-                  diagnostic f"Request {position} for pinned source {label}: {error}")
+                  diagnostic f"Request {position} for pinned {error.kind} {label}: {error}")
             (when corrected
               ;; Only the committed view is sent; pending excerpts stay private.
               (setv final (get (request-stage (ctx.put view "context_read_error" diagnostic)
@@ -366,14 +366,16 @@
                         (tagged final 'context-read) (tagged final 'send!))
                 (raise (ProjectContextError "Optional requests are disabled for the final stage reply.")))
               (return final))
-            (setv page `(context-read "sources" ~member 1 80)
-                  hint (if (in (ctx.read view "sources" member 1 80) excerpts)
+            (setv page `(context-read ~field ~member 1 80)
+                  hint (if (in [(ctx.read view field member 1 80) False] excerpts)
                          "The excerpt for lines 1–80 was already delivered. Retry only the other needed reads or return the stage reply."
                          f"Use {(source-of page)} for the numeric first page. You may retry it with other needed reads."))
             (raise (ValueError f"{diagnostic} {hint}") :from error)))
-        (when (or (in excerpt excerpts) (in excerpt pending))
+        ;; A numeric read can verify an anchor's coordinates; each uses a slot.
+        (setv delivery [excerpt (isinstance (get request 3) hy.models.String)])
+        (when (or (in delivery excerpts) (in delivery pending))
           (raise ((if batch? ValueError ProjectContextError) "This stage already used that source excerpt.")))
-        (.append pending excerpt))
+        (.append pending delivery))
       (except [ProjectContextError] (raise))
       (except [error ValueError]
         (when corrected
@@ -383,7 +385,7 @@
         (continue)))
     (.extend excerpts pending)
     ;; Put the newest excerpt after the history, even if a prior reply installed it first.
-    (setv records (lfor [index excerpt] (enumerate excerpts)
+    (setv records (lfor [index [excerpt _]] (enumerate excerpts)
                         (| excerpt {"remaining_reads" (- excerpt-limit index 1)}))
           view (dataclasses.replace view :fields
                  (tuple (gfor field view.fields

@@ -306,11 +306,13 @@ def compact(ctx, name, method="reference"):
 
 
 class SourceAnchorMiss(ValueError):
-    """A literal lookup missed in an authorized pinned source member."""
+    """A literal lookup missed in an authorized pinned text member."""
 
-    def __init__(self, member):
-        super().__init__("No line matches the literal source anchor.")
+    def __init__(self, member, field="sources"):
+        self.field = field
+        self.kind = "source" if field == "sources" else "document"
         self.member = member
+        super().__init__(f"No line matches the literal {self.kind} anchor.")
 
 
 def read(ctx, name, member="", start=1, count=40):
@@ -326,7 +328,7 @@ def read(ctx, name, member="", start=1, count=40):
             raise ValueError("Unknown context member." + hint)
         value = value[member]
     anchored = (
-        type(start) is str and field.name == "sources" and bool(member)
+        type(start) is str and field.name in ("sources", "documents") and bool(member)
         and isinstance(value, str)
     )
     if (type(count) is not int or not 1 <= count <= 80
@@ -342,10 +344,10 @@ def read(ctx, name, member="", start=1, count=40):
     lines = text.splitlines()
     if anchored:
         if not start:
-            raise ValueError("Use a non-empty literal source anchor.")
+            raise ValueError("Use a non-empty literal anchor.")
         start = next((number for number, line in enumerate(lines, 1) if start in line), None)
         if start is None:
-            raise SourceAnchorMiss(member)
+            raise SourceAnchorMiss(member, field.name)
     excerpt = "\n".join(lines[start-1:start-1+count])
     return dict(field=key(name), member=member, start=start, total_lines=len(lines),
                 text=excerpt[:8192], clipped=len(excerpt)>8192)
