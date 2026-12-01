@@ -1,1 +1,1 @@
-(defprog study-review [] (post-study-summary! (read-study-summary)))
+(defprog study-review [] (let [summary (read-study-summary)] (let [finding (read-visible-run-finding)] (if (nil? finding) (post-study-summary! summary) (post-study-summary-with-finding! summary finding)))))

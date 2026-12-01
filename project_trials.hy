@@ -343,8 +343,10 @@ class HeldOut(unittest.TestCase):
                              (unverified ~(get counts "unverified")) (actual-usd ~(if (is cost None) 'unknown cost)))))
   `(study-review ~@entries))
 
-(defn publish-review [report-path board actor topic grant]
-  "Publish an allowlisted summary of one host-granted completed study."
+(defn publish-review [report-path board actor topic grant * [run-ref None]]
+  "Publish a completed study summary, optionally with a matching public finding on its topic."
+  (when (and (is-not run-ref None) (not (and (isinstance run-ref str) run-ref)))
+    (raise (ValueError "Expected an opaque public finding reference.")))
   (import hashlib)
   (import agent_forms [source-of])
   (import mail_store [member? send!])
@@ -357,12 +359,33 @@ class HeldOut(unittest.TestCase):
   (authorize)
   (setv summary (study-summary (json.loads (.read-text path :encoding "utf-8")))
         event (+ "study-review:" (.hexdigest (hashlib.sha256 (.encode (json.dumps grant))))))
-  (defn post [body]
+  (defn visible-run-finding []
+    (authorize)
+    (when (is-not run-ref None)
+      (for [[text] (.execute board "SELECT body FROM messages
+          WHERE destination=? AND body GLOB '(usage-finding *' AND instr(body, ?) > 0
+          ORDER BY id" [route run-ref])]
+        (setv form (hy.read text))
+        (when (and (isinstance form hy.models.Expression) (= (len form) 4)
+                   (= (list (cut form 0 2)) (list '(usage-finding reproduce-error)))
+                   (isinstance (get form 2) hy.models.Integer) (<= 2 (get form 2))
+                   (isinstance (get form 3) hy.models.String) (= (str (get form 3)) run-ref))
+          (return form)))))
+  (defn post [body [finding None]]
     (with [board]
       (authorize)
       (when (!= body summary) (raise (ValueError "Expected the granted study summary.")))
-      (send! board event actor topic summary)))
-  ((library "study-review" {"read-study-summary" (fn [] summary) "post-study-summary!" post})))
+      (setv payload summary)
+      (when (is-not finding None)
+        (setv visible (visible-run-finding))
+        (when (or (is visible None) (!= (hy.as-model finding) visible))
+          (raise (PermissionError "Expected the current run's visible finding.")))
+        (setv payload (hy.models.Expression (+ (list summary) [visible]))))
+      (send! board event actor topic payload)))
+  ((library "study-review" {"read-study-summary" (fn [] summary)
+                            "read-visible-run-finding" visible-run-finding
+                            "post-study-summary!" (fn [body] (post body))
+                            "post-study-summary-with-finding!" (fn [body finding] (post body finding))})))
 
 (defn _verify-external-holdout [repo row pin]
   (setv commit (get pin "commit") suite (get pin "suite")
