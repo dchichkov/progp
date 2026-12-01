@@ -218,6 +218,48 @@ class ArcSelfPlayTests(TestCase):
                 self.assertFalse(trainer.better(policies, policies))
                 self.assertFalse(trainer.better([worse[0], policies[1]], policies))
 
+    def test_articoder_can_inspect_recorded_training_actions_only(self):
+        budget = ArcModelBudget(100_000, 40_000)
+        rejected = None
+        attempts = count()
+
+        def propose(incumbent, evidence, history, previous):
+            nonlocal rejected
+            match next(attempts):
+                case 0:
+                    source = OVERFIT
+                case 1:
+                    rejected = previous["revision"].id
+                    source = f'(inspect-training "{rejected}" "seen" 1 0)'
+                case 2:
+                    self.assertIn("No matching training episode", previous["error"])
+                    source = f'(inspect-training "{rejected}" "seen" 0 2)'
+                case 3:
+                    self.assertIn("Action number must be between 0 and 1", previous["error"])
+                    source = f'(inspect-training "{rejected}" "seen" 0 1)'
+                case 4:
+                    observation = previous["inspection"]
+                    self.assertEqual(observation["revision"], rejected)
+                    self.assertEqual(observation["task"], ["seen", 0])
+                    self.assertEqual(observation["action_number"], 1)
+                    self.assertEqual(observation["move"], [6, 1, 0])
+                    self.assertEqual(observation["view"]["state"], "WIN")
+                    self.assertEqual(observation["view"]["levels"], 1)
+                    source = ADAPTIVE
+                case _:
+                    self.fail("Unexpected extra proposal")
+            return budget.call(
+                lambda policy, prompt: {"source": source, "usage": {"input_tokens": 12_000, "output_tokens": 2000}},
+                "Train", "arc-trainer", "arc-policy",
+            )["source"]
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            result = trainer.run(1, budget)
+            self.assertEqual(trainer.space.load(result["active_revision"]).form, read_prog(ADAPTIVE))
+        self.assertEqual(next(attempts), 5)
+        self.assertEqual(result["trials"], 8)
+
     def test_verified_level_gain_can_justify_a_worker_tradeoff(self):
         better = program("arc-better")
         first = {"task": ["first", 0], "verified": True, "quality": [0, 1, -15, -194, -3]}
