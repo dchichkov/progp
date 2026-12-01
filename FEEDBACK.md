@@ -3981,3 +3981,323 @@ I reviewed the pinned GitHub source, changes since the previous review, relevant
 I could not independently execute the repository: Hy is unavailable in my execution environment, direct GitHub access fails DNS resolution, and GitHub reports no Actions runs. I also cannot inspect the locally generated activity databases or establish how frequently the developers escape their intended harness in actual use.
 
 The assessments and priorities above are architectural judgments, and the proposed Lisp expressions are illustrative rather than tested interfaces. No repository changes were made.
+
+
+- [ ] **English should describe Articoder, rather than constitute a significant portion of Articoder's executable logic.**
+
+I've looked at the current implementation, and there is quite a lot of opportunity here. In particular, [`project_agent.hy`](https://github.com/dchichkov/progp/blob/779e2d4/project_agent.hy?utm_source=chatgpt.com) contains substantial English instructions embedded in the planning, acceptance, editing and reviewing stages. These instructions effectively constitute part of the developer's program, but aren't easily inspectable, composable or developable as programs.
+
+## **1. Replace&#x20;**`GUIDELINES.md`**&#x20;with&#x20;**`GUIDELINES.arti`
+
+The current guidelines are essentially an aesthetic evaluation function. They ask the reviewer to consider purpose, simplicity, justified complexity and enduring merit independent of fashion or reputation.
+
+I'd express that as something like:
+
+```
+(defprog guidelines [work]
+  (need "review" work
+    '(rubric
+       (purpose
+         (audience work)
+         (intended-effect work)
+         (actual-effect work))
+       (elegance
+         (compare work (simplify work))
+         (justify complexity))
+       (enduring-merit
+         (ignore reputation fashion)))
+    '(result
+       (observation specific)
+       (score (integer 1 10)))))
+```
+
+This is proposed syntax, not something that currently runs unchanged.
+
+The rubric is ordinary Lisp data. The semantic interpretation still requires a model, but we could request it in a single inference call. We don't need separate model calls for every consideration.
+
+More importantly, `guidelines` becomes a program value.
+
+```
+(source guidelines)
+(history guidelines)
+(fork guidelines 10)
+(optimize guidelines)
+```
+
+We can compare reviewers, develop specialized reviewers, compose guidelines and measure whether particular review strategies actually improve subsequent work.
+
+The externally enforced acceptance criteria should remain independent of the reviewer being developed.
+
+## **2. Prompts should increasingly become expressions**
+
+Consider the current English planning contract:
+
+> Return one observable capability with acceptance criterion. Select up to six tracked files. Include the implementations of interfaces the acceptance test will call...
+
+This is essentially a type signature, a constraint and a computational objective.
+
+Why not express it accordingly?
+
+```
+(define-contract milestone
+  (capability string)
+  (files (vector tracked-file :max 6))
+  (next-goal goal)
+  (optional (needs-edit tracked-file ...)))
+```
+
+And the inference request becomes:
+
+```
+(synthesize
+  (milestone ?capability ?files ?next-goal)
+  (context repository goal))
+```
+
+The contract should ideally be the **same object used to validate the model's response**.
+
+There shouldn't be one English description of the syntax and another independently maintained implementation of its validation.
+
+Articoder already has `defturn`, structural templates, checked forms and capability menus. These are excellent starting points.
+
+I would generalize them rather than introduce an entirely separate prompt-description language.
+
+## **3.&#x20;**`(help)`**&#x20;as a foundational operation**
+
+I strongly agree with this.
+
+Currently, agents receive capability menus and substantial instructions describing how to use them. The Desktop implementation already shares its capability menu with `(inspect harness)`.
+
+I'd evolve this into a general, context-sensitive help system.
+
+```
+(help)
+(help develop)
+(help optimize)
+(help (fork program 16))
+(help :available)
+(help :examples)
+```
+
+For example:
+
+```
+(help develop)
+```
+
+could return:
+
+```
+(program develop
+  (signature [program judge edit fuel])
+  (returns program)
+  (acceptance (nil? (judge program)))
+  (revision "a7c...")
+  (effects (through judge edit))
+  (example
+    (develop quicksort judge editor 3)))
+```
+
+Then:
+
+```
+(source develop)
+```
+
+returns the actual implementation.
+
+```
+(help develop :examples)
+```
+
+returns more usage examples.
+
+```
+(help develop :errors)
+```
+
+could retrieve common mistakes from actual execution history.
+
+That last one is particularly interesting because Articoder could develop its own documentation from observed usage.
+
+### **Help should be generated from actual bindings**
+
+I wouldn't maintain a separate collection of manually written man pages.
+
+Instead, every program should potentially have inspectable metadata.
+
+| Operation      | Returns                          |
+| -------------- | -------------------------------- |
+| `help`         | Contract, semantics and examples |
+| `source`       | Executable definition            |
+| `history`      | Previous revisions               |
+| `dependencies` | Referenced capabilities          |
+| `effects`      | Possible external effects        |
+| `usage`        | Recorded execution statistics    |
+| `callers`      | Programs using this program      |
+
+Human-readable documentation could then be generated from these values, rather than the other way around.
+
+## **4. Escher-aware help**
+
+I'm interpreting "Escher-aware" as help that understands the self-referential nature of the system, including the fact that the agent may be developing the very environment in which it is executing.
+
+That is more interesting than ordinary contextual help.
+
+For example:
+
+```
+(help self)
+```
+
+```
+(source self)
+```
+
+```
+(help (developer self))
+```
+
+```
+(help (developer (developer self)))
+```
+
+The agent should understand which revision it is executing, which program is developing it, which capabilities it possesses, and which of those capabilities it can develop.
+
+There is no privileged conceptual meta-level. Programs can inspect and develop the programs that develop them, subject to their granted authority.
+
+Contextual help should distinguish the currently executing revision, the latest deployed revision and a proposed successor.
+
+Otherwise, an agent developing itself might inadvertently inspect a different version of itself from the one actually executing.
+
+And reflection should not imply unrestricted authority. An agent can understand the evaluator judging it without necessarily being permitted to change that evaluator.
+
+## **5. Non-spoiling prefix caching**
+
+The current [`coder_context.py`](https://github.com/dchichkov/progp/blob/779e2d4/coder_context.py?utm_source=chatgpt.com) already implements immutable context views, content hashes, context references and prefix profiling.
+
+However, the prefix currently includes English protocol and stage-specific contracts. Some dynamically changing details also enter those contracts, potentially breaking prefix reuse prematurely.
+
+I'd establish a more deliberate context structure.
+
+### **Model context layout**
+
+**Core language**
+
+Highly stable
+
+Grammar, elementary semantics, reflection
+
+**Standard library**
+
+Highly stable
+
+Common signatures and canonical examples
+
+**Environment**
+
+Revision-pinned
+
+Pinned capabilities and interfaces
+
+**Developer**
+
+Revision-pinned
+
+Current strategy and applicable guidelines
+
+**Task**
+
+Dynamic
+
+Goal, relevant observations and bindings
+
+**Execution**
+
+Dynamic
+
+Recent results, errors, remaining resources
+
+Place the most widely reusable, byte-stable context first. Put changing observations and requests at the end.
+
+The agent should be able to request additional context without regenerating everything preceding it.
+
+For example:
+
+```
+(help probe)
+```
+
+appends the relevant definition and examples to the current context.
+
+It shouldn't regenerate the entire capability menu, reorder the documents, or insert changing budget counters near the beginning of the prompt.
+
+This should work particularly well for experiments involving hundreds of parallel agents that share the same computational vocabulary.
+
+However, I wouldn't deliberately inflate the prefix just to obtain cache hits. The objective remains minimizing total computation, not maximizing the cached-token percentage.
+
+## **6. Context itself should become a first-class value**
+
+I'd like to see Articoder eventually operate on its own inference context.
+
+```
+(context)
+(context self)
+(source (context-policy self))
+```
+
+And naturally:
+
+```
+(optimize context-policy)
+```
+
+A developer might discover that it performs better with fewer examples, more source definitions, or just signatures and an opportunity to ask for help.
+
+Context selection, help generation, summarization and caching strategy should all become developable programs.
+
+The trusted host should enforce context size, visibility and authorization. The choice of what context is useful should belong to Articoder.
+
+## **7. A useful benchmark for eliminating English**
+
+We could compare the same developer under four prompting strategies:
+
+| Strategy | Context                                  |
+| -------- | ---------------------------------------- |
+| A        | Current English-heavy contracts          |
+| B        | Symbolic contracts and English goals     |
+| C        | Symbolic contracts with on-demand help   |
+| D        | Self-optimized context and help strategy |
+
+Measure correctness, input tokens, cached tokens, malformed expressions, help requests and development latency.
+
+Perhaps natural language remains useful for particularly abstract objectives. That's fine. We shouldn't prohibit it dogmatically.
+
+But English that specifies computational behavior, permissions, control flow, response formats or resource constraints is a particularly good candidate for elimination.
+
+## **The broader principle**
+
+I'd put this on the board as a standing architectural objective:
+
+**RFC: Articoder should increasingly think in Articoder**
+
+Lift computational instructions, development policies, review guidelines, response contracts and context-management strategies from embedded English into executable or inspectable Articoder forms.
+
+Introduce contextual `(help)` and reflective inspection derived from actual program definitions, contracts, revisions and available capabilities. Help should be aware of the recursive relationship between programs, developers and their development environment.
+
+Construct inference contexts from stable, canonical, cache-friendly prefixes followed by task-specific evidence. Make context selection and help strategies themselves subject to development and optimization.
+
+Natural language remains useful for human communication and expressing semantic objectives. It should not unnecessarily substitute for executable computational structure.
+
+Measure the success of this transition through development velocity, correctness, token consumption and expressivity.
+
+The particularly appealing thing is that this gives us several new, meaningful applications of the optimizer:
+
+```
+(optimize guidelines)
+(optimize help)
+(optimize context-policy)
+(optimize optimize)
+```
+
+These are architectural proposals; I haven't modified the repository. But the existing structural editing, checked evaluator and context infrastructure provide much of the necessary foundation.
