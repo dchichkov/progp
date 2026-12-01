@@ -156,6 +156,12 @@ class ArcSelfPlayTests(TestCase):
             def propose(incumbent, evidence, history, previous):
                 sent.append([row["task"] for row in evidence])
                 self.assertTrue(all(row["task"][0] == "seen" for revision in history for row in revision["trials"]))
+                if previous and previous["revision"] is not None:
+                    trials = {trial["stage"]: trial for trial in history[0]["trials"]}
+                    self.assertEqual(trials["training"]["trace_difference"], {
+                        "action_number": 1, "incumbent_moves": [[6, 7, 0]], "challenger_moves": [[6, 1, 0]],
+                    })
+                    self.assertNotIn("trace_difference", trials["confirmation"])
                 feedback.append(previous["error"] if previous else None)
                 return next(proposals)
 

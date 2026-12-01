@@ -273,6 +273,21 @@ def view_delta(before, after):
     return {"changed": len(changes), "sample": changes[:24]}
 
 
+def trace_difference(incumbent, challenger):
+    for index, (before, after) in enumerate(zip(incumbent, challenger)):
+        if before["move"] != after["move"] or before["frame"] != after["frame"]:
+            break
+    else:
+        if len(incumbent) == len(challenger):
+            return None
+        index = min(len(incumbent), len(challenger))
+    return {
+        "action_number": index + 1,
+        "incumbent_moves": [event["move"] for event in incumbent[index:index + 4]],
+        "challenger_moves": [event["move"] for event in challenger[index:index + 4]],
+    }
+
+
 class Player:
     def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0, fuel=PLAY_FUEL):
         self.worlds = worlds
@@ -566,6 +581,8 @@ class Trainer:
             raise ValueError(f"Unexpected training effect: {request.name}")
         incumbent, evidence, previous = request.args
         history = {}
+        baseline_by_task = {tuple(trial["task"]): trial for trial in evidence}
+        latest = previous["revision"] if previous else None
         worker_source_left = HISTORY_WORKER_SOURCE_LIMIT
         for revision, stage, receipt in self.db.execute(
             "WITH recent AS (SELECT revision FROM arc_trials "
@@ -580,6 +597,10 @@ class Trainer:
                 history[revision] = {"revision": revision, "source": source[:12000] if history else source,
                                      "trials": []}
             summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")} | {"stage": stage}
+            if latest is not None and revision == latest.id and stage == "training":
+                baseline = baseline_by_task.pop(tuple(trial["task"]), None)
+                if baseline is not None and baseline["initial"] == trial["initial"]:
+                    summary["trace_difference"] = trace_difference(baseline["trace"], trial["trace"])
             if "fuel" in trial:
                 summary["fuel"] = trial["fuel"]
             if trial["error"]:
@@ -718,6 +739,9 @@ def live_proposer(path, budget):
             f"{POLICY_DATA_CONTRACT} "
             "Recent challengers include the latest candidate's full source. Use its runtime errors and "
             "worker receipts to repair that candidate when it showed useful training progress. "
+            "The last challenger's trace_difference gives the first differing action or frame versus the "
+            "incumbent on the same training task, with up to four moves per policy starting there. "
+            "A null difference means the recorded moves and frames match. "
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
