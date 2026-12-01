@@ -308,7 +308,7 @@
         field (dict (sorted (.items (get context field)))))))
     (import project_forms [named-template-guidance])
     (+= contract (named-template-guidance (.get context "sources" {}))))
-  (setv context (| (dfor field ["tracked_files" "documents" "sources" "guidelines"]
+  (setv context (| (dfor field [#* (if (= stage "plan") ["documents" "tracked_files"] ["tracked_files" "documents"]) "sources" "guidelines"]
                         :if (in field context) field (get context field))
                    context))
   (setv report (get run :report)
