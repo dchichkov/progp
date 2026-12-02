@@ -37,6 +37,7 @@ PLAY_FUEL = 8_000_000
 EVOLVE_FUEL = 8_000_000
 INPUT_TOKENS = 1_000_000
 OUTPUT_TOKENS = 100_000
+WORKER_LIMIT = 32
 REQUEST_INPUT_OVERHEAD = 11_000
 REQUEST_OUTPUT_RESERVATION = 4096
 TRAINER_REQUEST_TIMEOUT = 180
@@ -481,7 +482,7 @@ class Player:
             "task": list(task), "game_id": session.game_id, "revision": revision.id,
             "state": frame["state"], "levels": levels, "total": frame["total"],
             "steps": len(trace), "progress_steps": progress, "initial": initial, "trace": trace,
-            "verified": verified, "error": error, "workers": worker_calls,
+            "verified": verified, "error": error, "workers": worker_calls, "worker_limit": self.worker_limit,
             "probe_steps": probe_steps, "probe_sdk_calls": probe_sdk_calls,
             "fuel": {"limit": self.fuel, "remaining_after_last_move": fuel_remaining, "peak_decision": peak_decision},
             "quality": [int(won), levels, -progress.get(levels, 0),
@@ -528,8 +529,12 @@ class Trainer:
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS arc_training (id INTEGER PRIMARY KEY, config TEXT NOT NULL)")
             db.execute("INSERT OR IGNORE INTO arc_training VALUES (1, ?)", (config,))
-            if db.execute("SELECT config FROM arc_training WHERE id=1").fetchone() != (config,):
-                raise ValueError("Training scenarios or play allowances differ from this policy store")
+            stored_config, = db.execute("SELECT config FROM arc_training WHERE id=1").fetchone()
+            if stored_config != config:
+                previous = json.loads(stored_config)
+                if (previous | {"workers": player.worker_limit}) != json.loads(config):
+                    raise ValueError("Training scenarios or play allowances differ from this policy store")
+                db.execute("UPDATE arc_training SET config=? WHERE id=1", (config,))
             db.execute(
                 "CREATE TABLE IF NOT EXISTS arc_trials ("
                 "id INTEGER PRIMARY KEY, stage TEXT NOT NULL, revision TEXT NOT NULL, receipt TEXT NOT NULL)"
@@ -652,6 +657,8 @@ class Trainer:
                 history[revision] = {"revision": revision, "source": source[:12000] if history else source,
                                      "trials": []}
             summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")} | {"stage": stage}
+            if "worker_limit" in trial:
+                summary["worker_limit"] = trial["worker_limit"]
             task = tuple(trial["task"])
             if stage == "training" and task in baseline_by_task and (revision, task) not in recordings:
                 recordings[revision, task] = trial
@@ -748,12 +755,13 @@ class Trainer:
             "initial_revision": incumbent.id, "active_revision": active.id,
             "lineage": self.space.history(active), "trials": self.trials,
             "training_games": sorted({game for game, _ in self.training}),
+            "worker_limit": self.player.worker_limit,
             "stopped": stopped,
             "rounds": round_reports,
         }
 
 
-def live_proposer(path, budget):
+def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
     from subscription import subscription_client
 
     journal = Journal(subscription_client(prompt_limit=None, request_timeout=TRAINER_REQUEST_TIMEOUT), path, "subscription")
@@ -774,6 +782,7 @@ def live_proposer(path, budget):
             "Confirmation draws a fresh set of worker replies. "
             f"This evolution round has {remaining['input']['tokens-left']} input and {remaining['output']['tokens-left']} "
             "output tokens left for both evolution and delegated work across the training games. "
+            f"Each episode may delegate up to {worker_limit} worker calls within the shared token allowance. "
             "Develop a harness that transfers to unfamiliar games through its own observation and adaptation. "
             "Combine efficient Python-backed frame primitives with checked Lisp policy logic and prog/Articoder "
             "child instances for AI work. The checked harness includes the coder and decides when to decompose "
@@ -904,7 +913,7 @@ def argument_parser():
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--steps", type=int, default=128)
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=WORKER_LIMIT)
     parser.add_argument("--probe-steps", type=int, default=16)
     parser.add_argument("--fuel", type=int, default=PLAY_FUEL, help="checked instructions per episode")
     parser.add_argument("--input-tokens", type=int, default=INPUT_TOKENS, help="model input allowance per training round or validation run")
@@ -923,8 +932,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.steps <= 3000:
         parser.error("--steps must be between 1 and 3000")
-    if not 0 <= args.workers <= 32 or not 0 <= args.probe_steps <= 256:
-        parser.error("Use 0 to 32 workers and 0 to 256 probe steps per episode")
+    if not 0 <= args.workers <= WORKER_LIMIT or not 0 <= args.probe_steps <= 256:
+        parser.error(f"Use 0 to {WORKER_LIMIT} workers and 0 to 256 probe steps per episode")
     if min(args.fuel, args.input_tokens, args.output_tokens) <= 0:
         parser.error("Fuel and token allowances must be positive")
     budget = ArcModelBudget(args.input_tokens, args.output_tokens)
@@ -935,7 +944,7 @@ def main():
             if args.rounds < 0:
                 parser.error("--rounds must be nonnegative")
             args.state.mkdir(parents=True, exist_ok=True)
-            propose = live_proposer(args.state / "activity.sqlite3", budget) if args.rounds else None
+            propose = live_proposer(args.state / "activity.sqlite3", budget, args.workers) if args.rounds else None
             with closing(open_store(args.state / STORE)) as db:
                 trainer = Trainer(
                     db, player, [(game, 0) for game in TRAIN], [(game, 1) for game in TRAIN], propose,
