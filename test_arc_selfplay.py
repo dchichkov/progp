@@ -245,7 +245,7 @@ class ArcSelfPlayTests(TestCase):
                     self.assertEqual(observation["move"], [6, 1, 0])
                     self.assertEqual(observation["view"]["state"], "WIN")
                     self.assertEqual(observation["view"]["levels"], 1)
-                    source = f'(inspect-training "{rejected}" "seen" 0 0)'
+                    source = f'(inspect-training "{rejected}" "seen" 0 [1 0])'
                 case 5:
                     self.assertEqual([entry["action_number"] for entry in previous["inspections"]], [1, 0])
                     self.assertEqual(previous["inspections"][-1]["view"]["state"], "NOT_FINISHED")

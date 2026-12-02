@@ -12,7 +12,7 @@ import sys
 from threading import Lock
 
 import hy
-from hy.models import Expression, Integer, String, Symbol
+from hy.models import Expression, Integer, List, String, Symbol
 from arc_sdk import DEFAULT_CACHE, SDKWorlds
 from audit import Journal, model_call
 from coder_context import estimate
@@ -492,17 +492,21 @@ class Player:
     def verify(self, task, game_id, initial, trace):
         return self.replay(task, game_id, initial, trace) is not None
 
-    def replay(self, task, game_id, initial, trace):
+    def replay(self, task, game_id, initial, trace, observe=None):
         session = self.worlds(task)
         frame = session.reset()
         if session.game_id != game_id or fingerprint(frame) != initial:
             return None
-        for event in trace:
+        if observe is not None:
+            observe(0, frame)
+        for action, event in enumerate(trace, 1):
             if frame["state"] != "NOT_FINISHED" or event["move"][0] not in frame["actions"]:
                 return None
             frame = session.step(event["move"])
             if fingerprint(frame) != event["frame"]:
                 return None
+            if observe is not None:
+                observe(action, frame)
         return frame
 
 
@@ -582,25 +586,36 @@ class Trainer:
         return challenger
 
     def inspect_training(self, form, recordings):
-        if len(form) != 5 or not all(isinstance(arg, String) for arg in form[1:3]) or not all(
-            isinstance(arg, Integer) for arg in form[3:]
+        if len(form) != 5 or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
+            raise ValueError('Expected (inspect-training "revision" "game" seed action-or-vector).')
+        _, revision, game, seed, requested = form
+        actions = requested if isinstance(requested, List) else [requested]
+        if not 1 <= len(actions) <= TRAINING_INSPECTION_HISTORY_LIMIT or not all(
+            isinstance(action, Integer) for action in actions
         ):
-            raise ValueError('Expected (inspect-training "revision" "game" seed action-number).')
-        _, revision, game, seed, action = form
+            raise ValueError(f"Request one to {TRAINING_INSPECTION_HISTORY_LIMIT} training action numbers.")
+        actions = list(dict.fromkeys(map(int, actions)))
         task = (str(game), int(seed))
         trial = recordings.get((str(revision), task))
         if trial is None:
             raise ValueError("No matching training episode in the current proposal context.")
         trace = trial["trace"]
-        if not 0 <= action <= len(trace):
+        if not all(0 <= action <= len(trace) for action in actions):
             raise ValueError(f"Action number must be between 0 and {len(trace)} for this training replay.")
-        frame = self.player.replay(task, trial["game_id"], trial["initial"], trace[:action])
+        views = {}
+        requested_actions = set(actions)
+
+        def observe(action, frame):
+            if action in requested_actions:
+                views[action] = compact_view(frame)
+
+        frame = self.player.replay(task, trial["game_id"], trial["initial"], trace[:max(actions)], observe)
         if frame is None:
             raise ValueError("The recorded training observations could not be reproduced.")
-        return {
-            "revision": trial["revision"], "task": trial["task"], "action_number": int(action),
-            "move": trace[action - 1]["move"] if action else None, "view": compact_view(frame),
-        }
+        return [{
+            "revision": trial["revision"], "task": trial["task"], "action_number": action,
+            "move": trace[action - 1]["move"] if action else None, "view": views[action],
+        } for action in actions]
 
     def effect(self, pending, comparison=None):
         request = pending.request
@@ -652,7 +667,7 @@ class Trainer:
         candidate = None
         source = None
         finished = False
-        inspection = None
+        requested = []
         error = "The developer returned no policy"
         try:
             source = self.propose(incumbent, evidence, list(history.values()), previous)
@@ -665,7 +680,7 @@ class Trainer:
                 if form == Expression([Symbol("finish-round")]):
                     finished = True
                 elif isinstance(form, Expression) and form and form[0] == Symbol("inspect-training"):
-                    inspection = self.inspect_training(form, recordings)
+                    requested = self.inspect_training(form, recordings)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
                     candidate = self.space.edit(incumbent, form)
                 else:
@@ -684,8 +699,8 @@ class Trainer:
             )
         reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
         inspections = previous.get("inspections", []) if previous else []
-        if inspection is not None:
-            inspections = [item for item in inspections if item != inspection] + [inspection]
+        if requested:
+            inspections = [item for item in inspections if item not in requested] + requested
             inspections = inspections[-TRAINING_INSPECTION_HISTORY_LIMIT:]
         if inspections:
             reply["inspections"] = inspections
@@ -789,6 +804,7 @@ def live_proposer(path, budget):
             'To see a public observation at a recorded step, return (inspect-training "revision" "game" seed '
             'action-number) and read the result in the next prompt. Use "incumbent" or a listed challenger '
             'revision, a recorded training seed, and action number 0 for the initial view. '
+            f"Supply a vector such as [29 30] to compare up to {TRAINING_INSPECTION_HISTORY_LIMIT} steps from one replay. "
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "
