@@ -617,10 +617,18 @@ class Trainer:
             "move": trace[action - 1]["move"] if action else None, "view": views[action],
         } for action in actions]
 
-    def effect(self, pending, comparison=None):
+    def effect(self, pending, comparison=None, evaluated=None):
         request = pending.request
         if request.name == "evaluate":
-            return pending.resume(self.evaluate(*request.args, comparison=comparison))
+            revision, tasks, stage = request.args
+            trials = self.evaluate(revision, tasks, stage, comparison)
+            if evaluated is not None and stage == "training" and all(
+                trial["verified"] and all("source" in worker for worker in trial["workers"]) for trial in trials
+            ):
+                evaluated[revision.id] = [
+                    {key: trial[key] for key in ("task", "quality", "verified")} for trial in trials
+                ]
+            return pending.resume(trials)
         if request.name == "promote":
             return pending.resume(self.publish(*request.args))
         if request.name != "propose":
@@ -692,10 +700,14 @@ class Trainer:
             except (ValueError, TypeError, SyntaxError) as exc:
                 error = str(exc)
                 print(f"Rejected Articoder policy proposal: {error}", file=sys.stderr)
+        revision = candidate.id if candidate is not None else None
+        if evaluated is not None and revision in evaluated and not self.better(evaluated[revision], evidence):
+            error = f"Revision {revision} already failed the verified training comparison this round."
+            candidate = None
         with self.db:
             self.db.execute(
                 "INSERT INTO arc_proposals(incumbent,revision,source,error) VALUES (?,?,?,?)",
-                (incumbent.id, candidate.id if candidate is not None else None, source, error),
+                (incumbent.id, revision, source, error),
             )
         reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
         inspections = previous.get("inspections", []) if previous else []
@@ -722,8 +734,9 @@ class Trainer:
             stopped = None
             try:
                 comparison = {}
+                evaluated = {}
                 active = run_requests(self.evolve, [active, self.training, self.confirmation, attempt_limit],
-                                      lambda pending: self.effect(pending, comparison))
+                                      lambda pending: self.effect(pending, comparison, evaluated))
             except InsufficientTokens as error:
                 stopped = str(error)
                 active = self.space.active(ROUTE, POLICY)
