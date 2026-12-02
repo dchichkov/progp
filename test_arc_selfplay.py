@@ -378,7 +378,7 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(json.loads(bad_receipt[0])["error"], "lookup requires a map")
             self.assertNotEqual(result["active_revision"], result["initial_revision"])
 
-    def test_unmetered_rejected_trials_have_a_finite_retry_limit(self):
+    def test_repeated_rejected_revision_is_only_replayed_once_per_round(self):
         attempts = []
 
         def propose(incumbent, evidence, history, previous):
@@ -388,17 +388,39 @@ class ArcSelfPlayTests(TestCase):
         with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
             suite = [(str(game), 0) for game in range(5)]
             trainer = Trainer(db, Player(worlds, 4), suite, suite, propose)
-            result = trainer.run(1)
+            result = trainer.run(2)
 
-        self.assertEqual(attempts, [None] + ["The training trial did not show a verified improvement."] * 2)
+        self.assertEqual(len(attempts), 6)
+        for offset in (0, 3):
+            self.assertIsNone(attempts[offset])
+            self.assertEqual(attempts[offset + 1], "The training trial did not show a verified improvement.")
+            self.assertIn("already failed the verified training comparison this round", attempts[offset + 2])
         self.assertEqual(result["active_revision"], result["initial_revision"])
         self.assertEqual(result["trials"], 25)
+
+    def test_worker_dispatch_failure_allows_repeating_the_same_proposal(self):
+        source = """(defprog arc-policy [view memory]
+          (let [workers (delegate [["target" "Choose the click" []]])]
+            (if (get workers 0) [[6 1 0] memory] None)))"""
+        calls = count()
+
+        def work(view, role, objective, evidence):
+            if next(calls) == 0:
+                return {"error": "Worker unavailable."}
+            return {"source": "(defprog arc-worker [view memory] None)"}
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            tasks = [("seen", 0)]
+            trainer = Trainer(db, Player(worlds, 4, work, 1), tasks, tasks, lambda *args: source)
+            result = trainer.run(1)
+        self.assertNotEqual(result["active_revision"], result["initial_revision"])
+        self.assertEqual(next(calls), 3)
 
     def test_metered_training_can_use_more_attempts_and_finish_voluntarily(self):
         budget = ArcModelBudget(300_000, 40_000)
         invalid = "(defprog arc-policy [view memory] (unknown))"
-        rejected = "(defprog arc-policy [view memory] None)"
-        sources = iter([invalid] + [rejected] * 8 + ["(finish-round)"])
+        rejected = [f"(defprog arc-policy [view memory] (do {attempt} None))" for attempt in range(8)]
+        sources = iter([invalid, *rejected, "(finish-round)"])
         suite = [(str(game), 0) for game in range(5)]
 
         def invoke(policy, prompt):
@@ -414,7 +436,8 @@ class ArcSelfPlayTests(TestCase):
 
         self.assertEqual(result["active_revision"], result["initial_revision"])
         self.assertIsNone(result["stopped"])
-        self.assertEqual(records, [(invalid, "Unbound name: unknown")] + [(rejected, None)] * 8 + [("(finish-round)", None)])
+        self.assertEqual(records, [(invalid, "Unbound name: unknown")] +
+                         [(source, None) for source in rejected] + [("(finish-round)", None)])
         self.assertEqual(result["trials"], 50)
         self.assertEqual(budget.report()["input"]["tokens-charged"], 120_000)
 
