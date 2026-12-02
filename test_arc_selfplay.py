@@ -315,6 +315,31 @@ class ArcSelfPlayTests(TestCase):
             worker["source"] for worker in receipts[2]
         ))
 
+    def test_resuming_with_more_workers_preserves_policy_lineage_and_receipts(self):
+        delegated = ADAPTIVE.replace("(let [row", '(let [ignored (delegate [["target" "Find it" []]]) row')
+
+        def work(view, role, objective, evidence):
+            return {"source": "(defprog arc-worker [view memory] None)"}
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            training = [("seen", 0)]
+            confirmation = [("seen", 1)]
+            before = Trainer(db, Player(worlds, 4, work, 4), training, confirmation, lambda *args: delegated)
+            original = before.run(1)
+            receipts = db.execute("SELECT receipt FROM arc_trials ORDER BY id").fetchall()
+            self.assertTrue(all(json.loads(row[0])["worker_limit"] == 4 for row in receipts))
+
+            after = Trainer(db, Player(worlds, 4, work, 32), training, confirmation, lambda *args: ADAPTIVE)
+            result = after.run(1)
+            all_receipts = db.execute("SELECT receipt FROM arc_trials ORDER BY id").fetchall()
+            self.assertEqual(all_receipts[:len(receipts)], receipts)
+            self.assertTrue(all(json.loads(row[0])["worker_limit"] == 32 for row in all_receipts[len(receipts):]))
+            self.assertEqual(result["lineage"][1:], original["lineage"])
+            self.assertNotEqual(after.suite, before.suite)
+            self.assertEqual(result["worker_limit"], 32)
+            with self.assertRaisesRegex(ValueError, "Training scenarios or play allowances differ"):
+                Trainer(db, Player(worlds, 5, work, 32), training, confirmation, None)
+
     def test_confirmation_failure_returns_the_full_candidate_source_to_articoder(self):
         failing = f'''(defprog arc-policy [view memory]
                        (let [padding "{"x" * 2600}"
