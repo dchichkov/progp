@@ -238,13 +238,21 @@ class ArcSelfPlayTests(TestCase):
                     self.assertIn("Action number must be between 0 and 1", previous["error"])
                     source = f'(inspect-training "{rejected}" "seen" 0 1)'
                 case 4:
-                    observation = previous["inspection"]
+                    observation = previous["inspections"][0]
                     self.assertEqual(observation["revision"], rejected)
                     self.assertEqual(observation["task"], ["seen", 0])
                     self.assertEqual(observation["action_number"], 1)
                     self.assertEqual(observation["move"], [6, 1, 0])
                     self.assertEqual(observation["view"]["state"], "WIN")
                     self.assertEqual(observation["view"]["levels"], 1)
+                    source = f'(inspect-training "{rejected}" "seen" 0 0)'
+                case 5:
+                    self.assertEqual([entry["action_number"] for entry in previous["inspections"]], [1, 0])
+                    self.assertEqual(previous["inspections"][-1]["view"]["state"], "NOT_FINISHED")
+                    source = f'(inspect-training "{rejected}" "seen" 1 0)'
+                case 6:
+                    self.assertIn("No matching training episode", previous["error"])
+                    self.assertEqual([entry["action_number"] for entry in previous["inspections"]], [1, 0])
                     source = ADAPTIVE
                 case _:
                     self.fail("Unexpected extra proposal")
@@ -257,7 +265,7 @@ class ArcSelfPlayTests(TestCase):
             trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
             result = trainer.run(1, budget)
             self.assertEqual(trainer.space.load(result["active_revision"]).form, read_prog(ADAPTIVE))
-        self.assertEqual(next(attempts), 5)
+        self.assertEqual(next(attempts), 7)
         self.assertEqual(result["trials"], 8)
 
     def test_verified_level_gain_can_justify_a_worker_tradeoff(self):

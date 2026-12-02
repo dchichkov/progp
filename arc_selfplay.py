@@ -41,6 +41,7 @@ REQUEST_INPUT_OVERHEAD = 11_000
 REQUEST_OUTPUT_RESERVATION = 4096
 TRAINER_REQUEST_TIMEOUT = 180
 HISTORY_WORKER_SOURCE_LIMIT = 8000
+TRAINING_INSPECTION_HISTORY_LIMIT = 4
 WORKER_ROLE_LIMIT = 60
 WORKER_TASK_LIMIT = 4096
 DELEGATION_LIMITS = (
@@ -682,8 +683,12 @@ class Trainer:
                 (incumbent.id, candidate.id if candidate is not None else None, source, error),
             )
         reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
+        inspections = previous.get("inspections", []) if previous else []
         if inspection is not None:
-            reply["inspection"] = inspection
+            inspections = [item for item in inspections if item != inspection] + [inspection]
+            inspections = inspections[-TRAINING_INSPECTION_HISTORY_LIMIT:]
+        if inspections:
+            reply["inspections"] = inspections
         return pending.resume(reply)
 
     def run(self, rounds, budget=None):
@@ -784,6 +789,7 @@ def live_proposer(path, budget):
             'To see a public observation at a recorded step, return (inspect-training "revision" "game" seed '
             'action-number) and read the result in the next prompt. Use "incumbent" or a listed challenger '
             'revision, a recorded training seed, and action number 0 for the initial view. '
+            f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
@@ -791,9 +797,9 @@ def live_proposer(path, budget):
             + "\n\nTraining evidence (rows are hexadecimal colors):\n" + json.dumps(evidence, separators=(",", ":"))
             + "\n\nRecent training challengers:\n" + json.dumps(history, separators=(",", ":"))
         )
-        if previous and "inspection" in previous:
-            prompt += "\n\nRequested training observation:\n" + json.dumps(previous["inspection"], separators=(",", ":"))
-        elif previous:
+        if previous and previous.get("inspections"):
+            prompt += "\n\nRequested training observations:\n" + json.dumps(previous["inspections"], separators=(",", ":"))
+        if previous and previous["error"] is not None:
             prompt += "\n\nPrevious proposal attempt: " + previous["error"]
             if previous["revision"] is not None:
                 prompt += ("\nUse the rejected challenger's recorded outcomes to revise your proposal. "
