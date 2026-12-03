@@ -1,15 +1,20 @@
-# Articoder Programming Program
+# Articoder
 
-**Lisp is for processing lists. Articoder is for programming programs. Non mare coquimus; saxa liquefacimus.**
+Articoder is a Lisp-inspired language for systems that revise their own code as they run.
 
-Articoder is a Lisp-inspired language for systems that revise their own code as they run.  Consider a program that sorts numbers written as French words, English words, or decimal numerals. It has to recognize that `quatre-vingts`, `eighty`, and `80` are equal. The input, `numbers`, is a list, the naive version executes quicksort, dividing the computation among agents. They make 1,060 model calls to read 3,000 entries.
+Consider a program that sorts a list of numbers written as French words, English words, or decimal numerals. It has to recognize that `quatre-vingts`, `eighty`, and `80` all have the same value and keep them in their original order. The naive version delegates the job of reading the numbers to agents, then sorts the entries with quicksort. In one run, the agents made 1,060 model calls to read 3,000 entries.
 
 ```lisp
 (quicksort numbers)
+```
+
+Now give an agent the sorting program itself to revise.
+
+```lisp
 ((optimize quicksort) numbers)
 ```
 
-In `(optimize quicksort)`, the argument is a stored revision of the sorting program. That alternate implementation optimizes that revision, then tests whether the child produces the same stable ordering with fewer jobs delegated to model workers. The outer call runs the winning revision on the same numbers.
+Here, `quicksort` is a stored revision. The optimizer tests whether a revised program produces the same stable ordering while sending fewer jobs to model workers. The outer call runs the winning revision on the same numbers.
 
 | Phase | Model or compute | API calls | Input tokens | Cache reads | Cache writes | Output tokens |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
