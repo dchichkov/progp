@@ -162,7 +162,21 @@ def source_locations(lines):
     return (top + methods)[:SOURCE_LOCATION_LIMIT]
 
 
-def _python_source_locations(text):
+def _wanted_definition(name, symbol):
+    if symbol is not None:
+        return name == symbol
+    return not name.startswith("_") and len(name.encode()) <= 80
+
+
+def definition_locations(path, text, symbol):
+    if path.endswith((".hy", ".arti")):
+        return _hy_source_locations(text, symbol)
+    if path.endswith((".py", ".pyi", ".pyw")):
+        return _python_source_locations(text, symbol) or []
+    return []
+
+
+def _python_source_locations(text, symbol=None):
     try:
         module = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
@@ -185,7 +199,7 @@ def _python_source_locations(text):
                for method in node.body if isinstance(method, functions))
     locations = []
     for node in chain(top, methods):
-        if not node.name.startswith("_") and len(node.name.encode()) <= 80:
+        if _wanted_definition(node.name, symbol):
             line = node.lineno
             if view_starts is not None:
                 line = bisect_right(view_starts, physical_starts[line - 1] + node.col_offset)
@@ -195,7 +209,7 @@ def _python_source_locations(text):
     return locations
 
 
-def _hy_source_locations(text):
+def _hy_source_locations(text, symbol=None):
     import hy
     from hy.errors import HyError
     from hy.models import Expression, List, Symbol
@@ -231,7 +245,7 @@ def _hy_source_locations(text):
             physical_starts.append(offset)
 
     def record(locations, name, form):
-        if not name.startswith("_") and len(name.encode()) <= 80:
+        if _wanted_definition(name, symbol):
             offset = physical_starts[form.start_line - 1] + form.start_column - 1
             locations.append([name, bisect_right(view_starts, offset)])
 
@@ -364,23 +378,26 @@ _TRACEBACK_FRAME = re.compile(
 def traceback_frames(ctx, checkout=None):
     """Yield bounded, innermost-first coordinates from pinned diagnostics."""
     fields = {field.name: field for field in ctx.fields}
-    root = PurePath(checkout) if checkout is not None else None
     for name in ("failure", "test_error"):
-        if name not in fields:
+        if name in fields:
+            yield from diagnostic_frames(json.loads(fields[name].original), checkout)
+
+
+def diagnostic_frames(text, checkout=None):
+    """Read traceback coordinates without opening paths named by the diagnostic."""
+    root = PurePath(checkout) if checkout is not None else None
+    if not isinstance(text, str):
+        return
+    for match in reversed(deque(_TRACEBACK_FRAME.finditer(text), maxlen=32)):
+        filename, line = match.groups()
+        path = PurePath(filename)
+        if ".." in path.parts:
             continue
-        text = json.loads(fields[name].original)
-        if not isinstance(text, str):
-            continue
-        for match in reversed(deque(_TRACEBACK_FRAME.finditer(text), maxlen=32)):
-            filename, line = match.groups()
-            path = PurePath(filename)
-            if ".." in path.parts:
+        if path.is_absolute():
+            if root is None or not path.is_relative_to(root):
                 continue
-            if path.is_absolute():
-                if root is None or not path.is_relative_to(root):
-                    continue
-                path = path.relative_to(root)
-            yield path.as_posix(), int(line)
+            path = path.relative_to(root)
+        yield path.as_posix(), int(line)
 
 
 def omitted_sources(ctx):

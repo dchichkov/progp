@@ -1,5 +1,6 @@
 (import json unittest hy)
 (import project_agent [ask])
+(import project_fixture [recorded-turn])
 
 (setv member "batch-fixture.hy"
       source-lines ["(defn alpha []" "  :violet)" ""
@@ -21,19 +22,7 @@
   (json.loads (get (.split prompt "\n" 2) 2)))
 
 (defn recorded-ask [case replies]
-  (setv prompts [])
-  (defn backend [_ prompt]
-    (setv index (len prompts))
-    (.append prompts prompt)
-    {"source" (if (< index (len replies)) (get replies index) done) "fixture" True})
-  (try
-    (setv answer
-      (ask {:invoke backend :report {"requests" []} :confirm-tokens 100000}
-           "test" "Return (done)." {"sources" {member (.join "\n" source-lines)}}))
-    (except [error Exception]
-      (case.fail (.format "ask rejected the recorded conversation after {} provider calls: {}"
-                          (len prompts) error))))
-  [answer prompts])
+  (recorded-turn "test" replies "Return (done)." {"sources" {member (.join "\n" source-lines)}}))
 
 (defn expected-excerpt [pin]
   (setv [start count] pin

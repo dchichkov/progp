@@ -44,6 +44,19 @@
 
 ")
 
+(defn recorded-turn [stage replies [contract "Return the stage reply."] [context None]]
+  "Run one real project turn with scripted replies and return [answer prompts]."
+  (import project_agent [ask])
+  (setv script (iter replies) prompts [])
+  (defn backend [_ prompt]
+    (setv reply (try (next script)
+                  (except [StopIteration]
+                    (raise (ValueError f"Recorded {stage} turn exhausted its reply script after {(len prompts)} replies.") :from None))))
+    (.append prompts prompt)
+    {"fixture" True "source" (if (is (type reply) str) reply (source-of reply))})
+  [(ask {:invoke backend :report {"requests" []}} stage contract (or context {}))
+   prompts])
+
 (defn replay [plan test edit review]
   (defn reply [policy prompt]
     (setv contract (get (.splitlines prompt) 1))

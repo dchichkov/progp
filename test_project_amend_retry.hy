@@ -49,6 +49,8 @@
         (setv contract (get (.splitlines prompt) 1))
         (when (and (in "(edits" contract) (in "(replace" contract))
           (.append contracts contract)
+          (.assertIn self (if (= (len contracts) 1) "(edit-budget :remaining 12)"
+                              "(edit-budget :remaining 12 :amend-remaining 10)") contract)
           (.assertLessEqual self (len contracts) 2 "A retry must not buy a third proposal.")
           (when (and (= (len contracts) 2) (!= mode "fresh"))
             (.assertIn self "(amend" contract "The retry must advertise how to repair the failed candidate without resending both files."))

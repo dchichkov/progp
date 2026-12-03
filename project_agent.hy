@@ -23,9 +23,12 @@
 (import run_budget [run-budget time-limit])
 (import project_witness)
 (import process_lines [process-bindings])
+(import project_lookup [lookup-bindings lookup-forms navigation-read])
+(import project_help [help-bindings])
+(import subscription [SubscriptionTimeout])
 (import review_board [board board-reply-context])
 (import project_witness [pin-witness run-retry])
-(import project_forms [EditMatchError acceptance call-case-help call-case-signature context-paths edits literal milestone parts read-response])
+(import project_forms [remaining-edits EditMatchError acceptance call-case-help call-case-signature context-paths edits literal milestone parts read-response])
 (import board_actions [board-action-pattern planner-board-limit planner-board-turn signal-forms])
 (import repo_files [project-root read-file snapshot staged-paths])
 (import runtime [backend-options live-client])
@@ -96,7 +99,7 @@
   (when announce (notify-progress (.get run ':progress-observer) report)))
 
 (defn invoke-context [run stage view info [topic-reply False] * [announce True]]
-  (setv prompt (ctx.render view) start (time.monotonic) invoke (get run :invoke)
+  (setv prompt (ctx.render view) invoke (get run :invoke)
         requests (get run :report "requests"))
   (when (and requests (in "context" (get requests -1)))
     (setv previous (get requests -1)
@@ -104,14 +107,21 @@
                                  "first_changed_prefix_field" (ctx.prefix-diff (get previous "context") info)}))
   (setv call-policy (| policy {"output_limit" (get info "output_reserve")}))
   (when (isinstance invoke Journal) (setv (get call-policy "_context") [view info]))
-  (reserve "calls")
-  (record-step run stage :announce announce)
-  (setv reply (try (model-call invoke call-policy prompt (.get (get run :report) "identity" "project-coder") stage)
-                   (except [error RuntimeError]
-                     (| {"error" (str error)} (if (hasattr error "activity_id") {"activity_id" error.activity_id} {}))))
-        cost (meter reply policy)
-        receipt (| reply {"context" info "stage" stage "seconds" (- (time.monotonic) start) "estimated_usd" cost}))
-  (.append (get run :report "requests") receipt)
+  ;; Only repeat the frozen text request. Host actions and the stage observer run once.
+  (for [attempt (range 2)]
+    (time-limit)
+    (reserve "calls")
+    (when (= attempt 0) (record-step run stage :announce announce))
+    (setv start (time.monotonic) timed-out False
+          reply (try (model-call invoke call-policy prompt (.get (get run :report) "identity" "project-coder") stage)
+                     (except [error RuntimeError]
+                       (setv timed-out (isinstance error SubscriptionTimeout))
+                       (| {"error" (str error)} (if (hasattr error "activity_id") {"activity_id" error.activity_id} {}))))
+          cost (meter reply policy)
+          receipt (| reply {"context" info "stage" stage "seconds" (- (time.monotonic) start) "estimated_usd" cost}))
+    (when attempt (setv (get receipt "retry_of") (.get (get requests -1) "activity_id")))
+    (.append requests receipt)
+    (when (not timed-out) (break)))
   (when (in "error" reply) (raise (RuntimeError (get reply "error"))))
   (when (and (is cost None) (not (.get reply "subscription")))
     (disposition invoke reply "rejected" "Missing inference price or usage.")
@@ -343,7 +353,8 @@
               contract (+ contract f" Before the milestone, {remaining-board} board actions remain. Use one per response. {examples}"
                           " A +λ offers your own fuel for later work. The next view shows the tally and remaining actions.")))))
   (setv excerpt-limit 4 excerpts [] corrected False reply-replayed False
-        can-inspect True help-used False
+        can-inspect True help-used False help-queries #{}
+        callable-help (.get run ':callable-help {})
         strategy-help (.get run ':strategy-help)
         strategy-grants (.get run ':strategy-grants)
         protocol (+ read-syntax
@@ -353,8 +364,17 @@
                     (if strategy-grants
                       " Use (help) instead to list the running checked strategy's callable grants under the same once-per-stage allowance."
                       "")
+                    (if callable-help
+                      " Inspect the strategy grants with (apropos \"review\") and (describe-function \"obtain-review!\") once each."
+                      "")
                     (if (= stage "test")
                       " Use (help call-case) for a signature and example, under the same once-per-stage help allowance."
+                      "")
+                    (if (.get context "documents")
+                      " Search a pinned document with (occur \"pattern\" (document \"path\")); read a hit with (source (car (occur \"pattern\" (document \"path\"))) 5)."
+                      "")
+                    (if (and (.get context "sources") (or (.get context "failure") (.get context "test_error")))
+                      " Use (next-error failure) or (source (next-error failure 0) 5) for selected traceback frames, innermost first."
                       "")
                     (if (or (.get context "sources") (.get context "documents"))
                       " For a pinned text member of sources or documents, start may instead be a non-empty double-quoted literal substring. The excerpt begins at the first line containing it and reports that line number as start."
@@ -365,6 +385,8 @@
         contract (if (.get context "sources") (+ contract source-read-hint) contract)
         view (or initial-view (ctx.for-stage protocol contract stage context (.get (get run :report) "base"))))
   (defn query [q] (or (is-work-query q) (is-list-query q)))
+  (defn read-request? [form]
+    (and (isinstance form Expression) form (in (get form 0) '(context-read occur source next-error))))
   (defn board-request? [form] (or (tagged form 'tally) (tagged form 'signal!)))
   (defn read [q] (observe q run :step stage))
   (defn request-stage [current allowance]
@@ -379,6 +401,14 @@
           allowance (+ f"(read-allowance :excerpts {remaining} :work {can-inspect})"
                        (if (= remaining 0) " No pinned excerpts remain; return the stage reply." ""))
           [view info result] (request-stage view allowance))
+    (when (and (isinstance result Expression) result (in (str (get result 0)) callable-help))
+      (setv op (get result 0) name (str op) [arg] (parts result op 1))
+      (when (in name help-queries) (raise (ProjectContextError f"{name} was already requested.")))
+      (.add help-queries name)
+      (setv details (try ((get callable-help name) (literal arg))
+                         (except [error ValueError] {"error" (str error)}))
+            view (ctx.put view name details))
+      (continue))
     (when (in result '((help) (help self) (help call-case)))
       (setv bare? (= result '(help))
             call-case? (= result '(help call-case))
@@ -429,9 +459,9 @@
             can-inspect False)
       (continue))
     (setv batch? (and (tagged result 'inspect) (> (len result) 1)
-                      (any (gfor request (cut result 1 None) (tagged request 'context-read))))
+                      (any (map read-request? (cut result 1 None))))
           reads (cond batch? (cut result 1 None)
-                      (tagged result 'context-read) [result]))
+                      (read-request? result) [result]))
     (when (not reads) (return result))
     (when (= remaining 0) (raise (ProjectContextError "This stage already read four source excerpts.")))
     ;; Validate the whole group before spending any reads or changing the view.
@@ -441,7 +471,9 @@
         (raise (ValueError "The batch exceeds this stage's remaining source excerpts.")))
       (for [[position request] (enumerate reads 1)]
         (try
-          (setv excerpt (read-excerpt view request))
+          (when (not (read-request? request)) (raise (ValueError "Expected a source excerpt request.")))
+          (setv regular (tagged request 'context-read)
+                excerpt (if regular (read-excerpt view request) (navigation-read run view request)))
           (except [error ctx.SourceAnchorMiss]
             (setv member error.member field error.field
                   label (source-of (hy.as-model member))
@@ -452,7 +484,7 @@
                                  "(read-allowance :excerpts 0 :work False) Optional requests are disabled; return only the stage reply.")
                                2))
               (when (or (query final) (board-request? final) (tagged final 'inspect)
-                        (tagged final 'context-read) (tagged final 'send!) (tagged final 'help))
+                        (read-request? final) (tagged final 'send!) (tagged final 'help))
                 (raise (ProjectContextError "Optional requests are disabled for the final stage reply.")))
               (return final))
             (setv page `(context-read ~field ~member 1 80)
@@ -461,7 +493,7 @@
                          f"Use {(source-of page)} for the numeric first page. You may retry it with other needed reads."))
             (raise (ValueError f"{diagnostic} {hint}") :from error)))
         ;; A numeric read can verify an anchor's coordinates; each uses a slot.
-        (setv delivery [excerpt (isinstance (get request 3) hy.models.String)])
+        (setv delivery [excerpt (and regular (isinstance (get request 3) hy.models.String))])
         (when (or (in delivery excerpts) (in delivery pending))
           (raise ((if batch? ValueError ProjectContextError) "This stage already used that source excerpt.")))
         (.append pending delivery))
@@ -599,10 +631,14 @@
                                          "text" (.decode (cut data 0 12288) "utf-8" "ignore")
                                          "clipped" (> (len data) 12288)}))
   (defn request-edit []
+    (setv left (remaining-edits (map parse-edit parents))
+          budget (source-of `(edit-budget :remaining ~(remaining-edits [])
+                               ~@(if parents [:amend-remaining left] []))))
     (ask run "edit"
           (+ "Return (edits (replace \"selected/path.hy\" \"unique exact old text\" \"new text\") (create \"new.hy\" \"full text\" ) ...). Use only the edits needed. The acceptance test is already included in the patch. All test_* paths are reserved; do not create or edit another test in this stage. An (edits ...) reply starts from the supplied sources. For text replacements, use the shortest unique exact source anchor that identifies the change. Prefer a local form edit where applicable. For an indexed file, use its numbered definitions to request the relevant range with context-read before proposing a replacement. For .arti files you may emit a defagent or defprog definition directly. For a selected defprog file, an edit entry can be (edit-form \"project-strategy.arti\" [3 2] (select!) (select! (quote (milestone \"claim\" [\"value.hy\"] \"next goal\")))). Old and new operands are literal forms. Paths are zero-based, with [] for the root and 0 for an expression head. "
+             budget " "
              "If a required file is outside the selected scope, return " (source-of '(blocked "reason")) ". "
-             (if parents
+             (if (and parents (> left 0))
                  "To keep the preceding CI-failed candidate, return (amend (replace ...) ...). Match anchors against the latest draft. " "")
              (if available (+ "To open a granted tested draft, return one of: "
                (.join " " (gfor address available (source-of `(repair-from ~address)))) ". ") "")
@@ -654,7 +690,19 @@
   (setv milestone-contract "Return (milestone \"one observable capability with acceptance criterion\" [\"file.hy\" ...] \"next goal\"). Select up to six tracked files. You can select (todo) and (guidelines) by name. Include the implementations of interfaces the acceptance test will call. Optionally add (needs-edit \"path.hy\" ...) as the milestone's fourth argument to declare required tracked edit paths. This checks the selection without expanding it."
         contract (+ milestone-contract " You may instead emit the following plan reply. " (source-of interface))
         context (| intent {"tracked_files" files})
-        form (ask run "plan" (+ contract " Before deciding, you may make one optional inspection: return (inspect [\"path.hy\" ...]) for source or (inspect-activity) for recent project-coder activity.") context))
+        inspect-hint " Before deciding, you may make one optional inspection: return (inspect [\"path.hy\" ...]) for source or (inspect-activity) for recent project-coder activity."
+        can-search (bool (.get run ':snapshot))
+        form (ask run "plan" (+ contract inspect-hint
+               (if can-search (+ " You may first locate code with one of " (source-of lookup-forms)
+                                  ". Up to 24 [revision path line preview] results; regexp returns the first matching line per file.") "")) context))
+  (when (and can-search (any (gfor example lookup-forms (tagged form (get example 0)))))
+    (setv op (get form 0) [arg] (parts form op 1)
+          search (get (lookup-bindings run files (.get context "documents")) (str op))
+          context (| context {"lookup" (try (search (literal arg))
+                                        (except [error ValueError] {"error" (str error)}))})
+          form (ask run "plan" (+ contract inspect-hint
+                     " To read a lookup hit, select its path with (inspect [\"path.hy\"]) first.")
+                    context :plan-phase "project-lookup")))
   (cond
     (and (isinstance form Expression) form (= (get form 0) 'inspect))
     (setv [selection] (parts form 'inspect 1)
@@ -830,7 +878,7 @@
     (setv (get report "milestone") plan
           sources (selected-sources run (get plan "files") docs)
           gap (prove-gap! run (| intent {"milestone" plan "sources" sources
-            "fixture_testing" "When an acceptance test runs a trusted inner project fixture, use (import project_fixture [check-fixture]) and wrap the inner experiment with (patch \"project_agent.check_project\" :side-effect check-fixture) from unittest.mock. This opt-in checker runs real unittest cases inside the enclosing sandbox and reports case counts and diagnostics. Keep production CI unchanged."}))))
+            "fixture_testing" "When an acceptance test runs a trusted inner project fixture, use (import project_fixture [check-fixture]) and wrap the inner experiment with (patch \"project_agent.check_project\" :side-effect check-fixture) from unittest.mock. This opt-in checker runs real unittest cases inside the enclosing sandbox and reports case counts and diagnostics. For a scripted single project turn, (recorded-turn stage replies contract context) from project_fixture returns [answer prompts]. Keep production CI unchanged."}))))
 
   (defn repair []
     (nonlocal issued)
@@ -879,7 +927,7 @@
       {"requested-stage" (fn [] (when (in stage waits) stage))
        "authorize" AuthorizationNeed "perform" operation}))
 
-  (setv capabilities {#** bindings #** (process-bindings (get run :checkout)) "goal" (fn [] goal) "=" (fn [a b] (= a b))
+  (setv capabilities {#** bindings #** (process-bindings (get run :checkout)) #** (lookup-bindings run files docs) "goal" (fn [] goal) "=" (fn [a b] (= a b))
                       "contains?" (fn [items value] (in value items)) "baseline!" (guarded "baseline-ci" '[files] baseline) "select!" select-plan "submitted-plan?" submitted?
                       "prove-gap!" (guarded "prove-gap!" '[] reproduce)
                       "verified-patch!" (guarded "verified-patch!" '[] repair)
@@ -893,8 +941,10 @@
       (is topic None) (sorted (gfor [name grant] (.items capabilities) :if (callable grant) name))
       (= topic "self") (running-strategy)
       True (raise (ValueError "Use (help) or (help \"self\")."))))
+  (.update capabilities (help-bindings capabilities))
   (setv (get capabilities "help") strategy-help
-        run (| run {:strategy-help describe-strategy :strategy-grants strategy-help}))
+        run (| run {:strategy-help describe-strategy :strategy-grants strategy-help
+                     :callable-help (dfor name ["apropos" "describe-function"] name (get capabilities name))}))
   (setv supervisor (.get run ':supervisor) supervisor-error None)
   (defn supervise [process]
     (nonlocal supervisor-error)

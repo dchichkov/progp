@@ -1,4 +1,5 @@
-(import re unittest)
+(import re sqlite3 unittest)
+(import subscription [SubscriptionTimeout])
 (import contextlib [closing])
 (import unittest.mock [patch])
 (import agent_forms [source-of])
@@ -40,7 +41,7 @@
         original (render `(send! ~board (quote ~public-body) :in-reply-to ~parent))
         changed (render `(send! ~board (quote ~rejected-body) :in-reply-to ~parent))
         replies (cond
-                  (= mode "preflight") [original]
+                  (in mode ["preflight" "timeout"]) [original]
                   (= mode "replay") [original original]
                   (= mode "changed") [original changed]
                   True (* [original] send-limit))
@@ -58,6 +59,7 @@
        (do
          (setv index (len turns))
          (.append turns #((prompt-receipt [policy prompt]) (board-state path)))
+         (when (and (= mode "timeout") (= index 1)) (raise (SubscriptionTimeout "No completed reply.")))
          (if (< index (len replies))
            (get replies index)
            (render `(acceptance "test_repaired_topic_fixture_value.hy" ~acceptance-source))))
@@ -101,6 +103,16 @@
       (finished self report repairs))))
 
 (defclass ProjectTopicReplyRetry [unittest.TestCase]
+  (defn test-resume-after-delivery-preserves-the-receipt-and-baseline [self]
+    (with [values (fixture)]
+      (setv [report turns repairs final-state] (drive values "timeout")
+            [_ after-first] (first-delivery self turns (get values 4)))
+      (finished self report repairs)
+      (.assertEqual self (get turns 1) (get turns 2))
+      (.assertEqual self after-first final-state)
+      (with [db (closing (sqlite3.connect (/ (get values 0) "timeout" "activity.sqlite3")))]
+        (.assertEqual self (.fetchone (.execute db "SELECT COUNT(*) FROM project_checks WHERE stage='baseline-ci'")) #(1)))))
+
   (defn test_identical_send_replays_receipt_and_finishes_repair [self]
     (with [values (fixture)]
       (setv [report turns repairs final-state] (drive values "replay")

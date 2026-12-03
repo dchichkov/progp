@@ -49,6 +49,23 @@ In the first two live milestones, Sol wrote `(common-ancestor store left right)`
 
 A single milestone uses up to seven planning, test, edit and review calls, plus up to four requested source excerpts per stage response, a correction for an invalid range, and any model-facing cost checks. The reader accepts one Lisp reply of up to 65,536 characters. The checked program and revision readers accept program forms up to the same size. The restricted revision grammar also limits the alphabet and allows at most 32 opening parentheses. API requests also set a 4,096-token output limit. Candidate tests run in a temporary checkout, read-only to the child interpreter, with private scratch space and network access disabled. The implementation currently targets projects with this repository’s top-level unittest layout. Passing establishes the behavior exercised by those tests. Choosing which review branch to integrate remains a project decision.
 
+## Find code before choosing edit files
+
+The planner may emit one lookup before its usual source inspection and six-file milestone selection. Both forms also work inside a checked project strategy.
+
+```lisp
+(project-find-regexp "study-review|usage-review")
+(xref-find-definitions "publish-review")
+```
+
+Each result is a list of up to 24 locations, ordered by path. A location is `[revision path line preview]` with a one-based line and up to 180 characters of source. The regexp uses Git’s extended regular expressions and returns the first match per file. Definition lookup uses exact source spelling for top-level declarations and their direct methods in Hy, Articoder and Python. Both read regular UTF-8 text files within the project’s pinned source grant.
+
+A checked program can read a location directly. With a known match, this expression returns five lines from its definition. A search with no matches returns an empty list.
+
+```lisp
+(source (car (xref-find-definitions "publish-review")) 5)
+```
+
 ## Read process output in a checked strategy
 
 Project strategies bind `process-lines` to the run's pinned checkout. They also provide `len` as an alias for `length` and `first` as an alias for `car`. `count` is an alias for `length` that takes exactly one list argument, as in `(count files)`. The same bindings are available to standalone checked programs through `(process-bindings checkout)` from `process_lines.hy`:
@@ -119,3 +136,34 @@ Add `--ci-workers 4` to split independent test modules across four isolated proc
 Add `--share-baselines` when several coders in one invocation start from the same repository and commit. Coders checking the same ordered modules with the same worker count join an active baseline or reuse its passing result. Each checkout must still be clean at the pinned commit. The report records `baseline_disposition` as `executed`, `joined` or `reused`. Failed checks can be retried. Edited candidates always run their own acceptance and regression checks. The shared results expire when the invocation ends.
 
 A single-module CI run has a 60-second deadline. A multi-module suite receives eight seconds per module, bounded between 180 and 600 seconds. The runner enforces the same test and isolation requirements at each size.
+
+## Navigate a project turn
+
+A planner can search an explicitly pinned document, including large feedback files. `occur` returns up to 24 matching lines in document order, using a case-insensitive extended regexp. Both the model turn and checked project strategies accept the following expression.
+
+```lisp
+(source (car (occur "prefix caching" (document "FEEDBACK.md"))) 5)
+```
+
+Use `(occur ...)` alone to inspect the matching locations. An empty list means the document has no matches. A missing document produces an error. Model navigation shares the four-excerpt allowance with `context-read`.
+
+In a repair turn, `(next-error failure)` returns the innermost traceback frame with a readable, selected source location. `(source (next-error failure 1) 3)` follows the next such frame. A checked strategy can pass a diagnostic string or a CI result containing a `log`. Frame numbers start at zero. The location refers to source at the pin, so a line in a failed candidate may have moved.
+
+`(apropos "review")` lists matching callable grants. `(describe-function "obtain-review!")` returns the bound function’s arguments and a Lisp usage example. Both forms work inside checked project strategies. The model can issue each once per stage response.
+
+Edit requests display `(edit-budget :remaining 12)` for a fresh proposal. On a retry, `:amend-remaining` shows how many further changes fit on top of the failed candidate. An explicit document grant also applies when project search encounters that file.
+
+## Replay one turn
+
+In Hy tests, `project_fixture.recorded-turn` runs a single harness turn with scripted provider replies. It returns the parsed answer and the ordered prompts, so a test can inspect exactly what the coder saw.
+
+```hy
+(import project_fixture [recorded-turn])
+
+(setv [answer prompts]
+  (recorded-turn "test"
+    ['(context-read "sources" "value.hy" 1 1) '(done)]
+    "Return (done)." {"sources" {"value.hy" "(defn value [] 7)"}}))
+```
+
+While a project run is active, a subscription timeout retries the exact rendered request once. Each attempt must obtain its own call, token and wall-time allowance. The report records both attempts and links the retry to the first journal entry. Completed board deliveries and baseline checks are outside this retry. A second timeout ends the request.

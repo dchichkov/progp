@@ -7,6 +7,10 @@ import tempfile
 from activity import record_codex_event, transport_event
 
 
+class SubscriptionTimeout(RuntimeError):
+    """A text-only request ended without a completed reply."""
+
+
 def codex_events(output):
     events = []
     for line in output.splitlines():
@@ -59,7 +63,7 @@ def subscription_client(*, prompt_limit=4096):
         except subprocess.TimeoutExpired as error:
             codex_events(error.stdout or "")
             transport_event("codex.timeout", seconds=error.timeout)
-            raise RuntimeError(f"Codex subscription request timed out after {error.timeout}s.") from error
+            raise SubscriptionTimeout(f"Codex subscription request timed out after {error.timeout}s.") from error
         except OSError as error:
             raise RuntimeError(f"Codex subscription request failed: {error}") from error
 

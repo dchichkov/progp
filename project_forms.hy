@@ -248,19 +248,23 @@
   (setv (get pending name) result)
   name)
 
+(setv max-edit-changes 12)
+
+(defn remaining-edits [parents]
+  (- max-edit-changes (sum (gfor parent parents (- (len parent) 1)))))
+
 (defn edits [form root selected test-name * [allow-tests False] [prior None] [history None]]
   (setv parents (if (is history None) (if (is prior None) [] [prior]) history)
         chain (if (_tagged form 'amend) [#* parents form] [form]))
   (when (and (_tagged form 'amend) (not (_tagged (get chain 0) 'edits)))
     (raise (ValueError "An amendment requires a preceding CI-failed edit.")))
   (for [[stage item] (enumerate chain)]
-    (when (not (and (_tagged item (if stage 'amend 'edits)) (<= 2 (len item) 13)))
-      (raise (ValueError (if stage "Expected (amend change ...) with one to twelve changes."
-                                  "Expected (edits change ...) with one to twelve changes.")))))
+    (when (not (and (_tagged item (if stage 'amend 'edits)) (<= 1 (- (len item) 1) max-edit-changes)))
+      (raise (ValueError (let [head (if stage "amend" "edits")] f"Expected ({head} change ...) with 1–{max-edit-changes} changes.")))))
   (setv entries (lfor [stage item] (enumerate chain) change (cut item 1 None) #(stage change))
         pending {} structural (set) created {})
-  (when (> (len entries) 12)
-    (raise (ValueError "A candidate may contain at most twelve changes across edits and amend.")))
+  (when (< (remaining-edits chain) 0)
+    (raise (ValueError f"A candidate may contain at most {max-edit-changes} changes across edits and amend.")))
   (for [[stage change] entries]
     (when (_tagged change 'edit-form)
       (.add structural (_edit-form change root selected pending test-name))
