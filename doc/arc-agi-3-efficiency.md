@@ -1,8 +1,37 @@
 # ARC efficiency experiment
 
-## Results through training round 8
+## Results through training round 12
 
-On December 8, 2026, Articoder evolved five confirmed policies from the starting revision `4b3ab785`. The most recent, `04594638`, cleared the second level of `vc33` on move 10 in both training and fresh confirmation. Its parent cleared one level on the training draw and reached the second level on move 47 in confirmation. Both policies used the same limits. All four other confirmation games retained their previous wins and levels.
+Articoder promoted eight revisions over twelve rounds. The latest, `374f6d92`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. It reached the same levels on the same moves as its parent, using fewer checked instructions on all five games. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 18 held-out game trials passed independent replay.
+
+In round 11, Articoder revised the maze tile classifier. On `ls20` it reached the same confirmed level on move 13 using 390,710 instructions, down from 433,397. In round 12 it used `in-region` to detect changes in the playfield. Its five confirmation games used 5,307,620 instructions in total through their respective last clears, compared with 5,314,278 for the parent.
+
+### Training costs by round
+
+The first twelve rounds charged 8,000,225 input tokens and 171,729 output tokens across 142 trainer calls and 181 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
+
+| Round | Trainer calls | Worker calls | Input tokens | Output tokens | Trials | Trial SDK steps | Promoted levels in confirmation |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 18 | 7 | 967,495 | 12,527 | 30 | 9,120 | — |
+| 2 | 16 | 12 | 956,610 | 19,416 | 30 | 10,206 | — |
+| 3 | 20 | 8 | 996,792 | 15,886 | 20 | 6,491 | — |
+| 4 | 1 | 18 | 229,514 | 10,254 | 20 | 6,624 | 12/37 |
+| 5 | 2 | 18 | 307,862 | 11,074 | 20 | 6,596 | 12/37 |
+| 6 | 7 | 17 | 556,853 | 12,894 | 25 | 7,582 | 11/37 |
+| 7 | 19 | 18 | 892,262 | 15,907 | 20 | 6,580 | 12/37 |
+| 8 | 21 | 25 | 991,979 | 23,770 | 25 | 7,303 | 12/37 |
+| 9 | 1 | 16 | 212,551 | 9,842 | 20 | 6,064 | 12/37 |
+| 10 | 22 | 8 | 956,785 | 13,603 | 10 | 3,036 | — |
+| 11 | 4 | 17 | 330,632 | 12,181 | 20 | 6,400 | 12/37 |
+| 12 | 11 | 17 | 600,890 | 14,375 | 30 | 10,172 | 12/37 |
+
+Trial SDK steps include live moves, probe moves, replayed prefixes and independent verification. For rounds 1–7 the total combines recorded moves and probes with the replay lengths of verified episodes. From round 8 the runner counts the SDK operations directly. Training diagnostics and held-out evaluations have separate receipts. A dash indicates that the round retained its incumbent.
+
+The five-game replay benchmark also tested concurrent scheduling with an artificial 1.5-second delay for each of its nine recorded worker replies. Across two runs per setting, median elapsed time fell from 20.61 seconds with one game at a time to 12.33 seconds with five concurrent games. Complete game receipts, including moves, worker requests, frames and fuel, matched. On live runs, the first round with concurrent games reached its first trainer request in 97.9 seconds. The previous three rounds took 132.8–144.5 seconds with fresh model replies.
+
+## The second level of `vc33`
+
+In round 8, revision `04594638` cleared the second level of `vc33` on move 10 in both training and fresh confirmation. Its parent cleared one level on the training draw and reached the second level on move 47 in confirmation. Both policies used the same limits. All four other confirmation games retained their previous wins and levels.
 
 | Cost to the second `vc33` clear on the confirmation draw | Parent `ca092e6a` | New policy `04594638` |
 | --- | ---: | ---: |
