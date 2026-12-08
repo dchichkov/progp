@@ -43,6 +43,7 @@ REQUEST_OUTPUT_RESERVATION = 4096
 TRAINER_REQUEST_TIMEOUT = 180
 HISTORY_WORKER_SOURCE_LIMIT = 8000
 TRAINING_INSPECTION_HISTORY_LIMIT = 4
+TRAINING_ANALYSIS_FRAME_LIMIT = 32
 WORKER_ROLE_LIMIT = 60
 WORKER_TASK_LIMIT = 4096
 DELEGATION_LIMITS = (
@@ -591,14 +592,19 @@ class Trainer:
         return challenger
 
     def inspect_training(self, form, recordings):
-        if len(form) != 5 or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
-            raise ValueError('Expected (inspect-training "revision" "game" seed action-or-vector).')
-        _, revision, game, seed, requested = form
+        if len(form) not in (5, 6) or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
+            raise ValueError('Expected (inspect-training "revision" "game" seed action-or-vector [program]).')
+        _, revision, game, seed, requested = form[:5]
+        analyzer = None
+        limit = TRAINING_INSPECTION_HISTORY_LIMIT
+        if len(form) == 6:
+            analyzer = compile_prog(form[5], capabilities(), fuel=65536)
+            if len(analyzer.form[2]) != 1:
+                raise ValueError("A training analysis program takes one vector of samples.")
+            limit = TRAINING_ANALYSIS_FRAME_LIMIT
         actions = requested if isinstance(requested, List) else [requested]
-        if not 1 <= len(actions) <= TRAINING_INSPECTION_HISTORY_LIMIT or not all(
-            isinstance(action, Integer) for action in actions
-        ):
-            raise ValueError(f"Request one to {TRAINING_INSPECTION_HISTORY_LIMIT} training action numbers.")
+        if not 1 <= len(actions) <= limit or not all(isinstance(action, Integer) for action in actions):
+            raise ValueError(f"Request one to {limit} training action numbers.")
         actions = list(dict.fromkeys(map(int, actions)))
         task = (str(game), int(seed))
         trial = recordings.get((str(revision), task))
@@ -612,15 +618,24 @@ class Trainer:
 
         def observe(action, frame):
             if action in requested_actions:
-                views[action] = compact_view(frame)
+                views[action] = frame if analyzer is not None else compact_view(frame)
 
         frame = self.player.replay(task, trial["game_id"], trial["initial"], trace[:max(actions)], observe)
         if frame is None:
             raise ValueError("The recorded training observations could not be reproduced.")
-        return [{
+        samples = [{
             "revision": trial["revision"], "task": trial["task"], "action_number": action,
             "move": trace[action - 1]["move"] if action else None, "view": views[action],
         } for action in actions]
+        if analyzer is None:
+            return samples
+        try:
+            result = analyzer(samples)
+            memory_size(result, budget=2048)
+        except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
+            raise ValueError(f"Training analysis failed: {error}") from error
+        return [{"revision": trial["revision"], "task": trial["task"], "action_numbers": actions,
+                 "analysis": str(analyzer.form[1]), "result": result}]
 
     def effect(self, pending, comparison=None, evaluated=None):
         request = pending.request
@@ -837,6 +852,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
             'action-number) and read the result in the next prompt. Use "incumbent" or a listed challenger '
             'revision, a recorded training seed, and action number 0 for the initial view. '
             f"Supply a vector such as [29 30] to compare up to {TRAINING_INSPECTION_HISTORY_LIMIT} steps from one replay. "
+            "To measure a trace locally, append (defprog measurement [samples] ...) to inspect-training. "
+            f"Select up to {TRAINING_ANALYSIS_FRAME_LIMIT} steps. Each sample has action_number, move and view; "
+            "its view contains the public grid. Your pure checked program can use points, pixel-changes, map "
+            "and the other data operations. It returns one small plain-data result under its chosen program name. "
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "

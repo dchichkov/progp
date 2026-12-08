@@ -219,7 +219,7 @@ class ArcSelfPlayTests(TestCase):
                 self.assertFalse(trainer.better([worse[0], policies[1]], policies))
 
     def test_articoder_can_inspect_recorded_training_actions_only(self):
-        budget = ArcModelBudget(100_000, 40_000)
+        budget = ArcModelBudget(120_000, 40_000)
         rejected = None
         attempts = count()
 
@@ -253,6 +253,18 @@ class ArcSelfPlayTests(TestCase):
                 case 6:
                     self.assertIn("No matching training episode", previous["error"])
                     self.assertEqual([entry["action_number"] for entry in previous["inspections"]], [1, 0])
+                    source = (f'(inspect-training "{rejected}" "seen" 0 [0 1] '
+                              '(defprog scores [samples] (map (fn [s] [(get s "move") '
+                              '(get (get s "view") "levels") (len (get (get s "view") "grid"))]) samples)))')
+                case 7:
+                    record = previous["inspections"][-1]
+                    self.assertEqual(record["analysis"], "scores")
+                    self.assertEqual(record["result"], [[None, 0, 1], [[6, 1, 0], 1, 1]])
+                    self.assertEqual(record["action_numbers"], [0, 1])
+                    source = f'(inspect-training "{rejected}" "seen" 0 0 (defprog bad [samples] (get samples 9)))'
+                case 8:
+                    self.assertIn("Training analysis failed", previous["error"])
+                    self.assertEqual(previous["inspections"][-1]["analysis"], "scores")
                     source = ADAPTIVE
                 case _:
                     self.fail("Unexpected extra proposal")
@@ -265,7 +277,7 @@ class ArcSelfPlayTests(TestCase):
             trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
             result = trainer.run(1, budget)
             self.assertEqual(trainer.space.load(result["active_revision"]).form, read_prog(ADAPTIVE))
-        self.assertEqual(next(attempts), 7)
+        self.assertEqual(next(attempts), 9)
         self.assertEqual(result["trials"], 8)
 
     def test_verified_level_gain_can_justify_a_worker_tradeoff(self):
