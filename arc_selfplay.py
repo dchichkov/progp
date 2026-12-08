@@ -16,7 +16,7 @@ import hy
 from hy.models import Expression, Integer, Keyword, List, String, Symbol
 from arc_sdk import DEFAULT_CACHE, SDKWorlds
 from audit import Journal, model_call
-from coder_context import estimate
+from coder_context import estimate, usage as provider_usage
 from inference import standard
 from prog_eval import FuelExhausted, compile_prog, fuel_left, read_form, read_prog
 from prog_live import drive_requests, run_requests
@@ -74,6 +74,7 @@ class ArcModelBudget:
         self.input = RunBudget(input_tokens, None)
         self.output = RunBudget(output_tokens, None)
         self.input_overhead = {}
+        self.by_actor = {}
         self.lock = Lock()
 
     def begin_round(self):
@@ -83,6 +84,7 @@ class ArcModelBudget:
             input_tokens, output_tokens = self.limits
             self.input = RunBudget(input_tokens, None)
             self.output = RunBudget(output_tokens, None)
+            self.by_actor.clear()
 
     def call(self, provider, prompt, actor, stage):
         prompt_tokens = estimate(len(prompt.encode()))
@@ -97,11 +99,15 @@ class ArcModelBudget:
                     )
             self.input.reserve(input_hold)
             self.output.reserve(output_hold)
+            totals = self.by_actor.setdefault(actor, Counter())
+            totals["calls"] += 1
 
         usage = {}
+        failed = True
         try:
             reply = model_call(provider, standard, prompt, actor, stage)
             usage = reply.get("usage") or {}
+            failed = "error" in reply
             return reply
         finally:
             with self.lock:
@@ -111,10 +117,26 @@ class ArcModelBudget:
                                                      input_tokens - prompt_tokens)
                 self.input.settle(input_hold, {"input_tokens": input_tokens, "output_tokens": 0})
                 self.output.settle(output_hold, {"input_tokens": 0, "output_tokens": usage.get("output_tokens")})
+                if failed:
+                    totals["failed_calls"] += 1
+                for kind, hold in (("input", input_hold), ("output", output_hold)):
+                    amount = usage.get(kind + "_tokens")
+                    if type(amount) is int:
+                        totals[kind + "_tokens"] += amount
+                    else:
+                        totals["estimated_" + kind + "_tokens"] += hold
+                cached = provider_usage({"usage": usage})["cached_input"]
+                if type(cached) is int and type(input_tokens) is int and 0 <= cached <= input_tokens:
+                    totals["cached_input_tokens"] += cached
+                    totals["calls_with_cache_usage"] += 1
 
     def report(self):
         with self.lock:
             return {"input": self.input.snapshot(), "output": self.output.snapshot()}
+
+    def usage_by_actor(self):
+        with self.lock:
+            return {actor: dict(totals) for actor, totals in self.by_actor.items()}
 
 
 def integer_op(operation):
@@ -436,6 +458,8 @@ class Player:
         running_workers = set()
         probe_steps = 0
         probe_sdk_calls = 0
+        probe_resets = 0
+        live_steps = 0
         skills = {}
 
         def policy_view():
@@ -506,12 +530,13 @@ class Player:
             return programs + [None] * (len(tasks) - len(assigned))
 
         def probe(moves):
-            nonlocal probe_steps, probe_sdk_calls
+            nonlocal probe_steps, probe_sdk_calls, probe_resets
             if type(moves) is not list or len(moves) > self.probe_limit - probe_steps:
                 raise ValueError("Probe exceeds the remaining trial action allowance")
             if not moves:
                 return []
             branch = self.worlds(task)
+            probe_resets += 1
             branch_frame = branch.reset()
             if branch.game_id != session.game_id or fingerprint(branch_frame) != initial:
                 return None
@@ -555,7 +580,7 @@ class Player:
                 running_workers.remove(worker)
 
         def advance(pending):
-            nonlocal frame, fuel_remaining, peak_decision
+            nonlocal frame, fuel_remaining, peak_decision, live_steps
             request = pending.request
             if request.name == "delegate":
                 return pending.resume(delegate(*request.args))
@@ -570,6 +595,7 @@ class Player:
             decision, remaining = request.args
             move = check_decision(decision, frame)
             previous = frame
+            live_steps += 1
             frame = session.step(move)
             cost = fuel_remaining - remaining
             fuel_remaining = remaining
@@ -590,7 +616,8 @@ class Player:
         except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as exc:
             error = str(exc)
         samples["final"] = compact_view(frame)
-        verified = error is None and self.verify(task, session.game_id, initial, trace)
+        verification = Counter()
+        verified = error is None and self.verify(task, session.game_id, initial, trace, verification)
         levels = max(progress, default=frame["levels"])
         won = frame["state"] == "WIN" and frame["levels"] == frame["total"]
         clear_step = progress.get(levels)
@@ -601,17 +628,21 @@ class Player:
             "verified": verified, "error": error, "workers": worker_calls, "worker_limit": self.worker_limit,
             "instructions_to_progress": sum(event["fuel"] for event in trace[:clear_step]) if clear_step else None,
             "probe_steps": probe_steps, "probe_sdk_calls": probe_sdk_calls,
+            "sdk_calls": {"live_resets": 1, "live_steps": live_steps, "probe_resets": probe_resets,
+                          "probe_replay_steps": probe_sdk_calls - probe_steps, "probe_steps": probe_steps,
+                          "verification_resets": verification["resets"],
+                          "verification_steps": verification["replay_steps"]},
             "fuel": {"limit": self.fuel, "remaining_after_last_move": fuel_remaining, "peak_decision": peak_decision},
             "quality": [int(won), levels, -progress.get(levels, 0),
                         -probe_sdk_calls if levels else 0, -len(worker_calls) if levels else 0],
             "observations": samples,
         }
 
-    def verify(self, task, game_id, initial, trace):
-        return self.replay(task, game_id, initial, trace) is not None
+    def verify(self, task, game_id, initial, trace, usage=None):
+        return self.replay(task, game_id, initial, trace, usage=usage) is not None
 
-    def replay(self, task, game_id, initial, trace, observe=None):
-        state = self.replay_session(task, game_id, initial, trace, observe)
+    def replay(self, task, game_id, initial, trace, observe=None, usage=None):
+        state = self.replay_session(task, game_id, initial, trace, observe, usage)
         return state[1] if state else None
 
     def replay_session(self, task, game_id, initial, trace, observe=None, usage=None):
@@ -650,6 +681,7 @@ class Trainer:
         draft = program("arc-propose", {"need": need, "better?": self.better})
         self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft}, fuel=EVOLVE_FUEL)
         self.trials = 0
+        self.trial_sdk_calls = Counter()
         self.inspection_sdk = Counter()
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
@@ -692,6 +724,7 @@ class Trainer:
                     (stage, revision.id, json.dumps(trial, separators=(",", ":"))),
                 )
             self.trials += 1
+            self.trial_sdk_calls.update(trial["sdk_calls"])
             trials.append(trial)
         return trials
 
@@ -972,6 +1005,7 @@ class Trainer:
             previous = active.id
             stopped = None
             before_inspection = self.inspection_sdk.copy()
+            before_trials = self.trial_sdk_calls.copy()
             try:
                 comparison = {}
                 evaluated = {}
@@ -982,12 +1016,14 @@ class Trainer:
                 active = self.space.active(ROUTE, POLICY)
             report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
             report["inspection_sdk"] = dict(self.inspection_sdk - before_inspection)
+            report["trial_sdk_calls"] = dict(self.trial_sdk_calls - before_trials)
             if budget is not None:
                 report["model_budget"] = budget.report()
+                report["model_usage"] = budget.usage_by_actor()
             round_reports.append(report)
         return {
             "initial_revision": incumbent.id, "active_revision": active.id,
-            "lineage": self.space.history(active), "trials": self.trials,
+            "lineage": self.space.history(active), "trials": self.trials, "trial_sdk_calls": dict(self.trial_sdk_calls),
             "training_games": sorted({game for game, _ in self.training}),
             "worker_limit": self.player.worker_limit,
             "stopped": stopped,
@@ -1157,10 +1193,14 @@ def evaluate_saved(path, player, revisions, seeds):
             raise ValueError("Validation accepts revisions from the active player's lineage")
         games = [(game, seed) for game in VALIDATION for seed in seeds]
         reports = []
+        sdk_calls = Counter()
         for revision in selected:
             pinned = space.load(revision)
-            reports.append({"revision": revision, "trials": [player.trial(pinned, task) for task in games]})
-        return {"validation_games": list(VALIDATION), "revisions": reports}
+            trials = [player.trial(pinned, task) for task in games]
+            for trial in trials:
+                sdk_calls.update(trial["sdk_calls"])
+            reports.append({"revision": revision, "trials": trials})
+        return {"validation_games": list(VALIDATION), "revisions": reports, "trial_sdk_calls": dict(sdk_calls)}
 
 
 def argument_parser():
@@ -1208,6 +1248,7 @@ def main():
         else:
             result = evaluate_saved(args.state, player, args.revision, args.seed or [2])
     result["model_budget"] = budget.report()
+    result["model_usage"] = budget.usage_by_actor()
     print(json.dumps(result, indent=2))
     return 0
 

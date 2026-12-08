@@ -127,6 +127,25 @@ class ArcSelfPlayTests(TestCase):
         self.assertEqual(report["input"]["tokens-charged"], 14000)
         self.assertEqual(report["output"]["tokens-charged"], 2000)
         self.assertTrue(all(entry["tokens-reserved"] == 0 for entry in report.values()))
+        self.assertEqual(budget.usage_by_actor(),
+                         {"arc-trainer": {"calls": 1, "input_tokens": 14000, "output_tokens": 2000}})
+
+    def test_partial_worker_usage_and_cache_coverage_are_reported_per_actor(self):
+        budget = ArcModelBudget(100_000, 16_000)
+        trainer = {"usage": {"input_tokens": 18000, "input_tokens_details": {"cached_tokens": 13000}, "output_tokens": 700}}
+        worker = {"error": "No source", "usage": {"output_tokens": 310}}
+        budget.call(lambda *_: trainer, "propose", "arc-trainer", "arc-policy")
+        budget.call(lambda *_: worker, "move", "arc-worker", "arc-worker")
+        usage = budget.usage_by_actor()
+        actual, partial = usage["arc-trainer"], usage["arc-worker"]
+        self.assertEqual((actual["cached_input_tokens"], actual["calls_with_cache_usage"]), (13000, 1))
+        self.assertEqual((partial["calls"], partial["failed_calls"], partial["output_tokens"]), (1, 1, 310))
+        self.assertNotIn("input_tokens", partial)
+        charged = budget.report()["input"]["tokens-charged"]
+        self.assertEqual(actual["input_tokens"] + partial["estimated_input_tokens"], charged)
+        budget.begin_round()
+        self.assertEqual(budget.usage_by_actor(), {})
+        self.assertEqual(partial["failed_calls"], 1)
 
     def test_input_reservations_learn_from_measured_provider_usage(self):
         budget = ArcModelBudget(116_348, 100_000)
@@ -165,6 +184,7 @@ class ArcSelfPlayTests(TestCase):
         for report in (first, second):
             self.assertEqual(report["model_budget"]["input"]["tokens-charged"], 26000)
             self.assertEqual(report["model_budget"]["output"]["tokens-charged"], 2500)
+            self.assertEqual(report["model_usage"]["arc-trainer"]["calls"], 1)
 
     def test_proposal_timeout_consumes_an_attempt_and_retries_in_the_same_round(self):
         budget = ArcModelBudget(100_000, 12_000)
@@ -738,6 +758,9 @@ class ArcSelfPlayTests(TestCase):
                 self.assertEqual(receipt["steps"], 1)
                 self.assertEqual(receipt["probe_steps"], 1)
                 self.assertEqual(receipt["probe_sdk_calls"], 1)
+                self.assertEqual(receipt["sdk_calls"],
+                                 {"live_resets": 1, "live_steps": 1, "probe_resets": 1, "probe_replay_steps": 0,
+                                  "probe_steps": 1, "verification_resets": 1, "verification_steps": 1})
                 self.assertEqual(len(sessions), 3)
                 self.assertCountEqual([assignment[1:] for assignment in assignments], [
                     ("marker", "Read the marker", []), ("backup", long_task, []),

@@ -41,6 +41,12 @@ Use `validate --revision ID` to replay a saved harness. Repeat `--revision` or `
 
 `--input-tokens` and `--output-tokens` set the shared model allowances per evolution round. Each round starts with 1 million input tokens and 100,000 output tokens by default. Proposals, repairs, and delegated workers across all five training games and their confirmation episodes draw from that round's allowance. The next requested round gets a fresh allowance even if the current round runs out. A validation invocation uses a separate allowance across its selected revisions and seeds. The host reserves estimated usage before dispatch and settles each reservation with the Codex usage receipt. In-flight calls can exceed their estimates. The training report includes a budget entry for each round and shows the last round's budget at the top level. The store contains checked harness lineage, activation receipts, and training trials. Save validation reports separately as JSON for independent monitoring.
 
+## Read the run reports
+
+Training and validation JSON reports include `model_usage` by actor. `calls` counts model requests admitted to the provider. Reused worker replies consume no new call. Token fields give the provider's reported input, output, and cached input. If a receipt omits a token count, the reservation charged for that side appears under `estimated_input_tokens` or `estimated_output_tokens`. `calls_with_cache_usage` counts calls reporting valid cache data.
+
+Each trial's `sdk_calls` counts resets and steps for live play, probe paths and their replayed prefixes, and independent verification. `trial_sdk_calls` sums these across the report or round. Diagnostic training inspections are accounted for separately under `inspection_sdk`.
+
 ## Reproduce engine timings
 
 With the pinned SDK and the five training games cached locally, run:
