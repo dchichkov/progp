@@ -577,6 +577,12 @@ def analyze_samples(analyzer, samples):
     return {"analysis": str(analyzer.form[1]), "result": result}
 
 
+def diagnostic_score(trial):
+    fields = ("state", "verified", "error", "levels", "total", "steps", "progress_steps",
+              "instructions_to_progress", "sdk_calls")
+    return {key: trial[key] for key in fields if key in trial} | {"worker_count": len(trial["workers"])}
+
+
 def trace_difference(incumbent, challenger):
     for index, (before, after) in enumerate(zip(incumbent, challenger)):
         if before["move"] != after["move"] or before["frame"] != after["frame"]:
@@ -626,7 +632,7 @@ class Player:
                 for future in futures:
                     future.cancel()
 
-    def trial(self, revision, task, worker_replies=None):
+    def trial(self, revision, task, worker_replies=None, *, replay_only=False):
         session = self.worlds(task)
         frame = session.reset()
         initial = fingerprint(frame)
@@ -665,30 +671,32 @@ class Player:
                 if type(objective) is not str or not 1 <= len(objective) <= WORKER_TASK_LIMIT:
                     raise ValueError(f"Delegation task must be a string of 1 to {WORKER_TASK_LIMIT} characters")
                 memory_size(evidence)
-            allowed = self.worker_limit - len(worker_calls) if self.worker else 0
+            allowed = self.worker_limit - len(worker_calls) if self.worker or replay_only else 0
             assigned = tasks[:allowed]
             view = compact_view(frame)
 
             def reply_slot(task):
-                if worker_replies is None:
-                    return None
-                request = json.dumps([view, task], separators=(",", ":"))
+                encoded = json.dumps([view, task], separators=(",", ":")).encode()
+                digest = sha256(encoded).hexdigest()
                 # Duplicate requests still draw independent replies within an episode.
-                index = request_counts.get(request, 0)
-                request_counts[request] = index + 1
-                return request, index
+                index = request_counts.get(digest, 0)
+                request_counts[digest] = index + 1
+                return digest, index
 
             def do_work(assignment):
                 slot, task = assignment
-                if slot is not None and slot in worker_replies:
+                if worker_replies is not None and slot in worker_replies:
                     return worker_replies[slot], True
                 return attempt(lambda work: self.worker(view, *work), task), False
 
             programs = []
             slots = [reply_slot(task) for task in assigned]
-            for slot, (result, reused) in zip(slots, pmap(do_work, zip(slots, assigned))):
-                role, objective, _ = result["value"]
-                receipt = {"step": len(trace), "role": role, "task": objective}
+            if replay_only and slots and (worker_replies is None or any(slot not in worker_replies for slot in slots)):
+                raise ValueError(f"No recorded reply for this worker request after {len(trace)} moves.")
+            results = pmap(do_work, zip(slots, assigned))
+            for (role, objective, _), slot, (result, reused) in zip(assigned, slots, results):
+                receipt = {"step": len(trace), "role": role, "task": objective,
+                           "request_sha256": slot[0], "request_index": slot[1]}
                 worker_calls.append(receipt)
                 try:
                     if result["error"] is not None:
@@ -700,8 +708,8 @@ class Player:
                     if "error" in reply:
                         raise ValueError(reply["error"])
                     receipt["source"] = reply["source"]
-                    if slot is not None and not reused:
-                        worker_replies[slot] = result
+                    if worker_replies is not None and not reused:
+                        worker_replies[slot] = {"result": reply, "error": None}
                     form = read_prog(reply["source"])
                     if str(form[1]) != "arc-worker" or tuple(map(str, form[2])) != POLICY_SIGNATURE:
                         raise ValueError("Expected (defprog arc-worker [view memory] ...)")
@@ -884,6 +892,7 @@ class Trainer:
         self.evolution_effects = Counter()
         self.inspection_sdk = Counter()
         self.palette_sdk = Counter()
+        self.worker_limit_sdk = Counter()
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
         self.suite = "arc-train/" + sha256(config.encode()).hexdigest()
@@ -918,6 +927,11 @@ class Trainer:
                 "proposal INTEGER NOT NULL REFERENCES arc_proposals(id), branch INTEGER NOT NULL, "
                 "revision TEXT NOT NULL, game TEXT NOT NULL, seed INTEGER NOT NULL, game_id TEXT NOT NULL, "
                 "initial TEXT NOT NULL, trace TEXT NOT NULL, PRIMARY KEY(proposal,branch))"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS arc_worker_limit_trials ("
+                "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), baseline_trace TEXT NOT NULL, "
+                "alternate TEXT NOT NULL)"
             )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS arc_palette_trials ("
@@ -989,6 +1003,37 @@ class Trainer:
                 raise ValueError(f"Training edit {index}: {error}") from error
         return self.space.commit(source, incumbent)
 
+    def compare_workers(self, form, recordings):
+        if (len(form) != 5 or not all(isinstance(arg, String) for arg in form[1:3])
+                or not all(isinstance(arg, Integer) for arg in form[3:])):
+            raise ValueError('Use (test-workers "revision" "game" seed worker-limit).')
+        _, revision, game, seed, limit = form
+        task = str(game), int(seed)
+        baseline = recordings.get((str(revision), task))
+        if baseline is None or not baseline["verified"]:
+            raise ValueError("Choose an independently verified training episode in the current proposal context.")
+        if not 0 <= limit <= baseline.get("worker_limit", self.player.worker_limit):
+            raise ValueError("Choose a worker limit between zero and the recorded episode allowance.")
+        replies = {}
+        for worker in baseline["workers"]:
+            if "request_sha256" in worker:
+                reply = ({"source": worker["source"]} if "source" in worker else {"error": worker["error"]})
+                replies[worker["request_sha256"], worker["request_index"]] = {"result": reply, "error": None}
+        player = Player(self.player.worlds, self.player.steps, worker_limit=int(limit),
+                        probe_limit=self.player.probe_limit, fuel=self.player.fuel)
+        alternate = player.trial(self.recent_revision(baseline["revision"]), task, replies, replay_only=True)
+        self.worker_limit_sdk.update(alternate["sdk_calls"])
+        matched = alternate["game_id"] == baseline["game_id"] and alternate["initial"] == baseline["initial"]
+        summary = {"task": list(task), "revision": baseline["revision"], "worker_limit": int(limit),
+                   "recorded": diagnostic_score(baseline)}
+        if matched and alternate["verified"]:
+            summary["alternate"] = diagnostic_score(alternate)
+        elif matched:
+            summary["unavailable"] = alternate["error"] or "The training trace could not be verified."
+        else:
+            summary["unavailable"] = "The recorded training game version or starting layout changed."
+        return [summary], (fingerprint(baseline["trace"]), alternate)
+
     def compare_palette(self, form, recordings):
         if len(form) != 7 or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
             raise ValueError('Use (test-palette "revision" "game" seed [16 colors] steps workers).')
@@ -1015,12 +1060,10 @@ class Trainer:
             trial = player.trial(policy, task, replies)
             trials.append(trial)
             self.palette_sdk.update(trial["sdk_calls"])
-        fields = ("state", "verified", "error", "levels", "total", "steps", "progress_steps",
-                  "instructions_to_progress", "sdk_calls")
         summary = {"task": list(task), "revision": policy.id, "palette": palette,
                    "step_limit": int(moves), "worker_limit": int(workers)}
         for label, trial in zip(("control", "recolored"), trials):
-            summary[label] = {key: trial[key] for key in fields} | {"worker_count": len(trial["workers"])}
+            summary[label] = diagnostic_score(trial)
         return [summary], (palette, *trials)
 
     def inspect_training(self, form, recordings, usage=None, branches=None):
@@ -1205,6 +1248,7 @@ class Trainer:
         requested = []
         branches = []
         palette_trials = None
+        worker_trial = None
         show_challenger = None
         note = None
         usage = Counter()
@@ -1249,6 +1293,8 @@ class Trainer:
                     show_challenger = str(form[1])
                 elif isinstance(form, Expression) and form and form[0] in (Symbol("inspect-training"), Symbol("probe-training")):
                     requested = self.inspect_training(form, recordings, usage, branches)
+                elif isinstance(form, Expression) and form and form[0] == Symbol("test-workers"):
+                    requested, worker_trial = self.compare_workers(form, recordings)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-palette"):
                     requested, palette_trials = self.compare_palette(form, recordings)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
@@ -1287,6 +1333,10 @@ class Trainer:
                                     (*handle, *identity, json.dumps(trace, separators=(",", ":"))))
                     continuations.append({"from": handle, "action_number": len(trace)})
                 requested[0]["continuations"] = continuations
+            if worker_trial is not None:
+                baseline_trace, alternate = worker_trial
+                self.db.execute("INSERT INTO arc_worker_limit_trials VALUES (?,?,?)",
+                                (proposal.lastrowid, baseline_trace, json.dumps(alternate, separators=(",", ":"))))
             if palette_trials is not None:
                 self.db.execute("INSERT INTO arc_palette_trials VALUES (?,?,?,?)",
                                 (proposal.lastrowid, *(json.dumps(item, separators=(",", ":")) for item in palette_trials)))
@@ -1320,6 +1370,7 @@ class Trainer:
             stopped = None
             before_inspection = self.inspection_sdk.copy()
             before_palette = self.palette_sdk.copy()
+            before_worker_limit = self.worker_limit_sdk.copy()
             before_trials = self.trial_sdk_calls.copy()
             before_policy = self.policy_effects.copy()
             before_evolution = self.evolution_effects.copy()
@@ -1335,6 +1386,7 @@ class Trainer:
             report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
             report["inspection_sdk"] = dict(self.inspection_sdk - before_inspection)
             report["palette_sdk_calls"] = dict(self.palette_sdk - before_palette)
+            report["worker_limit_sdk_calls"] = dict(self.worker_limit_sdk - before_worker_limit)
             report["trial_sdk_calls"] = dict(self.trial_sdk_calls - before_trials)
             report["policy_effects"] = dict(self.policy_effects - before_policy)
             report["evolution_effects"] = dict(self.evolution_effects - before_evolution)
@@ -1446,6 +1498,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'Pass its from pair [proposal branch] in place of action-number on the same revision, game and seed '
             'to replay and verify that path before testing new moves, up to the episode move limit. '
             'Probes are experiments and do not select a policy. '
+            'Use (test-workers "revision" "game" seed worker-limit) to compare a recorded training episode '
+            'against the same harness with fewer workers. It makes zero new model calls. Exact recorded '
+            'worker requests retain their replies; a missing request makes the comparison unavailable. '
             'To test dependence on color IDs on a recorded training game, use (test-palette "revision" "game" seed '
             '[16 colors] moves workers). Supply a permutation of 0..15. The original and recolored public frames '
             'use the same rules, layout and explicit per-episode move and worker limits. Zero workers isolates '

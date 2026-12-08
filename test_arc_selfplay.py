@@ -51,6 +51,56 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_training_worker_limit_replays_exact_replies_without_live_calls(self):
+        calls = []
+        def work(view, role, objective, evidence):
+            calls.append((role, evidence))
+            return {"source": "(defprog arc-worker [view memory] [6 1 0])"}
+        base = """(defprog arc-policy [view memory]
+          (let [team (delegate [["target" "move" []] ["check" "check move" []]])
+                worker (get team 0)]
+            [(if worker (worker view memory) [6 0 0]) memory]))"""
+        attempts = count()
+        with closing(open_store(":memory:")) as db:
+            task = ("seen", 0)
+            trainer = Trainer(db, Player(worlds, 3, work, 2), [task], [], None)
+            parent = trainer.bootstrap()
+            policy = trainer.space.commit(base, parent)
+            trainer.space.authorize(ROUTE, policy.program, "fixture", lambda _: True)
+            trainer.space.activate(ROUTE, policy, parent.id)
+            def propose(incumbent, evidence, history, previous):
+                match next(attempts):
+                    case 0:
+                        return '(test-workers "incumbent" "seen" 0 1)'
+                    case 1:
+                        score = previous["inspections"][-1]
+                        self.assertEqual((score["recorded"]["levels"], score["alternate"]["levels"]), (1, 1))
+                        self.assertEqual(score["alternate"]["worker_count"], 1)
+                        return f'(test-workers "{policy.id}" "seen" 0 0)'
+                    case _:
+                        score = previous["inspections"][-1]
+                        self.assertEqual((score["alternate"]["levels"], score["alternate"]["worker_count"]), (0, 0))
+                        return "(finish-round)"
+            trainer.propose = propose
+            report = trainer.run(1)
+            self.assertEqual(report["active_revision"], policy.id)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(report["rounds"][0]["worker_limit_sdk_calls"]["verification_steps"], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM arc_worker_limit_trials").fetchone()[0], 2)
+            conditional = trainer.space.commit(base.replace('"move" []', '"move" (get view "workers_left")'), parent)
+            trial = trainer.player.trial(conditional, task)
+            saved = {("incumbent", task): trial}
+            study = read_form('(test-workers "incumbent" "seen" 0 1)')
+            result, (_, alternate) = trainer.compare_workers(study, saved)
+            self.assertIn("No recorded reply", result[0]["unavailable"])
+            self.assertNotIn("alternate", result[0])
+            self.assertFalse(alternate["verified"])
+            self.assertEqual(len(calls), 4)
+            with self.assertRaisesRegex(ValueError, "verified training episode"):
+                trainer.compare_workers(read_form('(test-workers "incumbent" "held" 2 1)'), saved)
+            with self.assertRaisesRegex(ValueError, "recorded episode allowance"):
+                trainer.compare_workers(read_form('(test-workers "incumbent" "seen" 0 3)'), saved)
+
     def test_color_comparisons_are_verified_training_only_and_cannot_promote(self):
         palette = "[0 9 2 3 4 5 6 7 8 1 10 11 12 13 14 15]"
         request = f'(test-palette "incumbent" "seen" 0 {palette} 4 0)'
@@ -843,6 +893,11 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(len(set(sources)), 2)
             self.assertEqual([worker["source"] for worker in challenger[:2]], sources)
             self.assertEqual([worker.get("paired_reply", False) for worker in challenger], [True, True, False])
+            a, b, c = challenger
+            self.assertEqual((a["request_sha256"], a["request_index"]), (b["request_sha256"], 0))
+            self.assertEqual(b["request_index"], 1)
+            self.assertNotEqual(a["request_sha256"], c["request_sha256"])
+            self.assertEqual(c["request_index"], 0)
         self.assertTrue({worker["source"] for worker in receipts[0]}.isdisjoint(
             worker["source"] for worker in receipts[2]
         ))
