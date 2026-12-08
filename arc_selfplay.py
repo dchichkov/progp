@@ -57,7 +57,8 @@ DELEGATION_LIMITS = (
 )
 REGION_OPERATIONS = (
     "(region grid x y width height) returns the pixels inside a rectangle as a flat row-major vector, "
-    "clipped to the public grid. (count-of values item) counts equal items in a vector. "
+    "clipped to the public grid. (in-region records x y width height) keeps the points or pixel changes "
+    "inside that rectangle, preserving coordinates and order. (count-of values item) counts equal items in a vector. "
 )
 POLICY_DATA_CONTRACT = (
     'Arithmetic and comparisons take exactly two operands. (put memory "key" value) returns a new '
@@ -181,12 +182,33 @@ def points(grid, color):
     return [[x, y] for y, row in enumerate(grid) for x, pixel in enumerate(row) if pixel == color]
 
 
+def check_rectangle(x, y, width, height):
+    if any(type(n) is not int for n in (x, y, width, height)) or width < 0 or height < 0:
+        raise ValueError("A region takes integer coordinates and nonnegative dimensions")
+
+
 def region(grid, x, y, width, height):
     check_grid(grid)
-    if any(type(n) is not int for n in (x, y, width, height)) or width < 0 or height < 0:
-        raise ValueError("region takes integer coordinates and nonnegative dimensions")
+    check_rectangle(x, y, width, height)
     left, right = max(0, x), max(0, x + width)
     return [pixel for row in grid[max(0, y):max(0, y + height)] for pixel in row[left:right]]
+
+
+def in_region(records, x, y, width, height):
+    check_rectangle(x, y, width, height)
+    if type(records) is not list or len(records) > 4096:
+        raise ValueError("in-region takes a vector of up to 4096 points or pixel changes")
+    right, bottom = x + width, y + height
+    result = []
+    for record in records:
+        if type(record) not in (list, tuple) or len(record) not in (2, 4):
+            raise ValueError("in-region requires [x y] coordinates or [x y old new] pixel changes")
+        px, py = record[:2]
+        if type(px) is not int or type(py) is not int:
+            raise ValueError("in-region requires integer coordinates")
+        if x <= px < right and y <= py < bottom:
+            result.append(record)
+    return result
 
 
 def bounds(points):
@@ -233,7 +255,7 @@ def capabilities():
         "put": put, "len": len, "contains": operator.contains,
         "map?": lambda value: type(value) is dict, "vector?": lambda value: type(value) is list,
         "append": lambda items, value: [*items, value],
-        "points": points, "region": region, "count-of": list.count,
+        "points": points, "region": region, "in-region": in_region, "count-of": list.count,
         "bounds": bounds, "pixel-changes": pixel_changes,
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],
         "filter": lambda function, values: [x for x in values if function(x)],

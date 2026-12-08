@@ -155,6 +155,15 @@ class ArcSelfPlayTests(TestCase):
         with self.assertRaisesRegex(ValueError, "plain-data"):
             analyze_samples(lambda _: object(), [])
 
+    def test_in_region_retains_coordinates_and_complete_changes(self):
+        run = training_analyzer(read_prog("(defprog select [args] (in-region (get args 0) -1 1 3 2))"), 1)
+        records = [[1, 2, 3, 9], [0, 0], [2, 1], [-1, 1], [0, 3], [1, 2, 3, 9]]
+        self.assertEqual(run([records]), [records[0], records[3], records[5]])
+        self.assertEqual(run([[]]), [])
+        for invalid in ([[1]], [[0, 2, 3]], [[True, 0]], [[0, 1]] * 4097):
+            with self.subTest(invalid=invalid[:1]), self.assertRaises(ValueError):
+                run([invalid])
+
     def test_bounds_accepts_checked_pixel_changes(self):
         form = read_prog('(defprog delta [grids] (bounds (pixel-changes (get grids 0) (get grids 1))))')
         measure = training_analyzer(form, 1)
