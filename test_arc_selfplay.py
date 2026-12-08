@@ -89,7 +89,8 @@ class ArcSelfPlayTests(TestCase):
             report = restarted.run(1)
             self.assertEqual(report["active_revision"], active.id)
             self.assertEqual(captured, [{"level": 1, "action_number": 2, "proposal": 9, "branch": 0,
-                                         "source_revision": active.id}])
+                                         "source_revision": active.id, "first_difference": {
+                                             "action_number": 1, "incumbent_moves": [[2]] * 4, "probe_moves": [[1], [1]]}}])
             self.assertEqual(report["rounds"][0]["probe_progress_sdk_calls"], {"resets": 2, "replay_steps": 5})
             self.assertEqual(db.execute("SELECT count(*) FROM arc_scored_probe_paths").fetchone(), (2,))
             samples = restarted.inspect_training(read_form('(inspect-training "incumbent" "seen" 0 (clear 1 [1 2]))'), recorded)

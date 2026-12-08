@@ -1342,12 +1342,18 @@ class Trainer:
 
     def better_probe_clear(self, trial):
         row = self.db.execute(
-            "SELECT level,steps,proposal,branch,revision FROM arc_probe_clears "
+            "SELECT level,steps,proposal,branch,revision,trace FROM arc_probe_clears "
             "WHERE game=? AND seed=? AND game_id=? AND initial=? AND level>? ORDER BY level DESC LIMIT 1",
             (*trial["task"], trial["game_id"], trial["initial"], trial["levels"]),
         ).fetchone()
         if row:
-            return dict(zip(("level", "action_number", "proposal", "branch", "source_revision"), row))
+            clear = dict(zip(("level", "action_number", "proposal", "branch", "source_revision"), row[:5]))
+            difference = trace_difference(trial["trace"], json.loads(row[5]))
+            if difference:
+                clear["first_difference"] = {"action_number": difference["action_number"],
+                                             "incumbent_moves": difference["incumbent_moves"],
+                                             "probe_moves": difference["challenger_moves"]}
+            return clear
 
     def verify_probe_clears(self, discoveries):
         shortest = {}
@@ -1378,23 +1384,25 @@ class Trainer:
         if trial is None:
             raise ValueError("No matching training episode in the current proposal context.")
         usage = Counter() if usage is None else usage
-        clear = None
+        clear_info = {}
         if isinstance(requested, Expression) and requested and requested[0] == Symbol("clear"):
             if len(requested) != 3 or not isinstance(requested[1], Integer) or not 0 < requested[1] < 2**63:
                 raise ValueError("Use (clear level action-number) or (clear level [action-numbers]).")
             clear, requested = int(requested[1]), requested[2]
             if not isinstance(requested, Integer) and (probing or not isinstance(requested, List)):
                 raise ValueError("Choose an action number on the verified clear path.")
-            row = self.db.execute("SELECT trace FROM arc_probe_clears WHERE game=? AND seed=? AND game_id=? "
+            row = self.db.execute("SELECT revision,trace FROM arc_probe_clears WHERE game=? AND seed=? AND game_id=? "
                                   "AND initial=? AND level=?", (*task, trial["game_id"], trial["initial"], clear)).fetchone()
             if row is None:
                 raise ValueError("No verified practice probe path to that level on this layout.")
-            trial = trial | {"trace": json.loads(row[0])}
+            clear_info = {"clear_path": clear}
+            if row[0] != trial["revision"]:
+                clear_info["position_source_revision"] = row[0]
+            trial = trial | {"trace": json.loads(row[1])}
         if probing:
             results = self.probe_training(trial, requested, form[5], form[6] if len(form) == 7 else None,
                                           usage, branches, discoveries)
-            if clear is not None:
-                results[0]["clear_path"] = clear
+            results[0].update(clear_info)
             return results
         if len(form) == 5 and requested == String("positions"):
             return [{"revision": trial["revision"], "task": trial["task"], "positions": self.training_positions(trial)}]
@@ -1419,17 +1427,12 @@ class Trainer:
             raise ValueError("The recorded training observations could not be reproduced.")
         samples = [{
             "revision": trial["revision"], "task": trial["task"], "action_number": action,
-            "move": trace[action - 1]["move"] if action else None, "view": views[action],
+            "move": trace[action - 1]["move"] if action else None, "view": views[action], **clear_info,
         } for action in actions]
-        if clear is not None:
-            for sample in samples:
-                sample["clear_path"] = clear
         if analyzer is None:
             return samples
         result = analyze_samples(analyzer, samples)
-        if clear is not None:
-            result["clear_path"] = clear
-        return [{"revision": trial["revision"], "task": trial["task"], "action_numbers": actions, **result}]
+        return [{"revision": trial["revision"], "task": trial["task"], "action_numbers": actions, **clear_info, **result}]
 
     def run_probe_program(self, form, identity, trace, usage, branches, discoveries, limit):
         caps = capabilities() | {"try-move": lambda parent, move: need("try-move", parent, move),
@@ -1956,7 +1959,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'Use (inspect-training proposal-number) to retrieve your own earlier inspection or probe source and '
             'its recorded error. A round’s first training evidence identifies recent failed experiments by number. '
             'verified_probe_clear is a public training experiment that independently reproduced a level beyond '
-            'the policy baseline. Inspect it by using (clear level [action-numbers]) in place of action-number; '
+            'the policy baseline. first_difference locates the first divergent move and shows the two choices. '
+            'Inspect the common frame immediately before that move. Use (clear level [action-numbers]) in place of action-number; '
             'probe alternatives from (clear level action-number). Infer the decisions from visible changes and '
             'test a reusable rule in the policy. '
             'For adaptive branching in one request, replace paths with (defprog experiment [root] ...). '
