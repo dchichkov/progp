@@ -91,7 +91,7 @@ host capabilities, whose bindings come from the Space compiling them.
         (.add loading ident)
         (try
           (setv (get pinned ident)
-                (self._pin (releases.invocation-revision self._db ident) resolve))
+                (self._pin (releases.invocation-revision self._db ident read-prog) resolve))
           (finally (.remove loading ident))))
       (get pinned ident))
     resolve)
@@ -102,13 +102,13 @@ host capabilities, whose bindings come from the Space compiling them.
 
   (defn _stored [self rev]
     (_require-revision rev)
-    (setv row (releases.invocation-revision self._db rev.id))
+    (setv row (releases.invocation-revision self._db rev.id read-prog))
     (when (!= rev.source (get row :source))
       (raise (ValueError "Revision handle does not match the stored source.")))
     row)
 
   (defn _pin [self row [resolve None]]
-    (setv form (read-prog (get row :source))
+    (setv form (get row :form)
           [program params _] (_signature form))
     (when (!= #(program params) #((get row :name) (tuple (map str (get row :params)))))
       (raise (ValueError "Stored signature does not match the defprog form.")))
@@ -134,7 +134,7 @@ host capabilities, whose bindings come from the Space compiling them.
 
   (defn load [self ident]
     (self._require-owner)
-    (self._pin (releases.invocation-revision self._db ident)))
+    (self._pin (releases.invocation-revision self._db ident read-prog)))
 
   (defn fork [self rev [n None]]
     "Return the same snapshot, or n distinct handles sharing its code. No SQLite access."

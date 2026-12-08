@@ -254,6 +254,22 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (raise (ValueError "Unsupported form or literal type."))))
   (visit form 1))
 
+(defclass _CheckedReader [hy.HyReader]
+  (defn fill-pos [self model start]
+    ;; Hy has already positioned each explicitly parsed child. Its default
+    ;; fill_pos copies an entire subtree at every closing bracket to position
+    ;; synthesized children such as the symbol introduced by an apostrophe.
+    (if (and (in (type model) #(Expression List))
+             (all (gfor child model (hasattr child "reader"))))
+      (do
+        (setv [model.start-line model.start-column] start
+              [model.end-line model.end-column] self.pos)
+        ;; Nested containers in the default reader don't keep a reader handle.
+        (for [child model :if (in (type child) #(Expression List))]
+          (del child.reader))
+        model)
+      (.fill-pos (super) model start))))
+
 (defn read-form [source]
   "Read exactly one form without installing or invoking reader macros."
   (when (not (and (is (type source) str) (<= (len source) _max-source)))
@@ -264,7 +280,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   (_scan source)
   (setv end (object))
   (try
-    (setv forms (iter (hy.read-many source))
+    (setv forms (iter (hy.read-many source :reader (_CheckedReader)))
           form (next forms end)
           extra (next forms end))
     (except [err Exception]

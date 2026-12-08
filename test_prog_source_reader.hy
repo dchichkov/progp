@@ -1,9 +1,21 @@
-(import operator unittest)
+(import hy operator unittest)
+(import hy.models [Expression List])
 (import prog_eval [compile-prog read-prog])
 (import prog_store [Space])
 (import releases [open-store])
 
 (defclass ProgSourceReader [unittest.TestCase]
+  (defn test_nested_forms_keep_hy_source_spans [self]
+    (setv source "(defprog inspect [x]\n  [x '([1 \"a;λ\"] 'tail) ; unused [\n   (fn [v] v)])"
+          expected (next (iter (hy.read-many source)))
+          actual (read-prog source))
+    (defn positions [node]
+      [node.start-line node.start-column node.end-line node.end-column
+       (hasattr node "reader")
+       (if (isinstance node #(Expression List)) (list (map positions node)) [])])
+    (.assertEqual self actual expected)
+    (.assertEqual self (positions actual) (positions expected)))
+
   (defn test_direct_and_stored_source_agree [self]
     (setv db (open-store ":memory:"))
     (.addCleanup self db.close)

@@ -34,12 +34,12 @@
     CREATE INDEX IF NOT EXISTS routes ON deployments(environment, program, seq);")
   store)
 
-(defn revision [store ident]
+(defn revision [store ident [read-source hy.read]]
   (setv row (.fetchone (.execute store "SELECT program,params,source,parent FROM revisions WHERE id=?" [ident])))
   (when (is row None) (raise (ValueError f"Unknown revision {ident}")))
   (setv [program params source parent] row)
   {:id ident :name program :params (lfor param (json.loads params) (Symbol param))
-   :form (hy.read source) :source source :parent parent})
+   :form (read-source source) :source source :parent parent})
 
 (defn _require-compatible-parent [store program names parent]
   (setv base (revision store parent))
@@ -147,10 +147,10 @@
     (raise (ValueError f"Revisions have ambiguous nearest merge bases: {bases}")))
   (when bases (get bases 0)))
 
-(defn invocation-revision [store ident]
+(defn invocation-revision [store ident [read-source hy.read]]
   (when (or (not (isinstance ident str)) (not ident))
     (raise (ValueError "Expected a stored revision ID.")))
-  (revision store ident))
+  (revision store ident read-source))
 
 (defn invocation-args [candidate args]
   (when (not (and (isinstance args #(list tuple))
