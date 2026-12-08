@@ -572,7 +572,7 @@ def incumbent_context(incumbent, previous):
     selected = previous.get("incumbent_bindings")
     if selected is None and (previous.get("diagnostic_streak", 0) < 2 or len(incumbent.source) < 8192):
         return full
-    if selected == [] or previous.get("error"):
+    if selected == [] or (previous.get("error") and not previous.get("diagnostic_error")):
         return full
     bindings = outer_policy_bindings(incumbent)
     if not bindings:
@@ -1823,6 +1823,7 @@ class Trainer:
         worker_trial = None
         show_challenger = None
         incumbent_bindings = None
+        diagnostic_action = False
         note = None
         usage = Counter()
         error = "The developer returned no policy"
@@ -1894,6 +1895,8 @@ class Trainer:
                     start = sum(len(line) + 1 for line in lines[:form.start_line - 1]) + form.start_column - 1
                     end = sum(len(line) + 1 for line in lines[:form.end_line - 1]) + form.end_column
                     source = source[start:end]
+                diagnostic_action = (isinstance(form, Expression) and bool(form)
+                                     and str(form[0]) in ("inspect-training", "probe-training", "test-workers", "test-palette"))
                 if form == Expression([Symbol("finish-round")]):
                     finished = True
                 elif (isinstance(form, Expression) and len(form) in (2, 3) and form[0] == Symbol("inspect-training")
@@ -1969,8 +1972,12 @@ class Trainer:
         if error and experiment_task(source) is not None:
             reply["proposal"] = proposal.lastrowid
         inspections = previous.get("inspections", []) if previous else []
+        if diagnostic_action:
+            streak = (previous or {}).get("diagnostic_streak", 0)
+            reply["diagnostic_streak"] = streak + int(error is None)
+            if error:
+                reply["diagnostic_error"] = True
         if requested:
-            reply["diagnostic_streak"] = (previous or {}).get("diagnostic_streak", 0) + 1
             inspections = [item for item in inspections if item not in requested] + requested
             inspections = inspections[-TRAINING_INSPECTION_HISTORY_LIMIT:]
         if show_challenger is not None:

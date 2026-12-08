@@ -223,7 +223,16 @@ class ArcSelfPlayTests(TestCase):
                         self.assertIn('Unknown outer binding names: ["missing"]', context)
                         self.assertNotIn(padding, context)
                         return f'(inspect-training "{incumbent.id}")'
+                    case 4:
+                        self.assertEqual(context, "Incumbent:\n" + incumbent.source)
+                        return '(inspect-training "incumbent" "seen" 0 99)'
+                    case 5:
+                        self.assertIn("Action number", previous["error"])
+                        self.assertIn("outer let bindings", context)
+                        self.assertNotIn(padding, context)
+                        return '(template-edit absent-binding 17)'
                     case _:
+                        self.assertTrue(previous["error"])
                         self.assertEqual(context, "Incumbent:\n" + incumbent.source)
                         return "(finish-round)"
             trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [], propose)
