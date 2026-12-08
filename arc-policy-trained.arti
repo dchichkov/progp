@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 78b0100fd8582654c64d597e6e2a34da260b8725f61404e0c343a74d03864010
+;; Stored revision fbf8f9831876716d936be0a14ce14572c0e285dd3bb5a3c616ef3a12716a7deb
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -241,21 +241,7 @@
 												     (all [(>= a (- ex 2)) (<= a (+ ex 6)) (>= b (- ey 2)) (<= b (+ ey 6))]))
 												   False)))))) (range 25)))))
                                                                                  False))))
-                                                                         ids) ns (map
-											 (fn
-											   [i]
-											   (if
-											     (get open i)
-											     (filter
-											       (fn
-												 [j]
-												 (if
-												   (all [(>= j 0) (< j (len ids))])
-												   (if (<= (abs (- (% i nx) (% j nx))) 1) (get open j) False)
-												   False))
-											       [(- i nx) (+ i nx) (- i 1) (+ i 1)])
-											     []))
-											 ids)
+                                                                         ids) ns (grid-edges nx open)
                       ds (map (fn [d] (if (< d 0) 999 (if (> d 24) 999 d))) (distances-to ns [end]))]
                   (if (contains ids start) (if (< (get ds start) 999) [ox oy nx ds] []) []))
                 []))
