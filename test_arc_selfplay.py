@@ -1005,6 +1005,8 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(usage, {"resets": 2, "branch_steps": 4})
             fixed, = trainer.inspect_training(read_form(request + '[[[2] [1]] [[2] [1]]])'), recorded)
             self.assertEqual(result, fixed)
+            single = trainer.inspect_training(read_form(request + driver + ')'), recorded)
+            self.assertEqual(single, trainer.inspect_training(read_form(request + f'[{driver}])'), recorded))
             for form, error in (('[(rollout 7 (defprog f [v m] None))]', "at most"),
                                 ('[(rollout 1 (defprog f [v] None))]', "public view"),
                                 ('[(rollout 1 (defprog f [v m] (delegate [])))]', "Unbound name"),

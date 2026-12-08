@@ -1703,6 +1703,8 @@ class Trainer:
             if measurement is not None:
                 raise ValueError("Return the measurement directly from the training probe program.")
             return [info | self.run_probe_program(paths, identity, trace, usage, branches, discoveries, limit)]
+        if isinstance(paths, Expression) and paths and paths[0] == Symbol("rollout"):
+            paths = List([paths])
         if not isinstance(paths, List) or not 1 <= len(paths) <= 8:
             raise ValueError("Supply one to eight nonempty training probe paths.")
         plans = [training_probe_path(path) for path in paths]
