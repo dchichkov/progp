@@ -1403,6 +1403,27 @@ class ArcSelfPlayTests(TestCase):
                 self.assertGreater(stored[0], number)
                 self.assertEqual(stored[1], 1)
 
+    def test_notes_retain_unmeasured_probe_outcomes_and_selected_frames(self):
+        tasks = [("seen", 0)]
+        player = Player(worlds, 3, probe_limit=2)
+        actions = iter([
+            '(with-training-note "branches" "Compare clicks." (probe-training "incumbent" "seen" 0 0 [[[6 0 0]] [[6 1 0]]]))',
+            '(with-training-note "frames" "Compare views." (inspect-training "incumbent" "seen" 0 [0 1]))',
+            '(finish-round)',
+        ])
+        with closing(open_store(":memory:")) as db:
+            trainer = Trainer(db, player, tasks, [], lambda *_: next(actions))
+            trainer.run(1)
+            handles = dict(db.execute("SELECT topic,proposal FROM arc_training_notes"))
+            restored = Trainer(db, player, tasks, [], None)
+            probes = restored.recall_experiment(handles["branches"], tasks, read_form(
+                '(defprog summarize [rows] (map (fn [r] [(get r "branch") (get r "levels")]) rows))'))
+            self.assertEqual(probes["result"], [[0, 0], [1, 1]])
+            frames = restored.recall_experiment(handles["frames"], tasks, read_form(
+                '(defprog summarize [rows] (map (fn [r] (get r "action_number")) rows))'))
+            self.assertEqual(frames["result"], [0, 1])
+            self.assertFalse(restored.inspection_sdk)
+
     def test_training_notes_survive_restarts_and_keep_the_latest_finding_per_topic(self):
         seen = []
         outputs = iter([

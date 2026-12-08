@@ -1478,7 +1478,8 @@ class Trainer:
         info = {"revision": row[0], "task": list(task), "source_proposal": proposal}
         if measurement is not None:
             if row[3] is None:
-                raise ValueError("That proposal has no saved analysis result to summarize.")
+                raise ValueError(f"That proposal has no saved result. Use (inspect-training {proposal}) "
+                                 "to read the original request and repeat it on the matching training trace.")
             return info | analyze_samples(training_analyzer(measurement, 1), json.loads(row[3]))
         if row[3] is not None:
             info["saved_result_bytes"] = len(row[3])
@@ -2085,8 +2086,9 @@ class Trainer:
                         raise ValueError("Choose a listed training challenger to inspect.")
                 elif isinstance(form, Expression) and form and form[0] in (Symbol("inspect-training"), Symbol("probe-training")):
                     requested = self.inspect_training(form, recordings, usage, branches, discoveries)
-                    if note is not None and "analysis" in requested[0]:
-                        saved_analysis = json.dumps(requested[0]["result"], separators=(",", ":"), ensure_ascii=True)
+                    if note is not None:
+                        value = requested[0]["result"] if len(requested) == 1 and "result" in requested[0] else requested
+                        saved_analysis = json.dumps(value, separators=(",", ":"), ensure_ascii=True)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-workers"):
                     requested, worker_trial = self.compare_workers(form, recordings)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-palette"):
@@ -2390,8 +2392,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'on this draw at the same move limit and original colors. Count hires after the last clear when '
             'deciding what your next worker should investigate. These matched practice trials are separate from promotion. '
             'Wrap any action as (with-training-note "topic" "finding" action) to send your next Articoder '
-            'instance a finding, a hypothesis to test, or an experiment already tried. A note on a measured '
-            'inspection or probe keeps its complete result under source_proposal for reuse. The latest note per topic '
+            'instance a finding, a hypothesis to test, or an experiment already tried. A note on an inspection '
+            'or probe keeps its result under source_proposal: the measurement value, the probe outcomes, '
+            'or a list of observation records. The latest note per topic '
             'survives rounds and restarts. The six most recently updated topics are shown with their incumbent. '
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce probe SDK actions and worker calls. On an otherwise "
