@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 4b3ab78581fcc81e97710fc6b44ec6781d7ccca9c12297efe38d9b700cd3990d
+;; Stored revision 6b09b8f800b9e5766f29291e06119d2f34842319c8d3d2fd3bae9834e63b551c
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -29,11 +29,7 @@
             (let [ds (pixel-changes a b)]
               (filter inside (map (fn [i] (get ds i)) (range (min [40 (len ds)]))))))
         box
-          (fn
-            [ps]
-            (let [xs (map (fn [p] (get p 0)) ps)
-                  ys (map (fn [p] (get p 1)) ps)]
-              [(min xs) (min ys) (max xs) (max ys)]))
+          (fn [ps] (bounds ps))
         budget (get view "probe_steps_left")
         advanced (fn [v] (if (> (get v "levels") lev) True (= (get v "state") "WIN")))
         offsets [[-1 -1] [0 -1] [1 -1] [-1 0] [1 0] [-1 1] [0 1] [1 1]]
