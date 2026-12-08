@@ -1,8 +1,8 @@
 # ARC efficiency experiment
 
-## Results through training round 25
+## Results through training round 29
 
-Articoder promoted fourteen revisions over twenty-five rounds. The latest, `16c9c6f2`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 30 held-out game trials passed independent replay.
+Articoder promoted fifteen revisions. The latest, `c5d7ee82`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 32 held-out game trials passed independent replay.
 
 In round 11, Articoder revised the maze tile classifier. On `ls20` it reached the same confirmed level on move 13 using 390,710 instructions, down from 433,397. In round 12 it used `in-region` to detect changes in the playfield. Its five confirmation games used 5,307,620 instructions in total through their respective last clears, compared with 5,314,278 for the parent.
 
@@ -16,9 +16,13 @@ Independently replaying 449 archived practice branches across three games recove
 
 Round 25 improved the confirmed second clear on `ar25`. Articoder added a rule that checks two pieces’ vertical extents and looks for holes in the linked piece. The rule reduced live moves from 31 to 30, worker calls from one to zero, and SDK steps for probes from 237 to 76. Including the live moves and independent replay, total SDK steps through the clear fell from 299 to 136. Checked instructions increased from 420,117 to 492,843. Six alternating replays per policy reproduced every move and frame hash. Median CPU time fell from 0.300 to 0.233 seconds with the recorded worker reply available locally.
 
+In round 26, Articoder moved repeated panel lookups out of an inner loop. The confirmed `ft09` win took 75 moves and 3,570,293 checked instructions, down from 3,584,928. The round also produced a fifteen-frame measurement that exhausted its instruction allowance. Reproducing the same row geometry with `grid-bands` took 314 instructions. Decoding its 12,092-byte result reproduced the learner’s original 23,095-byte result exactly.
+
+Round 29 tested the deployed harness near the third `ar25` clear found by practice probes. With fresh memory and zero workers it cleared the level from one move back. From two moves back it chose `[1], [1]`. The verified finishing moves were `[5], [2]`. The official policy still cleared two levels from the initial position.
+
 ### Training costs by round
 
-The first twenty-five rounds charged 17,582,499 input tokens and 357,631 output tokens across 371 trainer calls and 344 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
+Through round 29, training charged 20,925,054 input tokens and 406,600 output tokens across 466 trainer calls and 383 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
 
 | Round | Trainer calls | Worker calls | Input tokens | Output tokens | Trials | Trial SDK steps | Promoted levels in confirmation |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -47,10 +51,16 @@ The first twenty-five rounds charged 17,582,499 input tokens and 357,631 output 
 | 23 | 29 | 12 | 995,515 | 17,913 | 20 | 6,728 | 12/37 |
 | 24 | 31 | 8 | 975,060 | 14,480 | 5 | 1,518 | — |
 | 25 | 9 | 19 | 471,955 | 13,469 | 20 | 6,070 | 12/37 |
+| 26 | 26 | 16 | 925,450 | 16,605 | 20 | 6,084 | 12/37 |
+| 27 | 30 | 8 | 985,443 | 11,382 | 5 | 1,521 | — |
+| 28 | 27 | 7 | 980,502 | 12,818 | 5 | 1,353 | — |
+| 29 (interrupted) | 12 | 8 | 451,160 | 8,164 | 5 | 1,521 | — |
 
 Trial SDK steps include live moves, probe moves, replayed prefixes and independent verification. For rounds 1–7 the total combines recorded moves and probes with the replay lengths of verified episodes. From round 8 the runner counts the SDK operations directly. Training diagnostics and held-out evaluations have separate receipts. A dash indicates that the round retained its incumbent.
 
-The 715 model calls across these rounds averaged 4.22 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
+The 849 model calls averaged 4.40 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
+
+Round 29 stopped when an external replay study held a database read lock during a trainer write. Its row comes from the model journal and five committed trial receipts. The trainer journal retained the final response, but the corresponding proposal and inspection did not commit. Training resumed from `c5d7ee82` with write-ahead logging.
 
 The five-game replay benchmark also tested concurrent scheduling with an artificial 1.5-second delay for each of its nine recorded worker replies. Across two runs per setting, median elapsed time fell from 20.61 seconds with one game at a time to 12.33 seconds with five concurrent games. Complete game receipts, including moves, worker requests, frames and fuel, matched. On live runs, the first round with concurrent games reached its first trainer request in 97.9 seconds. The previous three rounds took 132.8–144.5 seconds with fresh model replies.
 
@@ -103,3 +113,5 @@ The same 128-move, worker-free test on `257fd761` cleared 12 levels with origina
 On the round 12 `ar25` confirmation draw, one recorded worker brought the second clear forward from move 38 to move 31. The complete episode used 749 SDK steps with that worker and 588 with zero workers. On `bp35`, one worker brought the confirmation clear forward from move 39 to move 31, while a different training draw reached it on move 39 with or without workers. On `vc33`, the second clear came on move 10 at every tested worker allowance. All six hires in the unrestricted draw came after that clear.
 
 These comparisons replayed both recorded draws per game at worker limits 0, 1, 2, 4 and 32. All 50 runs passed independent SDK verification. Every requested worker program matched its recorded request, so the study made zero new model calls.
+
+With the round 26 policy, ten recorded `bp35` and `vc33` episodes yielded 44 verified comparisons at different worker limits, all without new model calls. On one of five `bp35` draws a single worker advanced the first clear from move 39 to move 29. The other four draws cleared on move 39 with or without workers. All five `vc33` draws cleared two levels by move 10 with or without workers. Each unrestricted draw hired six workers after that second clear, and each of the three freshly charged sets of six used 56,911–57,605 input tokens.
