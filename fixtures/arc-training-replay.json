@@ -1,0 +1,146 @@
+{
+  "policy_commit": "0879da21f3980b45884259dae536d2d775dda565",
+  "policy_file": "arc-policy-trained.arti",
+  "revision": "4b3ab78581fcc81e97710fc6b44ec6781d7ccca9c12297efe38d9b700cd3990d",
+  "canonical_source_sha256": "6b2ca60e1e394a3e2ff063655c852d152526fc22b6856c8183e60cf8e781081c",
+  "steps": 256,
+  "workers": 32,
+  "probe_steps": 16,
+  "fuel": 8000000,
+  "games": [
+    {
+      "task": [
+        "ar25",
+        0
+      ],
+      "game_id": "ar25-0c556536",
+      "initial": "6e6de6458d59462b8ae22cc068c929fcae41c5e0038d5bdb783c0bd0cee65e5d",
+      "trace_sha256": "b5e4f2dde7bd49709b9ac089e9b8d5aa738f56ed5fcad16e1392f315154b5df7",
+      "quality": [
+        0,
+        2,
+        -31,
+        -237,
+        -1
+      ],
+      "steps": 256,
+      "probe_sdk_calls": 237,
+      "workers": [
+        {
+          "request": "ed24aae520427eb80b1b573433c5c47b9eb68a404f8121e2d194bda99e6f3e2c",
+          "source": "(defprog arc-worker [view memory]\n  (let [g (get view \"grid\")\n        right (- (get view \"width\") 1)\n        bottom (- (get view \"height\") 1)\n        interior (fn [p] (if (< (get p 0) right) (< (get p 1) bottom) False))\n        holes (filter interior (points g 0))\n        source (filter interior (points g 4))\n        preview (filter interior (points g 5))\n        xs (fn [ps] (map (fn [p] (get p 0)) ps))]\n    (if (contains (get view \"actions\") 5)\n      (if (> (len holes) 1)\n        (let [hx (xs holes)\n              axis (min hx)]\n          (if (= axis (max hx))\n            (if (> (len source) 0)\n              (if (> (len preview) 0)\n                (let [sx (xs source)\n                      px (xs preview)]\n                  (if (< (max sx) axis)\n                    (if (= (+ (max sx) (min px)) (* 2 axis))\n                      (if (= (+ (min sx) (max px)) (* 2 axis))\n                        [[5]]\n                        [])\n                      [])\n                    []))\n                [])\n              [])\n            []))\n        [])\n      [])))"
+        }
+      ]
+    },
+    {
+      "task": [
+        "bp35",
+        0
+      ],
+      "game_id": "bp35-0a0ad940",
+      "initial": "39b4baf22185dd6b01cac0c45f8208915b7806d091c53c97c95bfd7f6408023b",
+      "trace_sha256": "1b343728d2ee4fd62990301586d489c6eae03c1d4f99ea9c8d5e8f0eeba50576",
+      "quality": [
+        0,
+        1,
+        -39,
+        -260,
+        -2
+      ],
+      "steps": 41,
+      "probe_sdk_calls": 260,
+      "workers": [
+        {
+          "request": "2f6649bbec5ba04818ef898d80d7a2d7dea3eccc7fc17d2d28340a6ce6417718",
+          "source": "(defprog arc-worker [view memory]\n  (let [grid (get view \"grid\")\n        actions (get view \"actions\")\n        bottom (- (get view \"height\") 1)\n        field (fn [p] (< (get p 1) bottom))\n        green (filter field (points grid 7))\n        gold (filter field (points grid 9))]\n    (if (> (len green) 0)\n      (if (> (len gold) 0)\n        (let [xs (fn [ps] (map (fn [p] (get p 0)) ps))\n              gy (min (map (fn [p] (get p 1)) green))\n              yy (min (map (fn [p] (get p 1)) gold))\n              gx (// (+ (min (xs green)) (max (xs green))) 2)\n              xx (// (+ (min (xs gold)) (max (xs gold))) 2)\n              dx (- gx xx)\n              a (if (< dx 0) 3 4)\n              n (min [3 (max [0 (- (// (abs dx) 6) 1)])])]\n          (if (= gy yy)\n            (if (contains actions a)\n              (map (fn [i] [a]) (range 0 n))\n              [])\n            []))\n        [])\n      [])))"
+        },
+        {
+          "request": "135e197dc04ff691c0a96d5f6708fb1685dcb8eef97fc4b8029a8d83c97bf50e",
+          "source": "(defprog arc-worker [view memory]\n  (let [grid (get view \"grid\")\n        actions (get view \"actions\")\n        goal (points grid 7)\n        body (points grid 9)]\n    (if (= (len goal) 5)\n      (if (= (len body) 6)\n        (let [gx (// (sum (map (fn [p] (get p 0)) goal)) 5)\n              gy (min (map (fn [p] (get p 1)) goal))\n              bx (get (get (filter (fn [p] (= (get p 1) (min (map (fn [q] (get q 1)) body)))) body) 0) 0)\n              by (min (map (fn [p] (get p 1)) body))\n              dx (- gx bx)\n              action (if (< dx 0) 3 4)\n              distance (abs dx)]\n          (if (= gy by)\n            (if (= (% distance 6) 0)\n              (if (contains actions action)\n                (map (fn [i] [action]) (range 0 (min [12 (// distance 6)])))\n                [])\n              [])\n            []))\n        [])\n      [])))"
+        }
+      ]
+    },
+    {
+      "task": [
+        "ft09",
+        0
+      ],
+      "game_id": "ft09-0d8bbf25",
+      "initial": "dc9b765e888144ba1e49a9afc35f51b2e92a6ae15ca010ae04bb4b2d8ebc2d09",
+      "trace_sha256": "dc32e251a33e5fa471f1d5d95c3adccf5e5a590c367a8558fab03d62054a6078",
+      "quality": [
+        1,
+        6,
+        -75,
+        0,
+        0
+      ],
+      "steps": 75,
+      "probe_sdk_calls": 0,
+      "workers": []
+    },
+    {
+      "task": [
+        "ls20",
+        0
+      ],
+      "game_id": "ls20-9607627b",
+      "initial": "710ca20c856b687a1bf02777ef53b8b86f410e7e7888a14072fcf08dca0c1996",
+      "trace_sha256": "398183360e4f2cda7c6904aa6265e6e953c81500b79a46d40d7269c94d00a7f9",
+      "quality": [
+        0,
+        1,
+        -13,
+        0,
+        0
+      ],
+      "steps": 79,
+      "probe_sdk_calls": 0,
+      "workers": []
+    },
+    {
+      "task": [
+        "vc33",
+        0
+      ],
+      "game_id": "vc33-5430563c",
+      "initial": "8c5663e97436fbfdefe5f146f4fbac90fcee5867f54b138855037e01368f861f",
+      "trace_sha256": "6b65f296f3b98972b3419f636f6c5902921bcbe143026679ae61799328ff0b94",
+      "quality": [
+        0,
+        2,
+        -42,
+        -38,
+        -6
+      ],
+      "steps": 117,
+      "probe_sdk_calls": 38,
+      "workers": [
+        {
+          "request": "11fc7963d13728e9a90382216d9f05fdcbae3f69f79d39ef2dc058233b1d0399",
+          "source": "(defprog arc-worker [view memory]\n  (if (contains (get view \"actions\") 6)\n    (let [grid (get view \"grid\")\n          marks (points grid 14)\n          buttons (points grid 9)]\n      (if (> (len marks) 0)\n        (let [ys (map (fn [p] (get p 1)) marks)\n              top (min ys)\n              bottom (max ys)\n              upper (filter (fn [p] (= (get p 1) top)) marks)\n              lower (filter (fn [p] (= (get p 1) bottom)) marks)\n              ux (min (map (fn [p] (get p 0)) upper))\n              lx (min (map (fn [p] (get p 0)) lower))\n              candidates (filter (fn [p]\n                                   (if (< lx ux)\n                                     (if (> (get p 1) top) (< (get p 1) bottom) False)\n                                     (if (> lx ux) (< (get p 1) top) False)))\n                                 buttons)]\n          (if (> (len candidates) 0)\n            (let [rows (map (fn [p] (get p 1)) candidates)\n                  y (if (< lx ux) (min rows) (max rows))\n                  strip (filter (fn [p] (= (get p 1) y)) candidates)\n                  xs (map (fn [p] (get p 0)) strip)]\n              [[6 (// (+ (min xs) (max xs)) 2) y]])\n            []))\n        []))\n    []))"
+        },
+        {
+          "request": "03858a4fad36aebd2a69edd580b34c9ca58e5d35fe9b5057849138f96939e90a",
+          "source": "(defprog arc-worker [view memory]\n  (let [grid (get view \"grid\")\n        marks (points grid 14)\n        controls (points grid 9)]\n    (if (contains (get view \"actions\") 6)\n      (if (any marks)\n        (let [top (min (map (fn [p] (get p 1)) marks))\n              bottom (max (map (fn [p] (get p 1)) marks))\n              target (filter (fn [p] (= (get p 1) top)) marks)\n              piece (filter (fn [p] (= (get p 1) bottom)) marks)\n              knobs (filter (fn [p] (> (get p 1) top)) controls)]\n          (if (> (- bottom top) 4)\n            (if (any knobs)\n              (let [tx (min (map (fn [p] (get p 0)) target))\n                    px (min (map (fn [p] (get p 0)) piece))\n                    y (min (map (fn [p] (get p 1)) knobs))\n                    row (filter (fn [p] (= (get p 1) y)) knobs)\n                    x (min (map (fn [p] (get p 0)) row))]\n                (if (>= (- tx px) 2) [[6 (+ x 1) (+ y 1)]] []))\n              [])\n            []))\n        [])\n      [])))"
+        },
+        {
+          "request": "fae4e62a1abdff4f01bd59dee8872033006494295829eab2853468fa83ae5824",
+          "source": "(defprog arc-worker [view memory]\n  (if (contains (get view \"actions\") 6)\n    (let [grid (get view \"grid\")\n          buttons (filter (fn [p] (> (get p 1) 0)) (points grid 9))\n          markers (filter (fn [p] (> (get p 1) 0)) (points grid 14))]\n      (if (if (> (len buttons) 0) (> (len markers) 0) False)\n        (let [target (max (map (fn [p] (get p 1)) markers))\n              above (filter (fn [p] (< (get p 1) target)) buttons)]\n          (if (> (len above) 0)\n            (let [bottom (max (map (fn [p] (get p 1)) above))\n                  edge (filter (fn [p] (= (get p 1) bottom)) above)\n                  left (min (map (fn [p] (get p 0)) edge))\n                  right (max (map (fn [p] (get p 0)) edge))\n                  x (// (+ left right) 2)\n                  column (filter (fn [p] (= (get p 0) x)) above)\n                  run (filter (fn [p] (>= (get p 1) (- bottom (- right left)))) column)\n                  top (min (map (fn [p] (get p 1)) run))]\n              [[6 x (// (+ top bottom) 2)]])\n            []))\n        []))\n    []))"
+        },
+        {
+          "request": "a47be4bbc6b2e397008579d86216965373add4678fcfcc3ce4d55bf5eec68c9d",
+          "source": "(defprog arc-worker [view memory]\n  (let [g (get view \"grid\")\n        w (get view \"width\")\n        h (get view \"height\")\n        xs (fn [p] (get p 0))\n        ys (fn [p] (get p 1))\n        inside (fn [p] (if (> (ys p) 0) (if (< (ys p) (- h 1)) (< (xs p) (- w 1)) False) False))\n        marks (filter inside (points g 14))\n        switches (filter inside (points g 9))]\n    (if (contains (get view \"actions\") 6)\n      (if (> (len marks) 0)\n        (let [top (min (map ys marks))\n              above (filter (fn [p] (< (ys p) top)) switches)]\n          (if (> (len above) 0)\n            (let [bottom (max (map ys above))\n                  edge (filter (fn [p] (= (ys p) bottom)) above)\n                  l (min (map xs edge))\n                  r (max (map xs edge))\n                  x (// (+ l r) 2)\n                  column (filter (fn [p] (= (xs p) x)) above)\n                  gap (filter (fn [p] (not (contains column [x p]))) (range 1 bottom))\n                  start (if (> (len gap) 0) (+ (max gap) 1) 1)]\n              [[6 x (// (+ start bottom) 2)]])\n            []))\n        [])\n      [])))"
+        },
+        {
+          "request": "b837805476b4271871fd928ff01c5e7ad689ec57ea6b21e2231bb869b86afd7d",
+          "source": "(defprog arc-worker [view memory]\n  (let [grid (get view \"grid\")\n        actions (get view \"actions\")]\n    (if (contains actions 6)\n      (let [marks (points grid 14)\n            centers (filter\n              (fn [p]\n                (let [x (get p 0) y (get p 1)]\n                  (if (contains marks [(- x 1) y])\n                    (contains marks [(+ x 1) y])\n                    False)))\n              marks)]\n        (if (= (len centers) 1)\n          (let [p (get centers 0)]\n            [[6 (get p 0) (get p 1)]])\n          []))\n      [])))"
+        },
+        {
+          "request": "cca0604dfc97a99df0367e633ed21ff0e5a20e077848e575949d503f433e24eb",
+          "source": "(defprog arc-worker [view memory]\n  (if (contains (get view \"actions\") 6)\n    (let [grid (get view \"grid\")\n          colors (filter (fn [c] (= (len (points grid c)) 5)) [11 14 15])]\n      (map\n        (fn [c]\n          (let [ps (points grid c)\n                ys (map (fn [p] (get p 1)) ps)\n                top (min ys)\n                bottom (max ys)\n                row (filter (fn [p] (= (get p 1) top)) ps)\n                xs (map (fn [p] (get p 0)) row)]\n            [6 (// (+ (min xs) (max xs)) 2) top]))\n        (filter\n          (fn [c]\n            (let [ps (points grid c)\n                  ys (map (fn [p] (get p 1)) ps)\n                  top (min ys)\n                  bottom (max ys)\n                  upper (len (filter (fn [p] (= (get p 1) top)) ps))]\n              (if (> bottom top) (if (>= upper 2) (<= upper 3) False) False)))\n          colors)))\n    []))"
+        }
+      ]
+    }
+  ]
+}

@@ -38,3 +38,15 @@ python arc_selfplay.py --state .articoder-runs/arc-native-five --cache "$CACHE" 
 Use `validate --revision ID` to replay a saved harness. Repeat `--revision` or `--seed` to compare several revisions or fresh sessions. Start a fresh training store whenever the game split changes. Use the same `--steps`, `--probe-steps`, and `--fuel` values across resumes. Changing `--workers` gives both policies the new allowance for each subsequent training comparison. Match all of those settings when comparing independent validation results. By default, each episode allows 128 live moves, up to 32 worker calls, 16 trial moves, and 8 million checked instructions. One evaluation pass over five training games therefore has up to 40 million checked instructions. Articoder receives diagnostics and rejected trial receipts before retrying within the round's token allowances. The round ends when a harness is promoted, Articoder returns `(finish-round)`, or the host cannot admit another proposal under the allowance.
 
 `--input-tokens` and `--output-tokens` set the shared model allowances per evolution round. Each round starts with 1 million input tokens and 100,000 output tokens by default. Proposals, repairs, and delegated workers across all five training games and their confirmation episodes draw from that round's allowance. The next requested round gets a fresh allowance even if the current round runs out. A validation invocation uses a separate allowance across its selected revisions and seeds. The host reserves estimated usage before dispatch and settles each reservation with the Codex usage receipt. In-flight calls can exceed their estimates. The training report includes a budget entry for each round and shows the last round's budget at the top level. The store contains checked harness lineage, activation receipts, and training trials. Save validation reports separately as JSON for independent monitoring.
+
+## Reproduce engine timings
+
+With the pinned SDK and the five training games cached locally, run:
+
+```sh
+python arc_replay_benchmark.py --cache "$CACHE" --repeats 3
+```
+
+The benchmark loads a fixed policy from Git history and uses nine recorded worker replies. Each reply is bound to its original request. All five games must reproduce their recorded moves, frame hashes, instruction counts and probe costs, including an independent SDK replay. The run uses zero live model calls. It reports median wall time and process CPU time for the five episodes, including verification. Compilation and SDK initialization occur before timing.
+
+Pass `--engine /path/to/checkout` to run the same workload on another engine revision. A shallow checkout can use `--policy /path/to/arc-policy-trained.arti` with the policy from commit `0879da2`. The benchmark verifies the canonical source hash before running.
