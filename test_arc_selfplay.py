@@ -8,7 +8,7 @@ from contextlib import closing
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
 from arc_selfplay import training_observations
-from prog_eval import read_prog
+from prog_eval import read_form, read_prog
 from releases import open_store
 from run_budget import InsufficientTokens
 from subscription import SubscriptionTimeout
@@ -307,6 +307,53 @@ class ArcSelfPlayTests(TestCase):
         self.assertFalse(better([more_workers, second], incumbent))
         self.assertFalse(better([more_workers, more_levels | {"verified": False}], incumbent))
         self.assertFalse(better([first | {"quality": [0, 0, 0, 0, 0]}, more_levels], incumbent))
+
+    def test_training_probes_branch_from_verified_frames_and_account_for_sdk_work(self):
+        class TwoMoves(World):
+            def reset(self):
+                self.moves = 0
+                return super().reset()
+
+            def step(self, move):
+                self.moves += 1
+                return super().reset() if self.moves == 1 else super().step(move)
+
+        prefix = '(probe-training "incumbent" "seen" 0 1 '
+        paths = '[[[6 1 0] [6 0 0]] [[6 0 0]]]'
+        measure = '(defprog states [samples] (map (fn [s] [(get s "branch") (get s "step") (get (get s "view") "state")]) samples))'
+        calls = count()
+
+        def propose(incumbent, rows, history, previous):
+            match next(calls):
+                case 0:
+                    return prefix + paths + ' ' + measure + ')'
+                case 1:
+                    result = previous["inspections"][-1]
+                    self.assertEqual(result["probe_from"], 1)
+                    self.assertEqual(result["result"], [[None, 0, "NOT_FINISHED"], [0, 1, "WIN"], [1, 1, "GAME_OVER"]])
+                    return '(probe-training "incumbent" "held" 2 0 [[[6 1 0]]])'
+                case 2:
+                    self.assertIn("No matching training episode", previous["error"])
+                    return "(finish-round)"
+            self.fail("Unexpected proposal")
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            player = Player(lambda task: TwoMoves(*task), 4, probe_limit=3)
+            trainer = Trainer(db, player, [("seen", 0)], [("seen", 1)], propose)
+            report = trainer.run(1)
+            self.assertEqual(report["initial_revision"], report["active_revision"])
+            self.assertEqual(report["rounds"][0]["inspection_sdk"], {"resets": 2, "replay_steps": 2, "branch_steps": 2})
+            self.assertEqual(db.execute("SELECT resets,replay_steps,branch_steps FROM arc_training_inspections").fetchall(),
+                             [(2, 2, 2)])
+            trial = json.loads(db.execute("SELECT receipt FROM arc_trials WHERE stage='training'").fetchone()[0])
+            recordings = {("incumbent", ("seen", 0)): trial}
+            raw, = trainer.inspect_training(read_form(prefix + paths + ')'), recordings)
+            self.assertEqual([item["levels"] for item in raw["result"]], [1, 0])
+            with self.assertRaisesRegex(ValueError, "at most 3 moves"):
+                trainer.inspect_training(read_form(prefix + '[[[6 0 0] [6 0 0] [6 0 0] [6 0 0]]])'), recordings)
+            trial["trace"][0]["frame"] = "unreproducible"
+            with self.assertRaisesRegex(ValueError, "could not be reproduced"):
+                trainer.inspect_training(read_form(prefix + paths + ')'), recordings)
 
     def test_training_notes_survive_restarts_and_keep_the_latest_finding_per_topic(self):
         seen = []

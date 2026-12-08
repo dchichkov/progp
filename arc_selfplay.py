@@ -1,6 +1,7 @@
 """Train checked Articoder players on ARC and evaluate saved revisions separately."""
 
 import argparse
+from collections import Counter
 from contextlib import closing, redirect_stdout
 from functools import cache, lru_cache
 from hashlib import sha256
@@ -323,6 +324,22 @@ def view_delta(before, after):
     return {"changed": len(changes), "sample": changes[:24]}
 
 
+def training_analyzer(form, samples):
+    analyzer = compile_prog(form, capabilities(), fuel=TRAINING_ANALYSIS_FUEL_PER_FRAME * samples)
+    if len(analyzer.form[2]) != 1:
+        raise ValueError("A training analysis program takes one vector of samples.")
+    return analyzer
+
+
+def analyze_samples(analyzer, samples):
+    try:
+        result = analyzer(samples)
+        memory_size(result, budget=2048)
+    except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
+        raise ValueError(f"Training analysis failed: {error}") from error
+    return {"analysis": str(analyzer.form[1]), "result": result}
+
+
 def trace_difference(incumbent, challenger):
     for index, (before, after) in enumerate(zip(incumbent, challenger)):
         if before["move"] != after["move"] or before["frame"] != after["frame"]:
@@ -538,7 +555,13 @@ class Player:
         return self.replay(task, game_id, initial, trace) is not None
 
     def replay(self, task, game_id, initial, trace, observe=None):
+        state = self.replay_session(task, game_id, initial, trace, observe)
+        return state[1] if state else None
+
+    def replay_session(self, task, game_id, initial, trace, observe=None, usage=None):
         session = self.worlds(task)
+        if usage is not None:
+            usage["resets"] += 1
         frame = session.reset()
         if session.game_id != game_id or fingerprint(frame) != initial:
             return None
@@ -547,12 +570,14 @@ class Player:
         for action, event in enumerate(trace, 1):
             if frame["state"] != "NOT_FINISHED" or event["move"][0] not in frame["actions"]:
                 return None
+            if usage is not None:
+                usage["replay_steps"] += 1
             frame = session.step(event["move"])
             if fingerprint(frame) != event["frame"]:
                 return None
             if observe is not None:
                 observe(action, frame)
-        return frame
+        return session, frame
 
 
 class Trainer:
@@ -569,6 +594,7 @@ class Trainer:
         draft = program("arc-propose", {"need": need, "better?": self.better})
         self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft}, fuel=EVOLVE_FUEL)
         self.trials = 0
+        self.inspection_sdk = Counter()
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
         self.suite = "arc-train/" + sha256(config.encode()).hexdigest()
@@ -592,6 +618,11 @@ class Trainer:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS arc_training_notes ("
                 "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), topic TEXT NOT NULL, note TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS arc_training_inspections ("
+                "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), resets INTEGER NOT NULL, "
+                "replay_steps INTEGER NOT NULL, branch_steps INTEGER NOT NULL)"
             )
 
     def evaluate(self, revision, tasks, stage, comparison=None):
@@ -640,24 +671,25 @@ class Trainer:
             return incumbent
         return challenger
 
-    def inspect_training(self, form, recordings):
-        if len(form) not in (5, 6) or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
-            raise ValueError('Expected (inspect-training "revision" "game" seed action-or-vector [program]).')
+    def inspect_training(self, form, recordings, usage=None):
+        probing = bool(form) and form[0] == Symbol("probe-training")
+        arities = (6, 7) if probing else (5, 6)
+        if len(form) not in arities or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
+            raise ValueError('Use a revision, game, seed and recorded action for training inspection or probing.')
         _, revision, game, seed, requested = form[:5]
+        task = (str(game), int(seed))
+        trial = recordings.get((str(revision), task))
+        if trial is None:
+            raise ValueError("No matching training episode in the current proposal context.")
+        usage = Counter() if usage is None else usage
+        if probing:
+            return self.probe_training(trial, requested, form[5], form[6] if len(form) == 7 else None, usage)
         limit = TRAINING_ANALYSIS_FRAME_LIMIT if len(form) == 6 else TRAINING_INSPECTION_HISTORY_LIMIT
         actions = requested if isinstance(requested, List) else [requested]
         if not 1 <= len(actions) <= limit or not all(isinstance(action, Integer) for action in actions):
             raise ValueError(f"Request one to {limit} training action numbers.")
         actions = list(dict.fromkeys(map(int, actions)))
-        analyzer = None
-        if len(form) == 6:
-            analyzer = compile_prog(form[5], capabilities(), fuel=TRAINING_ANALYSIS_FUEL_PER_FRAME * len(actions))
-            if len(analyzer.form[2]) != 1:
-                raise ValueError("A training analysis program takes one vector of samples.")
-        task = (str(game), int(seed))
-        trial = recordings.get((str(revision), task))
-        if trial is None:
-            raise ValueError("No matching training episode in the current proposal context.")
+        analyzer = training_analyzer(form[5], len(actions)) if len(form) == 6 else None
         trace = trial["trace"]
         if not all(0 <= action <= len(trace) for action in actions):
             raise ValueError(f"Action number must be between 0 and {len(trace)} for this training replay.")
@@ -668,8 +700,8 @@ class Trainer:
             if action in requested_actions:
                 views[action] = frame if analyzer is not None else compact_view(frame)
 
-        frame = self.player.replay(task, trial["game_id"], trial["initial"], trace[:max(actions)], observe)
-        if frame is None:
+        state = self.player.replay_session(task, trial["game_id"], trial["initial"], trace[:max(actions)], observe, usage)
+        if state is None:
             raise ValueError("The recorded training observations could not be reproduced.")
         samples = [{
             "revision": trial["revision"], "task": trial["task"], "action_number": action,
@@ -677,13 +709,51 @@ class Trainer:
         } for action in actions]
         if analyzer is None:
             return samples
-        try:
-            result = analyzer(samples)
-            memory_size(result, budget=2048)
-        except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
-            raise ValueError(f"Training analysis failed: {error}") from error
         return [{"revision": trial["revision"], "task": trial["task"], "action_numbers": actions,
-                 "analysis": str(analyzer.form[1]), "result": result}]
+                 **analyze_samples(analyzer, samples)}]
+
+    def probe_training(self, trial, prefix, paths, measurement, usage):
+        if not isinstance(prefix, Integer) or not 0 <= prefix <= len(trial["trace"]):
+            raise ValueError("A training probe must start at a recorded action number.")
+        if not isinstance(paths, List) or not 1 <= len(paths) <= 8 or any(
+            not isinstance(path, List) or not path for path in paths
+        ):
+            raise ValueError("Supply one to eight nonempty training probe paths.")
+        steps = sum(map(len, paths))
+        limit = min(self.player.probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)
+        if steps > limit:
+            raise ValueError(f"Training probe paths may contain at most {limit} moves in total.")
+        if any(not isinstance(move, List) or not move or not all(isinstance(n, Integer) for n in move)
+               for path in paths for move in path):
+            raise ValueError("Each training probe move must be an integer vector.")
+        analyzer = training_analyzer(measurement, 1 + steps) if measurement is not None else None
+        samples = []
+        outcomes = []
+        prefix = int(prefix)
+        for branch, path in enumerate(paths):
+            state = self.player.replay_session(tuple(trial["task"]), trial["game_id"], trial["initial"],
+                                               trial["trace"][:prefix], usage=usage)
+            if state is None:
+                raise ValueError("The recorded training observations could not be reproduced.")
+            session, frame = state
+            if frame["state"] != "NOT_FINISHED":
+                raise ValueError("The training probe starts in a terminal state.")
+            if analyzer is not None and not samples:
+                samples.append({"branch": None, "step": 0, "move": None, "view": frame})
+            for step, move in enumerate(path, 1):
+                if frame["state"] != "NOT_FINISHED":
+                    break
+                move = check_move(list(map(int, move)), frame)
+                usage["branch_steps"] += 1
+                previous = frame
+                frame = session.step(move)
+                event = {"branch": branch, "step": step, "move": move}
+                if analyzer is None:
+                    outcomes.append(event | {"state": frame["state"], "levels": frame["levels"], **view_delta(previous, frame)})
+                else:
+                    samples.append(event | {"view": frame})
+        result = {"result": outcomes} if analyzer is None else analyze_samples(analyzer, samples)
+        return [{"revision": trial["revision"], "task": trial["task"], "probe_from": prefix, **result}]
 
     def effect(self, pending, comparison=None, evaluated=None):
         request = pending.request
@@ -758,6 +828,7 @@ class Trainer:
         finished = False
         requested = []
         note = None
+        usage = Counter()
         error = "The developer returned no policy"
         try:
             context = previous
@@ -793,8 +864,8 @@ class Trainer:
                     source = source[start:end]
                 if form == Expression([Symbol("finish-round")]):
                     finished = True
-                elif isinstance(form, Expression) and form and form[0] == Symbol("inspect-training"):
-                    requested = self.inspect_training(form, recordings)
+                elif isinstance(form, Expression) and form and form[0] in (Symbol("inspect-training"), Symbol("probe-training")):
+                    requested = self.inspect_training(form, recordings, usage)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
                     candidate = self.space.edit(incumbent, form)
                 else:
@@ -818,6 +889,10 @@ class Trainer:
             if note is not None:
                 self.db.execute("INSERT INTO arc_training_notes(proposal,topic,note) VALUES (?,?,?)",
                                 (proposal.lastrowid, *note))
+            if usage:
+                self.db.execute("INSERT INTO arc_training_inspections VALUES (?,?,?,?)",
+                                (proposal.lastrowid, usage["resets"], usage["replay_steps"], usage["branch_steps"]))
+        self.inspection_sdk.update(usage)
         reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
         inspections = previous.get("inspections", []) if previous else []
         if requested:
@@ -841,6 +916,7 @@ class Trainer:
                 budget.begin_round()
             previous = active.id
             stopped = None
+            before_inspection = self.inspection_sdk.copy()
             try:
                 comparison = {}
                 evaluated = {}
@@ -850,6 +926,7 @@ class Trainer:
                 stopped = str(error)
                 active = self.space.active(ROUTE, POLICY)
             report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
+            report["inspection_sdk"] = dict(self.inspection_sdk - before_inspection)
             if budget is not None:
                 report["model_budget"] = budget.report()
             round_reports.append(report)
@@ -863,7 +940,7 @@ class Trainer:
         }
 
 
-def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
+def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
     from subscription import subscription_client
 
     journal = Journal(subscription_client(prompt_limit=None, request_timeout=TRAINER_REQUEST_TIMEOUT), path, "subscription")
@@ -937,6 +1014,13 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
             "its view contains the public grid. Your pure checked program can use points, pixel-changes, map "
             "and the other data operations. It returns one small plain-data result under its chosen program name. "
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
+            'To test alternative moves from a recorded training position, return (probe-training "revision" "game" '
+            'seed action-number paths), e.g. paths [[[1]] [[2] [1]]]. '
+            f'Use up to eight paths and {min(probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)} moves total. Each path starts from the same verified '
+            'position in a fresh SDK session and stops on terminal state. Read branch (zero-based), step, move, '
+            'state, levels, and pixel changes in the result, or append a pure (defprog measure [samples] ...) '
+            'to examine full views. Its first sample is the common start with branch None and step 0; subsequent '
+            'samples identify the branch, step and move. Probes are experiments and do not select a policy. '
             'Wrap any action as (with-training-note "topic" "finding" action) to send your next Articoder '
             'instance a finding, a hypothesis to test, or an experiment already tried. The latest note per topic '
             'survives rounds and restarts. The six most recently updated topics are shown with their incumbent. '
@@ -1062,7 +1146,7 @@ def main():
             if args.rounds < 0:
                 parser.error("--rounds must be nonnegative")
             args.state.mkdir(parents=True, exist_ok=True)
-            propose = live_proposer(args.state / "activity.sqlite3", budget, args.workers) if args.rounds else None
+            propose = live_proposer(args.state / "activity.sqlite3", budget, args.workers, args.probe_steps) if args.rounds else None
             with closing(open_store(args.state / STORE)) as db:
                 trainer = Trainer(
                     db, player, [(game, 0) for game in TRAIN], [(game, 1) for game in TRAIN], propose,
