@@ -654,8 +654,16 @@ class Trainer:
             trial = json.loads(receipt)
             if revision not in history:
                 source = self.space.load(revision).source
-                history[revision] = {"revision": revision, "source": source[:12000] if history else source,
-                                     "trials": []}
+                source = source[:12000] if history else source
+                proposal = self.db.execute(
+                    "SELECT source FROM arc_proposals WHERE incumbent=? AND revision=? "
+                    "AND source IS NOT NULL ORDER BY id DESC LIMIT 1", (incumbent.id, revision),
+                ).fetchone()
+                feedback = {"source": source}
+                edit = proposal[0] if proposal else ""
+                if len(edit) < len(source) and edit.lstrip().startswith("(template-edit"):
+                    feedback = {"template_edit_against_incumbent": edit}
+                history[revision] = {"revision": revision, **feedback, "trials": []}
             summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")} | {"stage": stage}
             if "worker_limit" in trial:
                 summary["worker_limit"] = trial["worker_limit"]
@@ -818,8 +826,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
             "Use only defprog, let, if, fn, do, vector literals and the listed calls. In a let, each binding "
             "can reference earlier bindings. Use nested if for short-circuit conditions. "
             f"{POLICY_DATA_CONTRACT} "
-            "Recent challengers include the latest candidate's full source. Use its runtime errors and "
-            "worker receipts to repair that candidate when it showed useful training progress. "
+            "Recent challengers may include template_edit_against_incumbent, the exact checked edit "
+            "that produced the challenger from the Incumbent below. Otherwise the latest candidate "
+            "includes its full source. Use its runtime errors and worker receipts to repair that "
+            "candidate when it showed useful training progress. "
             "The last challenger's trace_difference gives the first differing action or frame versus the "
             "incumbent on the same training task, with up to four moves per policy starting there. "
             "A null difference means the recorded moves and frames match. "

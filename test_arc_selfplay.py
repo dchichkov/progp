@@ -361,6 +361,23 @@ class ArcSelfPlayTests(TestCase):
             result = trainer.run(1)
             self.assertNotEqual(result["active_revision"], result["initial_revision"])
 
+    def test_rejected_template_edit_is_reported_against_its_incumbent(self):
+        edit = '\n(template-edit [move (? updated-memory)] None)'
+
+        def propose(incumbent, evidence, history, previous):
+            if not history:
+                return edit
+            latest = history[0]
+            self.assertEqual(latest["revision"], previous["revision"].id)
+            self.assertEqual(latest["template_edit_against_incumbent"], edit)
+            self.assertNotIn("source", latest)
+            return "(finish-round)"
+
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            result = trainer.run(1)
+            self.assertEqual(result["active_revision"], result["initial_revision"])
+
     def test_policy_can_read_remaining_fuel_and_stop_with_verified_progress(self):
         class TwoLevels(World):
             def reset(self):
