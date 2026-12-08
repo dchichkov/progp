@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 16c9c6f2face7bef47de25df5f91f8fc400a96469e197c5659f7028cbb08d821
+;; Stored revision c5d7ee82217886b5bb96ecd6f9a6c6cac726cffd621a41af9c9ef76b82d2994e
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -96,48 +96,32 @@
                 panels))
             False)
         edits
-          (fn
-            [p]
-            (map
-              (fn [q] (cell (site p q)))
-              (filter
-                (fn
-                  [q]
-                  (let [s (site p q)
-                        c (color s)
-                        want (if (= (key p q) 0) (color p) (if dual (- 20 (color p)) 9))]
-                    (if
-                      (contains panels s)
-                      False
-                      (if
-                        dual
-                        (if
-                          (contains [8 12] c)
-                          (if
-                            (!= c want)
-                            (all
-                              (fn
-                                [b]
-                                (let [dx (- (get s 0) (get b 0))
-                                      dy (- (get s 1) (get b 1))]
-                                  (if
-                                    (all
-                                      [(<= (abs dx) 8)
-                                       (<= (abs dy) 8)
-                                       (= (% dx 8) 0)
-                                       (= (% dy 8) 0)])
-                                    (=
-                                      want
-                                      (if
-                                        (= (key b [(// dx 8) (// dy 8)]) 0)
-                                        (color b)
-                                        (- 20 (color b))))
+          (fn [p]
+            (let [base (color p)
+                  alt (if dual (- 20 base) 9)
+                  sites (map (fn [q] [(site p q) q]) offsets)
+                  todo (filter
+                    (fn [pair]
+                      (let [s (get pair 0)]
+                        (if (contains panels s) False
+                          (let [c (color s)]
+                            (if (if dual (contains [8 12] c) True)
+                              (let [want (if (= (key p (get pair 1)) 0) base alt)]
+                                (if (= c want) False
+                                  (if dual
+                                    (all (fn [b]
+                                      (let [dx (- (get s 0) (get b 0))
+                                            dy (- (get s 1) (get b 1))]
+                                        (if (if (<= (abs dx) 8) (<= (abs dy) 8) False)
+                                          (if (if (= (% dx 8) 0) (= (% dy 8) 0) False)
+                                            (let [bc (color b)]
+                                              (= want (if (= (key b [(// dx 8) (// dy 8)]) 0) bc (- 20 bc))))
+                                            True)
+                                          True))) panels)
                                     True)))
-                              panels)
-                            False)
-                          False)
-                        (!= c want)))))
-                offsets)))
+                              False)))))
+                    sites)]
+              (map (fn [pair] (cell (get pair 0))) todo)))
         pending (if (<= (len panels) 10) (if panels
                                            (let [first-edits (edits (get panels 0))]
                                              (if first-edits
