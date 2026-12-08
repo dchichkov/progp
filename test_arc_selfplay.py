@@ -308,6 +308,28 @@ class ArcSelfPlayTests(TestCase):
         self.assertFalse(better([more_workers, more_levels | {"verified": False}], incumbent))
         self.assertFalse(better([first | {"quality": [0, 0, 0, 0, 0]}, more_levels], incumbent))
 
+    def test_training_notes_survive_restarts_and_keep_the_latest_finding_per_topic(self):
+        seen = []
+        outputs = iter([
+            '(with-training-note "motion" "Compare two moves." (finish-round))',
+            '(with-training-note "motion" "Checked both moves."\r\n   (finish-round))',
+            '(finish-round)',
+        ])
+
+        def propose(incumbent, rows, history, previous):
+            seen.append(previous["training_notes"] if previous else [])
+            return next(outputs)
+
+        with TemporaryDirectory() as folder:
+            for _ in range(3):
+                with closing(open_store(Path(folder) / STORE)) as db:
+                    trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+                    revision = trainer.run(1)["active_revision"]
+                    self.assertEqual(db.execute("SELECT source FROM arc_proposals ORDER BY id DESC LIMIT 1")
+                                     .fetchone()[0], "(finish-round)")
+        self.assertEqual(seen, [[], [{"topic": "motion", "note": "Compare two moves.", "incumbent": revision}],
+                                [{"topic": "motion", "note": "Checked both moves.", "incumbent": revision}]])
+
     def test_cheaper_checked_decisions_can_promote_on_identical_wins(self):
         slow = '''(defprog arc-policy [view memory]
           (let [ps (points (get view "grid") 9)

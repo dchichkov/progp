@@ -587,6 +587,10 @@ class Trainer:
                 "CREATE TABLE IF NOT EXISTS arc_proposals ("
                 "id INTEGER PRIMARY KEY, incumbent TEXT NOT NULL, revision TEXT, source TEXT, error TEXT)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS arc_training_notes ("
+                "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), topic TEXT NOT NULL, note TEXT NOT NULL)"
+            )
 
     def evaluate(self, revision, tasks, stage, comparison=None):
         trials = []
@@ -751,15 +755,40 @@ class Trainer:
         source = None
         finished = False
         requested = []
+        note = None
         error = "The developer returned no policy"
         try:
-            source = self.propose(incumbent, evidence, list(history.values()), previous)
+            context = previous
+            notes = self.db.execute(
+                "SELECT topic, note, incumbent FROM arc_training_notes n JOIN arc_proposals p ON p.id=n.proposal "
+                "WHERE proposal IN (SELECT MAX(proposal) FROM arc_training_notes GROUP BY topic) "
+                "ORDER BY proposal DESC LIMIT 6"
+            ).fetchall()
+            if notes:
+                context = (previous or {"source": None, "revision": None, "error": None}) | {
+                    "training_notes": [{"topic": topic, "note": body, "incumbent": revision}
+                                       for topic, body, revision in notes]
+                }
+            source = self.propose(incumbent, evidence, list(history.values()), context)
         except SubscriptionTimeout as exc:
             error = str(exc)
             print(f"Articoder policy proposal timed out: {error}", file=sys.stderr)
         if source:
             try:
                 form = read_form(source)
+                if isinstance(form, Expression) and form and form[0] == Symbol("with-training-note"):
+                    if (len(form) != 4 or not all(isinstance(arg, String) for arg in form[1:3])
+                            or not 1 <= len(form[1]) <= 60 or not 1 <= len(form[2]) <= 768):
+                        raise ValueError('Expected (with-training-note "topic" "finding" action), '
+                                         'with up to 60 topic characters and 768 finding characters.')
+                    note = str(form[1]), str(form[2])
+                    form = form[3]
+                    # Store the submitted action verbatim for later edits and repairs.
+                    source = source.replace("\r\n", "\n").replace("\r", "\n")
+                    lines = source.split("\n")
+                    start = sum(len(line) + 1 for line in lines[:form.start_line - 1]) + form.start_column - 1
+                    end = sum(len(line) + 1 for line in lines[:form.end_line - 1]) + form.end_column
+                    source = source[start:end]
                 if form == Expression([Symbol("finish-round")]):
                     finished = True
                 elif isinstance(form, Expression) and form and form[0] == Symbol("inspect-training"):
@@ -780,10 +809,13 @@ class Trainer:
             error = f"Revision {revision} already failed the verified training comparison this round."
             candidate = None
         with self.db:
-            self.db.execute(
+            proposal = self.db.execute(
                 "INSERT INTO arc_proposals(incumbent,revision,source,error) VALUES (?,?,?,?)",
                 (incumbent.id, revision, source, error),
             )
+            if note is not None:
+                self.db.execute("INSERT INTO arc_training_notes(proposal,topic,note) VALUES (?,?,?)",
+                                (proposal.lastrowid, *note))
         reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
         inspections = previous.get("inspections", []) if previous else []
         if requested:
@@ -903,6 +935,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
             "its view contains the public grid. Your pure checked program can use points, pixel-changes, map "
             "and the other data operations. It returns one small plain-data result under its chosen program name. "
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
+            'Wrap any action as (with-training-note "topic" "finding" action) to send your next Articoder '
+            'instance a finding, a hypothesis to test, or an experiment already tried. The latest note per topic '
+            'survives rounds and restarts. The six most recently updated topics are shown with their incumbent. '
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce probe SDK actions and worker calls. On an otherwise "
             "tied game, fewer checked instructions through the move that attained that progress is an improvement. "
@@ -915,6 +950,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
         )
         if previous and previous.get("inspections"):
             prompt += "\n\nRequested training observations:\n" + json.dumps(previous["inspections"], separators=(",", ":"))
+        if previous and previous.get("training_notes"):
+            prompt += "\n\nYour earlier training notes:\n" + json.dumps(previous["training_notes"], separators=(",", ":"))
         if previous and previous["error"] is not None:
             prompt += "\n\nPrevious proposal attempt: " + previous["error"]
             if previous["revision"] is not None:
