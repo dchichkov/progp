@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 0459463859c88360f0a20c48c921446938bcc7e171b2523c1a94afbdb0b4136f
+;; Stored revision 0bb14af352d5fa132fb3c6e55231f5a89f87df4fa7084dbfdb05385b74f7fbd2
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -130,7 +130,13 @@
                           False)
                         (!= c want)))))
                 offsets)))
-        pending (if (<= (len panels) 10) (filter (fn [ms] ms) (map edits panels)) [])
+        pending (if (<= (len panels) 10) (if panels
+                                           (let [first-edits (edits (get panels 0))]
+                                             (if first-edits
+                                               [first-edits]
+                                               (filter (fn [ms] ms)
+                                                 (map (fn [i] (edits (get panels i))) (range 1 (len panels))))))
+                                           []) [])
         panelmove
           (if
             panels
