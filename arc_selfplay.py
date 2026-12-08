@@ -2447,7 +2447,8 @@ def live_worker(budget):
             "from the view map, for example (get view \"actions\") or (get view \"grid\"). The `view` "
             "and `memory` arguments are your only data bindings. The runtime view includes grid, frames, "
             "grid_rows, actions, levels, state, width, height, total, workers_left, and probe_steps_left. "
-            "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
+            "Snapshot grid_rows spans are [first-row last-row row]. A row is a hex pixel string or an "
+            "index into the snapshot's row_patterns. Runtime grid_rows always contain the hex strings. "
             "(bounds coordinates) returns [left top right bottom], or [] for no points. It also accepts pixel-changes records. "
             f"{REGION_OPERATIONS}{GRAPH_OPERATIONS}"
             "(fuel-left) reads the episode's remaining checked instruction allowance. "
@@ -2456,7 +2457,8 @@ def live_worker(budget):
             "(map-checked callback items) for callbacks that may invoke them. Use defprog, let, if, fn, "
             f"do and vectors. {POLICY_DATA_CONTRACT} Callable capabilities: "
             + ", ".join(policy_capabilities()) + ".\n\n"
-            + json.dumps({"view": view, "role": role, "task": objective, "evidence": evidence})
+            + json.dumps({"role": role, "task": objective, **training_observations({"view": view}),
+                          "evidence": evidence}, separators=(",", ":"))
         )
         return budget.call(provider, prompt, "arc-worker", "arc-worker", wait_for_inflight=True)
 

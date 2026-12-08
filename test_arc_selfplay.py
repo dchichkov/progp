@@ -13,7 +13,7 @@ from unittest import TestCase
 from contextlib import closing
 
 from arc_sdk import observation
-from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
+from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, live_worker, program
 from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, decision_after_clear, distances_to, grid_bands, incumbent_context, pixel_changes, points, read_training_action, region, run_starts, training_analyzer, training_evidence, training_observations, worker_result
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
@@ -721,6 +721,32 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(frame | {"grid_rows": restored}, original[key])
         self.assertEqual(encoded["early_actions"], original["early_actions"])
         self.assertEqual(training_observations({"initial": initial}), {"initial": initial})
+
+    def test_live_worker_receives_lossless_grid_role_task_and_evidence(self):
+        budget = ArcModelBudget(100_000, 10_000)
+        reply = {"source": "(defprog arc-worker [view memory] 1)",
+                 "usage": {"input_tokens": 500, "output_tokens": 10}}
+        evidence = {"row_patterns": ["keep verbatim"], "notes": [["with spaces", 1]]}
+        rows = ["0" * 64, "f" * 64]
+        with patch("subscription.subscription_client") as client:
+            provider = client.return_value
+            provider.return_value = reply
+            worker = live_worker(budget)
+            for sequence, shared in ((rows, False), (rows * 4, True)):
+                with self.subTest(shared=shared):
+                    spans = [[i, i, row] for i, row in enumerate(sequence)]
+                    view = {"levels": 1, "grid_rows": spans}
+                    self.assertEqual(worker(view, "mapper", "find exit", evidence), reply)
+                    prompt = provider.call_args.args[1]
+                    payload = json.loads(prompt.rsplit("\n\n", 1)[1])
+                    self.assertEqual("row_patterns" in payload, shared)
+                    if shared:
+                        patterns = payload.pop("row_patterns")
+                        encoded = payload["view"]["grid_rows"]
+                        payload["view"]["grid_rows"] = [[a, b, patterns[i]] for a, b, i in encoded]
+                    self.assertEqual(payload, {"role": "mapper", "task": "find exit",
+                                               "view": view, "evidence": evidence})
+            client.assert_called_once_with(prompt_limit=None)
 
     def test_delimiter_diagnostics_identify_the_mismatch_and_its_opener(self):
         source = '(defprog invalid [view memory]\n  (let [answer [1 2)] answer))'
