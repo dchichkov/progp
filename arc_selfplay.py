@@ -489,6 +489,8 @@ def training_evidence(rows, inspection_task=None):
                                             "quality", "progress_steps", "probe_steps")}
         entry.update(fuel=row.get("fuel"), instructions_to_progress=row.get("instructions_to_progress"),
                      worker_count=len(row["workers"]), recent_moves=[event["move"] for event in row["trace"][-24:]])
+        if "prior_deployed_levels" in row:
+            entry["prior_deployed_levels"] = row["prior_deployed_levels"]
         worker_tokens = Counter()
         for worker in row["workers"]:
             usage = worker.get("usage") or {}
@@ -883,6 +885,7 @@ class Trainer:
         self.space = Space(db, policy_capabilities())
         # Retries frequently inspect the same recent, immutable challenger revisions.
         self.recent_revision = lru_cache(maxsize=4)(self.space.load)
+        self.prior_training_levels = lru_cache(maxsize=1)(self._prior_training_levels)
         self.better = program("arc-better")
         draft = program("arc-propose", {"need": need, "better?": self.better})
         self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft}, fuel=EVOLVE_FUEL)
@@ -909,6 +912,7 @@ class Trainer:
                 "CREATE TABLE IF NOT EXISTS arc_trials ("
                 "id INTEGER PRIMARY KEY, stage TEXT NOT NULL, revision TEXT NOT NULL, receipt TEXT NOT NULL)"
             )
+            db.execute("CREATE INDEX IF NOT EXISTS arc_trials_revision ON arc_trials(revision)")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS arc_proposals ("
                 "id INTEGER PRIMARY KEY, incumbent TEXT NOT NULL, revision TEXT, source TEXT, error TEXT)"
@@ -938,6 +942,25 @@ class Trainer:
                 "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), "
                 "palette TEXT NOT NULL, control TEXT NOT NULL, recolored TEXT NOT NULL)"
             )
+
+    def _prior_training_levels(self, incumbent_id):
+        """Latest verified practice score for matching layouts in each earlier deployment."""
+        deployments = self.db.execute(
+            "SELECT revision FROM deployments WHERE environment=? AND program=? AND suite=? AND revision<>? "
+            "GROUP BY revision ORDER BY MAX(seq) DESC LIMIT 7", (ROUTE, POLICY, self.suite, incumbent_id),
+        ).fetchall()
+        previous = []
+        for revision, in reversed(deployments):
+            scores = {}
+            for task, game_id, initial, levels in self.db.execute(
+                "SELECT json_extract(receipt,'$.task'),json_extract(receipt,'$.game_id'),"
+                "json_extract(receipt,'$.initial'),json_extract(receipt,'$.levels') FROM arc_trials "
+                "WHERE revision=? AND stage='training' AND json_extract(receipt,'$.verified')=1 "
+                "AND json_extract(receipt,'$.worker_limit')=? ORDER BY id", (revision, self.player.worker_limit),
+            ):
+                scores[tuple(json.loads(task)), game_id, initial] = levels
+            previous.append(scores)
+        return previous
 
     def evaluate(self, revision, tasks, stage, comparison=None):
         trials = []
@@ -1265,7 +1288,15 @@ class Trainer:
                     "training_notes": [{"topic": topic, "note": body, "incumbent": revision}
                                        for topic, body, revision in notes]
                 }
-            source = self.propose(incumbent, evidence, list(history.values()), context)
+            past = self.prior_training_levels(incumbent.id)
+            proposal_evidence = []
+            for trial in evidence:
+                identity = (tuple(trial["task"]), trial["game_id"], trial["initial"])
+                levels = [scores.get(identity) for scores in past]
+                if any(value is not None for value in levels):
+                    trial = trial | {"prior_deployed_levels": levels}
+                proposal_evidence.append(trial)
+            source = self.propose(incumbent, proposal_evidence, list(history.values()), context)
         except SubscriptionTimeout as exc:
             error = str(exc)
             print(f"Articoder policy proposal timed out: {error}", file=sys.stderr)
@@ -1511,6 +1542,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce probe SDK actions and worker calls. On an otherwise "
             "tied game, fewer checked instructions through the move that attained that progress is an improvement. "
+            "prior_deployed_levels gives the latest verified training level counts for earlier deployed policies "
+            "on this task and starting frame, oldest first; null means no matching receipt. Worker draws can vary. "
+            "When levels plateau below completion, investigate the first uncleared level. Test a rule based on "
+            "public observations and use the result to change how your harness explores unfamiliar games. "
             "Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
             "Available functions: " + ", ".join(capabilities()) + ".\n\nIncumbent:\n" + incumbent.source

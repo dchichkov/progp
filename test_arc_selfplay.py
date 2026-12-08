@@ -51,6 +51,35 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_deployed_level_history_uses_only_verified_matching_practice_episodes(self):
+        task = ("seen", 0)
+        with closing(open_store(":memory:")) as db:
+            trainer = Trainer(db, Player(worlds, 4), [task], [], None)
+            base = trainer.bootstrap()
+            first, = trainer.evaluate(base, [task], "training")
+            for source in (OVERFIT, ADAPTIVE):
+                incumbent = trainer.space.active(ROUTE, base.program)
+                policy = trainer.space.commit(source, incumbent)
+                trainer.space.authorize(ROUTE, base.program, trainer.suite, lambda _: True)
+                trainer.space.activate(ROUTE, policy, incumbent.id)
+                trainer.evaluate(policy, [task], "training")
+            for stage, overrides in (("confirmation", {}), ("training", {"verified": False}),
+                                     ("training", {"worker_limit": 99}), ("training", {"initial": "different"}),
+                                     ("training", {"game_id": "different"}), ("training", {"task": ["seen", 1]})):
+                row = first | overrides | {"levels": 99}
+                with db:
+                    db.execute("INSERT INTO arc_trials(stage,revision,receipt) VALUES (?,?,?)",
+                               (stage, base.id, json.dumps(row)))
+            observed = []
+            def propose(incumbent, evidence, history, previous):
+                observed.append(training_evidence(evidence)[0]["prior_deployed_levels"])
+                return "(finish-round)"
+            trainer.propose = propose
+            trainer.run(1)
+            self.assertEqual(observed, [[0, 1]])
+            self.assertNotIn("prior_deployed_levels", json.loads(db.execute(
+                "SELECT receipt FROM arc_trials ORDER BY id DESC LIMIT 1").fetchone()[0]))
+
     def test_training_worker_limit_replays_exact_replies_without_live_calls(self):
         calls = []
         def work(view, role, objective, evidence):
