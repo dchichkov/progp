@@ -7,7 +7,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import analyze_samples, challenger_feedback, region, training_analyzer, training_evidence, training_observations
+from arc_selfplay import analyze_samples, challenger_feedback, read_training_action, region, training_analyzer, training_evidence, training_observations
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
@@ -163,6 +163,25 @@ class ArcSelfPlayTests(TestCase):
         for invalid in ([[1]], [[0, 2, 3]], [[True, 0]], [[0, 1]] * 4097):
             with self.subTest(invalid=invalid[:1]), self.assertRaises(ValueError):
                 run([invalid])
+
+    def test_only_training_replay_envelopes_allow_an_implicit_final_parenthesis(self):
+        query = '(inspect-training "incumbent" "seen" 0 [0] (defprog inspect [ss] (len ss)))'
+        note = '(with-training-note "topic" "text" ' + query + ')'
+        probe = '(probe-training "incumbent" "seen" 0 0 [[[1]]])'
+        for full in (query, note, probe):
+            self.assertEqual(read_training_action(full), (read_form(full), full))
+            text = full[:-1] + " ; outer close omitted"
+            with self.assertRaises(ValueError):
+                read_form(text)
+            form, recorded = read_training_action(text)
+            self.assertEqual(form, read_form(full))
+            self.assertEqual(read_form(recorded), form)
+        for text in (query[:-2], query.replace("[0]", "[0)"), "(finish-round",
+                     '(with-training-note "a" "b" (finish-round)', "(template-edit 1 2",
+                     '(test-palette "incumbent" "seen" 0 [] 1 0', '(defprog arc-policy [v m] [[1] m]',
+                     '(finish-round) ' + query[:-1], '(inspect-training "unterminated'):
+            with self.subTest(source=text), self.assertRaises(ValueError):
+                read_training_action(text)
 
     def test_bounds_accepts_checked_pixel_changes(self):
         form = read_prog('(defprog delta [grids] (bounds (pixel-changes (get grids 0) (get grids 1))))')
@@ -504,7 +523,8 @@ class ArcSelfPlayTests(TestCase):
         def propose(incumbent, rows, history, previous):
             match next(calls):
                 case 0:
-                    return prefix + paths + ' ' + measure + ')'
+                    # The outer diagnostic parenthesis can be omitted on the wire.
+                    return prefix + paths + ' ' + measure
                 case 1:
                     result = previous["inspections"][-1]
                     self.assertEqual(result["probe_from"], 1)

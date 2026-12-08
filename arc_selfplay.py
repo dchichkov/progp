@@ -458,6 +458,28 @@ def view_delta(before, after):
     return {"changed": len(changes), "sample": changes[:24]}
 
 
+def read_training_action(source):
+    """Allow the final outer parenthesis to be implicit on a replay diagnostic."""
+    try:
+        return read_form(source), source
+    except ValueError as original:
+        # The checked reader still validates the whole request, including any
+        # measurement program. Only inspect/probe envelopes use this shorthand.
+        if not str(original).startswith("Incomplete program source. Expected ')'"):
+            raise
+        closed = source + "\n)"
+        try:
+            form = read_form(closed)
+        except ValueError:
+            raise original from None
+        action = form
+        if isinstance(form, Expression) and len(form) == 4 and form[0] == Symbol("with-training-note"):
+            action = form[3]
+        if isinstance(action, Expression) and action and action[0] in (Symbol("inspect-training"), Symbol("probe-training")):
+            return form, closed
+        raise
+
+
 def training_analyzer(form, samples):
     analyzer = compile_prog(form, capabilities(), fuel=TRAINING_ANALYSIS_FUEL_PER_FRAME * samples)
     if len(analyzer.form[2]) != 1:
@@ -1063,7 +1085,7 @@ class Trainer:
             print(f"Articoder policy proposal timed out: {error}", file=sys.stderr)
         if source:
             try:
-                form = read_form(source)
+                form, source = read_training_action(source)
                 if isinstance(form, Expression) and form and form[0] == Symbol("with-training-note"):
                     if (len(form) != 4 or not all(isinstance(arg, String) for arg in form[1:3])
                             or not 1 <= len(form[1]) <= 60 or not 1 <= len(form[2]) <= 768):
