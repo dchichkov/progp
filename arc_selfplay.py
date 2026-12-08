@@ -63,6 +63,8 @@ REGION_OPERATIONS = (
     "(region grid x y width height) returns the pixels inside a rectangle as a flat row-major vector, "
     "clipped to the public grid. (in-region records x y width height) keeps the points or pixel changes "
     "inside that rectangle, preserving coordinates and order. (count-of values item) counts equal items in a vector. "
+    "(components grid x y width height) lists four-connected same-color regions within that rectangle as "
+    "[color area left top right bottom], in order of their first pixel, with inclusive grid coordinates. "
     "(run-starts values) returns [index,value] at each change. For a sequence of public frames, "
     "(grid-bands grids x y width height) shares exact hexadecimal row_patterns across up to 32 grids of pixels. "
     "Each frames entry is a list of [first_y,last_y,row_index] spans with inclusive original row numbers. "
@@ -219,6 +221,44 @@ def region(grid, x, y, width, height):
     return [pixel for row in grid[max(0, y):max(0, y + height)] for pixel in row[left:right]]
 
 
+def components(grid, x, y, width, height):
+    check_grid(grid)
+    check_rectangle(x, y, width, height)
+    left, top = max(0, x), max(0, y)
+    rows = [row[left:max(0, x + width)] for row in grid[top:max(0, y + height)]]
+    stride = max(map(len, rows), default=0) + 2
+    # A border of non-pixels also fills any missing cells of a short row.
+    outside = 16
+    pixels = bytearray([outside]) * (stride * (len(rows) + 2))
+    for row_index, row in enumerate(rows, 1):
+        if any(type(pixel) is not int or not 0 <= pixel < outside for pixel in row):
+            raise ValueError("components requires integer pixel colors from 0 to 15")
+        start = row_index * stride + 1
+        pixels[start:start + len(row)] = bytes(row)
+    regions = []
+    for start, color in enumerate(pixels):
+        if color == outside:
+            continue
+        pending = [start]
+        pixels[start] = outside
+        area = 0
+        min_x = max_x = start % stride
+        last = start
+        while pending:
+            position = pending.pop()
+            area += 1
+            column = position % stride
+            min_x, max_x = min(min_x, column), max(max_x, column)
+            last = max(last, position)
+            for neighbor in (position - stride, position + stride, position - 1, position + 1):
+                if pixels[neighbor] == color:
+                    pixels[neighbor] = outside
+                    pending.append(neighbor)
+        regions.append([color, area, left + min_x - 1, top + start // stride - 1,
+                        left + max_x - 1, top + last // stride - 1])
+    return regions
+
+
 def in_region(records, x, y, width, height):
     check_rectangle(x, y, width, height)
     if type(records) is not list or len(records) > 4096:
@@ -341,7 +381,7 @@ def capabilities():
         "put": put, "len": len, "contains": operator.contains,
         "map?": lambda value: type(value) is dict, "vector?": lambda value: type(value) is list,
         "append": lambda items, value: [*items, value],
-        "points": points, "region": region, "in-region": in_region, "count-of": list.count,
+        "points": points, "region": region, "components": components, "in-region": in_region, "count-of": list.count,
         "run-starts": run_starts, "grid-bands": grid_bands,
         "bounds": bounds, "pixel-changes": pixel_changes, "grid-edges": grid_edges, "distances-to": distances_to,
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],

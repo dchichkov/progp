@@ -15,6 +15,7 @@ from contextlib import closing
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, live_worker, program
 from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, decision_after_clear, distances_to, grid_bands, incumbent_context, pixel_changes, points, read_training_action, region, run_starts, training_analyzer, training_evidence, training_observations, worker_result
+from arc_selfplay import components
 from prog_eval import read_form, read_prog
 from prog_profile import profile_outer_bindings
 from releases import open_store, replace_subtree
@@ -54,6 +55,22 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_component_geometry_uses_four_neighbors_and_absolute_clipped_coordinates(self):
+        grid = [[1, 0, 1, 2], [1, 1, 1, 2], [0, 1], [1, 0, 2]]
+        self.assertEqual(components(grid, -2, -1, 8, 6), [
+            [1, 6, 0, 0, 2, 2], [0, 1, 1, 0, 1, 0], [2, 2, 3, 0, 3, 1],
+            [0, 1, 0, 2, 0, 2], [1, 1, 0, 3, 0, 3], [0, 1, 1, 3, 1, 3],
+            [2, 1, 2, 3, 2, 3],
+        ])
+        self.assertEqual(components(grid, 1, 2, 3, 2),
+                         [[1, 1, 1, 2, 1, 2], [0, 1, 1, 3, 1, 3], [2, 1, 2, 3, 2, 3]])
+        for rect in ((8, 8, 10, 10), (-5, -2, 1, 1), (0, 0, 0, 4)):
+            self.assertEqual(components(grid, *rect), [])
+        with self.assertRaisesRegex(ValueError, "pixel colors"):
+            components([[16]], 0, 0, 1, 1)
+        with self.assertRaisesRegex(ValueError, "up to 64"):
+            components([[]] * 65, 0, 0, 1, 1)
+
     def test_proposal_headroom_accounts_for_both_token_limits_and_one_baseline_draw(self):
         from arc_selfplay import confirmation_headroom
 

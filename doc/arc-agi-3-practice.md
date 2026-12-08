@@ -56,6 +56,8 @@ Use `(run-starts values)` to find consecutive bands in a row or changes in a seq
 
 The result includes the clipped starting column `x`, hexadecimal `row_patterns`, and one entry in `frames` per grid. Each frame lists `[first_y last_y row_index]` spans using inclusive original row coordinates. The order matches the requested observations. Policies and workers can use the same operations.
 
+For object geometry, `(components grid x y width height)` groups equal-color pixels connected along an edge inside the rectangle. It returns `[color area left top right bottom]` for each region in row-major order of its first pixel. Bounds are inclusive and use coordinates in the original grid. Two disconnected pieces can move while their color’s total area and bounding box stay the same.
+
 An Articoder experiment can choose which branch to extend after observing its siblings. Pass a checked program in place of the fixed paths. Node 0 is the starting position. Each `try-move` returns a node number and its public view. For example, this experiment compares the visible effects of two available actions and repeats the action that changed more pixels.
 
 ```lisp
