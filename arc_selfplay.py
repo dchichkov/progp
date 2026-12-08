@@ -759,6 +759,15 @@ def diagnostic_score(trial):
     return {key: trial[key] for key in fields if key in trial} | {"worker_count": len(trial["workers"])}
 
 
+def recorded_worker_replies(trial):
+    replies = {}
+    for worker in trial["workers"]:
+        if "request_sha256" in worker:
+            reply = {"source": worker["source"]} if "source" in worker else {"error": worker["error"]}
+            replies[worker["request_sha256"], worker["request_index"]] = {"result": reply, "error": None}
+    return replies
+
+
 def trace_difference(incumbent, challenger):
     for index, (before, after) in enumerate(zip(incumbent, challenger)):
         if before["move"] != after["move"] or before["frame"] != after["frame"]:
@@ -829,7 +838,7 @@ class Player:
                 for future in futures:
                     future.cancel()
 
-    def trial(self, revision, task, worker_replies=None, *, replay_only=False):
+    def trial(self, revision, task, worker_replies=None, *, replay_only=False, observe_decision=None):
         session = self.worlds(task)
         frame = session.reset()
         initial = self.frame_fingerprint(frame)
@@ -996,6 +1005,8 @@ class Player:
                 raise ValueError(f"Unexpected play effect: {request.name}")
             decision, remaining = request.args
             move = check_decision(decision, frame)
+            if observe_decision is not None:
+                observe_decision(len(trace) + 1, frame, move, decision[1])
             previous = frame
             live_steps += 1
             frame = session.step(move)
@@ -1251,11 +1262,7 @@ class Trainer:
             raise ValueError("Choose an independently verified training episode in the current proposal context.")
         if not 0 <= limit <= baseline.get("worker_limit", self.player.worker_limit):
             raise ValueError("Choose a worker limit between zero and the recorded episode allowance.")
-        replies = {}
-        for worker in baseline["workers"]:
-            if "request_sha256" in worker:
-                reply = ({"source": worker["source"]} if "source" in worker else {"error": worker["error"]})
-                replies[worker["request_sha256"], worker["request_index"]] = {"result": reply, "error": None}
+        replies = recorded_worker_replies(baseline)
         player = Player(self.player.worlds, self.player.steps, worker_limit=int(limit),
                         probe_limit=self.player.probe_limit, fuel=self.player.fuel)
         alternate = player.trial(self.recent_revision(baseline["revision"]), task, replies, replay_only=True)
@@ -1542,6 +1549,39 @@ class Trainer:
             depth *= 2
         return tests
 
+    def inspect_decisions(self, trial, requested, measurement, usage):
+        if len(requested) != 2 or measurement is None:
+            raise ValueError("Supply (decisions action-numbers) and a measurement of the reconstructed decisions.")
+        actions = requested[1] if isinstance(requested[1], List) else [requested[1]]
+        if (not trial["verified"] or not 1 <= len(actions) <= TRAINING_ANALYSIS_FRAME_LIMIT
+                or not all(isinstance(n, Integer) and 1 <= n <= len(trial["trace"]) for n in actions)):
+            raise ValueError(f"Choose one to {TRAINING_ANALYSIS_FRAME_LIMIT} recorded moves, numbered from 1, in a verified training episode.")
+        actions = dict.fromkeys(map(int, actions))
+        analyzer = training_analyzer(measurement, len(actions))
+        samples = {}
+        memory = {}
+
+        def observe(number, view, move, next_memory):
+            nonlocal memory
+            if number in actions:
+                samples[number] = {"action_number": number, "view": view, "move": move,
+                                   "memory_before": memory, "memory_after": next_memory}
+            memory = next_memory
+
+        end = max(actions)
+        player = Player(self.player.worlds, end, worker_limit=trial.get("worker_limit", self.player.worker_limit),
+                        probe_limit=self.player.probe_limit, fuel=self.player.fuel)
+        replay = player.trial(self.recent_revision(trial["revision"]), tuple(trial["task"]),
+                              recorded_worker_replies(trial), replay_only=True, observe_decision=observe)
+        for key, count in replay["sdk_calls"].items():
+            usage["resets" if key.endswith("resets") else "replay_steps"] += count
+        if (not replay["verified"] or replay["initial"] != trial["initial"] or replay["game_id"] != trial["game_id"]
+                or trace_difference(trial["trace"][:end], replay["trace"]) is not None):
+            raise ValueError("The recorded policy decisions could not be reproduced: " +
+                             (replay["error"] or "the game, moves, or frames changed."))
+        result = analyze_samples(analyzer, [samples[n] for n in actions])
+        return [{"revision": trial["revision"], "task": trial["task"], "decisions": list(actions), **result}]
+
     def inspect_training(self, form, recordings, usage=None, branches=None, discoveries=None):
         probing = bool(form) and form[0] == Symbol("probe-training")
         arities = (6, 7) if probing else (5, 6)
@@ -1562,6 +1602,8 @@ class Trainer:
                                  + discovery["inspect"])
             raise ValueError("No matching training episode in the current proposal context.")
         usage = Counter() if usage is None else usage
+        if not probing and isinstance(requested, Expression) and requested and requested[0] == Symbol("decisions"):
+            return self.inspect_decisions(trial, requested, form[5] if len(form) == 6 else None, usage)
         clear_info = {}
         if clear_request:
             if len(requested) != 3 or not isinstance(requested[1], Integer) or not 0 < requested[1] < 2**63:
@@ -2142,6 +2184,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             f"Select up to {TRAINING_ANALYSIS_FRAME_LIMIT} steps. Each sample has action_number, move and view; "
             "its view contains the public grid. Your pure checked program can use points, pixel-changes, map "
             f"and the other data operations. Return a plain-data summary of at most {TRAINING_ANALYSIS_RESULT_BYTES} JSON bytes. "
+            'To inspect your own decision state, select (decisions [move-numbers]) with a measurement. '
+            'Moves start at 1. Each sample has the public view before the move, the chosen move, action_number, '
+            'memory_before and memory_after. The stored policy replays its recorded workers with zero new model calls. '
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
             "After an inspection the baseline includes detailed observations for that training task "
             "and outcomes for every task. You may inspect any listed training episode. "

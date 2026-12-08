@@ -348,6 +348,45 @@ class ArcSelfPlayTests(TestCase):
             with self.assertRaisesRegex(ValueError, "recorded episode allowance"):
                 trainer.compare_workers(read_form('(test-workers "incumbent" "seen" 0 3)'), saved)
 
+    def test_decision_inspection_replays_memory_public_frames_and_exact_recorded_workers(self):
+        class SequenceWorld(World):
+            def step(self, move):
+                self.grid = [[self.grid[0][0] + 1]]
+                return observation("NOT_FINISHED", 0, 1, [6], [self.grid])
+
+        calls = []
+        def worker(view, role, task, evidence):
+            calls.append(role)
+            return {"source": "(defprog arc-worker [view memory] 7)"}
+        policy = '''(defprog arc-policy [view memory]
+          (let [n (lookup memory "n" 0) team (if (= n 0) (delegate [["read" "read a counter" []]]) [])
+                inc (if team (try-worker (get team 0) view memory) 1)]
+            [[6 0 0] (put memory "n" (+ n inc))]))'''
+        measure = '''(defprog report [samples] (map (fn [s]
+          [(get s "action_number") (get s "move") (get (get (get (get s "view") "grid") 0) 0)
+           (lookup (get s "memory_before") "n" 0) (get (get s "memory_after") "n")]) samples))'''
+        with closing(open_store(":memory:")) as db:
+            player = Player(lambda task: SequenceWorld(*task), 5, worker, 1)
+            trainer = Trainer(db, player, [("seen", 0)], [], None)
+            revision = trainer.space.commit(policy, trainer.bootstrap())
+            trial = player.trial(revision, ("seen", 0))
+            request = read_form(f'(inspect-training "incumbent" "seen" 0 (decisions [3 1 3]) {measure})')
+            saved = {("incumbent", ("seen", 0)): trial}
+            usage = Counter()
+            result, = trainer.inspect_training(request, saved, usage)
+            self.assertEqual(result["decisions"], [3, 1])
+            self.assertEqual(result["result"], [[3, [6, 0, 0], 2, 8, 9], [1, [6, 0, 0], 0, 0, 7]])
+            self.assertEqual(calls, ["read"])
+            self.assertEqual(usage, {"resets": 2, "replay_steps": 6})
+            for change, error in (({"workers": []}, "No recorded reply"), ({"initial": "changed"}, "could not be reproduced"),
+                                  ({"verified": False}, "verified training episode")):
+                with self.subTest(change=list(change)), self.assertRaisesRegex(ValueError, error):
+                    trainer.inspect_training(request, {("incumbent", ("seen", 0)): trial | change})
+            for positions in ("[]", "0", "6"):
+                with self.subTest(positions=positions), self.assertRaisesRegex(ValueError, "numbered from 1"):
+                    trainer.inspect_training(read_form(f'(inspect-training "incumbent" "seen" 0 (decisions {positions}) {measure})'), saved)
+            self.assertEqual(calls, ["read"])
+
     def test_practice_color_feedback_is_paired_worker_free_and_reused_after_restart(self):
         class Colors:
             def __init__(self, task):
