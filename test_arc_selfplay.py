@@ -270,6 +270,38 @@ class ArcSelfPlayTests(TestCase):
             with self.assertRaisesRegex(ValueError, "up to eight"):
                 try_policy('(policy 1 (unknown))')
 
+    def test_submitting_a_saved_practice_edit_runs_full_comparison_and_checks_its_parent(self):
+        task = ("seen", 0)
+        with closing(open_store(":memory:")) as db:
+            def new_trainer(propose):
+                return Trainer(db, Player(worlds, 4, probe_limit=2), [task], [("seen", 1)], propose)
+            trainer = new_trainer(None)
+            parent = trainer.bootstrap()
+            original = trainer.space.commit('(defprog arc-policy [view memory] [[6 0 0] memory])', parent)
+            trainer.space.authorize(ROUTE, original.program, trainer.suite, lambda _: True)
+            trainer.space.activate(ROUTE, original, parent.id)
+            probe = ('(probe-training "incumbent" "seen" 0 0 (policy 1 (template-edit [6 0 0] '
+                     '[6 (get (get (points (get view "grid") 9) 0) 0) 0])))')
+            receipts = []
+            def rehearse(incumbent, evidence, history, previous):
+                if previous:
+                    receipts.append(previous["inspections"][-1])
+                    return "(finish-round)"
+                return probe
+            trainer.propose = rehearse
+            self.assertEqual(trainer.run(1)["active_revision"], original.id)
+            receipt, = receipts
+            replayed = new_trainer(lambda *_: receipt["submit"]).run(1)
+            self.assertEqual(replayed["active_revision"], receipt["edited_revision"])
+            self.assertEqual(replayed["trials"], 4)
+            self.assertEqual(replayed["rounds"][0]["policy_restart_sdk_calls"], {})
+            def stale(incumbent, evidence, history, previous):
+                if previous is None:
+                    return receipt["submit"]
+                self.assertIn("current incumbent", previous["error"])
+                return "(finish-round)"
+            self.assertEqual(new_trainer(stale).run(1)["active_revision"], receipt["edited_revision"])
+
     def test_terminal_probe_discovery_survives_failed_analysis_and_restart(self):
         task = ("seen", 0)
         for experiment in ('[[[6 1 0]]] (defprog broken [samples] (get [] 99))',

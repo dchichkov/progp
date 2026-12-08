@@ -1230,6 +1230,10 @@ class Trainer:
                 "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), topic TEXT NOT NULL, note TEXT NOT NULL)"
             )
             db.execute(
+                "CREATE TABLE IF NOT EXISTS arc_tested_edits ("
+                "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), revision TEXT NOT NULL REFERENCES revisions(id))"
+            )
+            db.execute(
                 "CREATE TABLE IF NOT EXISTS arc_training_inspections ("
                 "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), resets INTEGER NOT NULL, "
                 "replay_steps INTEGER NOT NULL, branch_steps INTEGER NOT NULL)"
@@ -2162,6 +2166,17 @@ class Trainer:
                     candidate = self.space.edit(incumbent, form)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("revise-training"):
                     candidate = self.revise_training(incumbent, form, history)
+                elif isinstance(form, Expression) and form and form[0] == Symbol("submit-training"):
+                    row = None
+                    if len(form) == 2 and isinstance(form[1], Integer) and 0 < form[1] < 2**63:
+                        row = self.db.execute(
+                            "SELECT e.revision,p.source FROM arc_tested_edits e JOIN arc_proposals p ON p.id=e.proposal "
+                            "JOIN revisions r ON r.id=e.revision WHERE e.proposal=? AND r.parent=? AND p.incumbent=?",
+                            (int(form[1]), incumbent.id, incumbent.id),
+                        ).fetchone()
+                    if row is None or experiment_task(row[1]) not in baseline_by_task:
+                        raise ValueError("Choose a verified practice edit tested against the current incumbent.")
+                    candidate = self.recent_revision(row[0])
                 else:
                     form = read_prog(source)
                     if str(form[1]) != POLICY or tuple(map(str, form[2])) != POLICY_SIGNATURE:
@@ -2186,6 +2201,11 @@ class Trainer:
                 "INSERT INTO arc_proposals(incumbent,revision,source,error) VALUES (?,?,?,?)",
                 (incumbent.id, revision, source, error),
             )
+            if (requested and requested[0].get("edited_revision") and requested[0]["revision"] == incumbent.id
+                    and requested[0]["policy_restart"]["verified"]):
+                self.db.execute("INSERT INTO arc_tested_edits VALUES (?,?)",
+                                (proposal.lastrowid, requested[0]["edited_revision"]))
+                requested[0]["submit"] = f"(submit-training {proposal.lastrowid})"
             if saved_analysis is not None:
                 self.db.execute("INSERT INTO arc_analysis_results VALUES (?,?,?)",
                                 (proposal.lastrowid, requested[0]["revision"], saved_analysis))
@@ -2439,8 +2459,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             '(policy moves) or (policy moves workers) instead of paths in probe-training. Set workers only when '
             'you need live delegation; the same round token allowance applies. '
             'To try a policy change at that position, append up to eight template-edit forms inside (policy ...). '
-            'The edited harness starts with empty memory and runs under the same probe limits. Submit the '
-            'edits in a regular proposal to test the full games and enter fresh confirmation. '
+            'The edited harness starts with empty memory and runs under the same probe limits. A verified '
+            'edit of the incumbent returns a submit form. Return it to test the exact child on full games '
+            'and enter fresh confirmation. '
             'For adaptive branching in one request, replace paths with (defprog experiment [root] ...). '
             'The root has node 0 and a public view. (try-move parent-node move) returns a fresh node and view. '
             'Compare siblings, then extend the most promising node using what you observed. Use map-checked '
