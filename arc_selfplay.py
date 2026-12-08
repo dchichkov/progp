@@ -2329,6 +2329,8 @@ def main():
             args.state.mkdir(parents=True, exist_ok=True)
             propose = live_proposer(args.state / "activity.sqlite3", budget, args.workers, args.probe_steps) if args.rounds else None
             with closing(open_store(args.state / STORE)) as db:
+                # External trace readers may hold a snapshot throughout a replay.
+                db.execute("PRAGMA journal_mode=WAL").fetchone()
                 trainer = Trainer(
                     db, player, [(game, 0) for game in TRAIN], [(game, 1) for game in TRAIN], propose,
                     color_check_steps=args.color_check_steps,

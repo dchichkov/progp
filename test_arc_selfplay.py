@@ -1,8 +1,10 @@
 import json
+import sqlite3
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from itertools import count
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event
@@ -51,6 +53,29 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_external_trace_reader_can_keep_its_snapshot_while_training_commits(self):
+        from arc_selfplay import main
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / STORE
+            with closing(open_store(path)) as legacy:
+                self.assertEqual(legacy.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+            args = ["arc_selfplay.py", "--state", folder, "--workers", "0", "--steps", "4", "train", "--rounds", "0"]
+            with patch("sys.argv", args), patch("arc_selfplay.SDKWorlds", return_value=worlds), patch("sys.stdout", StringIO()):
+                self.assertEqual(main(), 0)
+            with (closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader,
+                  closing(open_store(path)) as writer):
+                writer.execute("PRAGMA busy_timeout=0")
+                reader.execute("BEGIN")
+                query = "SELECT COUNT(*) FROM arc_trials"
+                before, = reader.execute(query).fetchone()
+                trainer = Trainer(writer, Player(worlds, 4, probe_limit=16), [(g, 0) for g in TRAIN], [(g, 1) for g in TRAIN],
+                                  None, color_check_steps=4)
+                trainer.evaluate(trainer.bootstrap(), [(TRAIN[0], 0)], "training")
+                self.assertEqual(reader.execute(query).fetchone(), (before,))
+                reader.commit()
+                self.assertEqual(reader.execute(query).fetchone(), (before + 1,))
+
     def test_policy_restart_uses_fresh_requested_workers_and_caches_verified_worker_free_runs(self):
         calls = []
         def worker(view, role, objective, evidence):
