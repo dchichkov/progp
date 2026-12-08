@@ -21,6 +21,8 @@ A training probe returns a `from` pair for each unfinished branch below the epis
 
 Training notes include the matching positions saved by that experiment. Use `(inspect-training "incumbent" "ar25" 0 "positions")` to recall the six most recent sets for that task. Each set gives a proposal number and pairs of branch number and path length. For example, if proposal 410 lists `[3,33]`, use `[410 3]` to resume at move 33.
 
+Use `(inspect-training 508)` to read the source and recorded error for a previous practice inspection or probe. At the start of a round, each task can identify a recent failed experiment by proposal number. Source retrieval uses zero SDK calls.
+
 An Articoder experiment can choose which branch to extend after observing its siblings. Pass a checked program in place of the fixed paths. Node 0 is the starting position. Each `try-move` returns a node number and its public view. For example, this experiment compares the visible effects of two available actions and repeats the action that changed more pixels.
 
 ```lisp

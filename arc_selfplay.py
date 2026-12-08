@@ -539,6 +539,8 @@ def training_evidence(rows, inspection_task=None):
                      worker_count=len(row["workers"]), recent_moves=[event["move"] for event in row["trace"][-24:]])
         if "prior_deployed_levels" in row:
             entry["prior_deployed_levels"] = row["prior_deployed_levels"]
+        if "earlier_experiment_error" in row:
+            entry["earlier_experiment_error"] = row["earlier_experiment_error"]
         worker_tokens = Counter()
         for worker in row["workers"]:
             usage = worker.get("usage") or {}
@@ -602,6 +604,19 @@ def training_probe_path(path):
             raise ValueError("A training rollout program takes a public view and a memory map.")
         return int(path[1]), driver
     raise ValueError("Supply a nonempty fixed move path or (rollout max-moves (defprog driver [view memory] ...)).")
+
+
+def experiment_task(source):
+    if not source or not source.lstrip().startswith(("(inspect-training", "(probe-training")):
+        return None
+    try:
+        form, _ = read_training_action(source)
+    except ValueError:
+        return None
+    if (isinstance(form, Expression) and len(form) >= 5 and form[0] in (Symbol("inspect-training"), Symbol("probe-training"))
+            and isinstance(form[2], String) and isinstance(form[3], Integer)):
+        return str(form[2]), int(form[3])
+    return None
 
 
 def training_analyzer(form, samples):
@@ -1148,6 +1163,25 @@ class Trainer:
             (ROUTE, POLICY),
         ).fetchone() == (revision,)
 
+    def earlier_experiment_errors(self, tasks):
+        failures = {}
+        for proposal, source, error in self.db.execute(
+            "SELECT id,source,error FROM arc_proposals WHERE error IS NOT NULL AND "
+            "(ltrim(source) LIKE '(inspect-training%' OR ltrim(source) LIKE '(probe-training%') "
+            "ORDER BY id DESC LIMIT 24"
+        ):
+            task = experiment_task(source)
+            if task in tasks and task not in failures:
+                failures[task] = {"proposal": proposal, "error": error}
+        return failures
+
+    def recall_experiment(self, proposal, tasks):
+        row = self.db.execute("SELECT incumbent,source,error FROM arc_proposals WHERE id=?", (proposal,)).fetchone()
+        task = experiment_task(row[1]) if row else None
+        if task not in tasks:
+            raise ValueError("Choose a recorded inspection or probe on a current practice task.")
+        return {"revision": row[0], "task": list(task), "source_proposal": proposal, "source": row[1], "error": row[2]}
+
     def training_positions(self, trial):
         groups = {}
         for proposal, branch, depth, topic, note in self.db.execute(
@@ -1438,12 +1472,15 @@ class Trainer:
                     findings.append(finding)
                 context = (previous or {"source": None, "revision": None, "error": None}) | {"training_notes": findings}
             past = self.prior_training_levels(incumbent.id)
+            earlier_errors = {} if previous else self.earlier_experiment_errors(baseline_by_task)
             proposal_evidence = []
             for trial in evidence:
                 identity = (tuple(trial["task"]), trial["game_id"], trial["initial"])
                 levels = [scores.get(identity) for scores in past]
                 if any(value is not None for value in levels):
                     trial = trial | {"prior_deployed_levels": levels}
+                if tuple(trial["task"]) in earlier_errors:
+                    trial = trial | {"earlier_experiment_error": earlier_errors[tuple(trial["task"])]}
                 proposal_evidence.append(trial)
             source = self.propose(incumbent, proposal_evidence, list(history.values()), context)
         except SubscriptionTimeout as exc:
@@ -1468,9 +1505,12 @@ class Trainer:
                 if form == Expression([Symbol("finish-round")]):
                     finished = True
                 elif isinstance(form, Expression) and len(form) == 2 and form[0] == Symbol("inspect-training"):
-                    if not isinstance(form[1], String) or str(form[1]) not in history:
+                    if isinstance(form[1], Integer) and 0 < form[1] < 2**63:
+                        requested = [self.recall_experiment(int(form[1]), baseline_by_task)]
+                    elif isinstance(form[1], String) and str(form[1]) in history:
+                        show_challenger = str(form[1])
+                    else:
                         raise ValueError("Choose a listed training challenger to inspect.")
-                    show_challenger = str(form[1])
                 elif isinstance(form, Expression) and form and form[0] in (Symbol("inspect-training"), Symbol("probe-training")):
                     requested = self.inspect_training(form, recordings, usage, branches)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-workers"):
@@ -1522,6 +1562,8 @@ class Trainer:
                                 (proposal.lastrowid, *(json.dumps(item, separators=(",", ":")) for item in palette_trials)))
         self.inspection_sdk.update(usage)
         reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
+        if error and experiment_task(source) is not None:
+            reply["proposal"] = proposal.lastrowid
         inspections = previous.get("inspections", []) if previous else []
         if requested:
             inspections = [item for item in inspections if item not in requested] + requested
@@ -1680,6 +1722,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'public training paths on the same game, seed and starting frame. Your training notes include matching '
             'positions, with branches listed as [branch, action-number]. To find the six most recent sets for a '
             'task, use (inspect-training "incumbent" "game" seed "positions"). '
+            'Use (inspect-training proposal-number) to retrieve your own earlier inspection or probe source and '
+            'its recorded error. A round’s first training evidence identifies recent failed experiments by number. '
             'For adaptive branching in one request, replace paths with (defprog experiment [root] ...). '
             'The root has node 0 and a public view. (try-move parent-node move) returns a fresh node and view. '
             'Compare siblings, then extend the most promising node using what you observed. Use map-checked '
@@ -1714,7 +1758,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
         if previous and previous.get("training_notes"):
             prompt += "\n\nYour earlier training notes:\n" + json.dumps(previous["training_notes"], separators=(",", ":"))
         if previous and previous["error"] is not None:
-            prompt += "\n\nPrevious proposal attempt: " + previous["error"]
+            label = f" {previous['proposal']}" if previous.get("proposal") else ""
+            prompt += f"\n\nPrevious proposal attempt{label}: " + previous["error"]
             if previous["revision"] is not None:
                 prompt += ("\nUse the rejected challenger's recorded outcomes to revise your proposal. "
                            "A template edit matches against Incumbent.")

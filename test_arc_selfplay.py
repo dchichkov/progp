@@ -909,6 +909,35 @@ class ArcSelfPlayTests(TestCase):
             with self.assertRaisesRegex(ValueError, "could not be reproduced"):
                 trainer.inspect_training(read_form(prefix + paths + ')'), recordings)
 
+    def test_restarted_trainer_can_recover_its_failed_public_experiment_source(self):
+        source = '(probe-training "incumbent" "seen" 0 0 [[[3]]])'
+        tasks = [("seen", 0)]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / STORE
+            first = iter([source, "(finish-round)"])
+            with closing(open_store(path)) as db:
+                Trainer(db, Player(worlds, 4), tasks, [], lambda *_: next(first)).run(1)
+                number, error = db.execute("SELECT id,error FROM arc_proposals WHERE source=?", (source,)).fetchone()
+                self.assertTrue(error)
+                db.execute("INSERT INTO arc_proposals(incumbent,source,error) VALUES (?,?,?)",
+                           ("old", source.replace('"seen"', '"elsewhere"'), "unrelated"))
+                db.commit()
+            calls = count()
+            def propose(incumbent, evidence, history, previous):
+                if next(calls) == 0:
+                    self.assertEqual(training_evidence(evidence)[0]["earlier_experiment_error"],
+                                     {"proposal": number, "error": error})
+                    return f"(inspect-training {number})"
+                item = previous["inspections"][-1]
+                self.assertEqual((item["source_proposal"], item["source"], item["error"]), (number, source, error))
+                return "(finish-round)"
+            with closing(open_store(path)) as db:
+                trainer = Trainer(db, Player(worlds, 4), tasks, [], propose)
+                self.assertEqual(trainer.run(1)["rounds"][0]["inspection_sdk"], {})
+                for other in (number + 1, number + 2):
+                    with self.assertRaisesRegex(ValueError, "current practice task"):
+                        trainer.recall_experiment(other, tasks)
+
     def test_training_notes_survive_restarts_and_keep_the_latest_finding_per_topic(self):
         seen = []
         outputs = iter([
