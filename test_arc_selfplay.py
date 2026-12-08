@@ -12,7 +12,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, decision_after_clear, distances_to, incumbent_context, pixel_changes, points, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
+from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, decision_after_clear, distances_to, grid_bands, incumbent_context, pixel_changes, points, read_training_action, region, run_starts, training_analyzer, training_evidence, training_observations, worker_result
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
@@ -51,6 +51,23 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_multiple_grid_measurements_preserve_every_clipped_pixel(self):
+        first = [[0, 3], [1, 10, 15], [2, 10, 15], [2], [1, 15]]
+        second = [[], [4, 15], [6, 10, 15]]
+        result = grid_bands([first, second], 1, 1, 4, 9)
+        self.assertEqual(result, {"x": 1, "row_patterns": ["af", "", "f"],
+                                  "frames": [[[1, 2, 0], [3, 3, 1], [4, 4, 2]], [[1, 1, 2], [2, 2, 0]]]})
+        self.assertEqual(grid_bands([first], -3, -3, 4, 4)["row_patterns"], ["0"])
+        self.assertEqual(grid_bands([first], 0, 9, 2, 2)["frames"], [[]])
+        self.assertEqual(run_starts([3, 3, 1, 3]), [[0, 3], [2, 1], [3, 3]])
+        self.assertEqual(run_starts([[1], [1], [1, 1], []]), [[0, [1]], [2, [1, 1]], [3, []]])
+        self.assertEqual(run_starts([]), [])
+        for grids in ([[]] * 33, [[[16]]], [[[-1]]], [[[True]]]):
+            with self.assertRaises(ValueError):
+                grid_bands(grids, 0, 0, 1, 1)
+        with self.assertRaises(ValueError):
+            run_starts([0] * 4097)
+
     def test_compare_decisions_after_paths_rejoin_at_different_move_numbers(self):
         def event(move, frame):
             return {"move": [move], "frame": frame}

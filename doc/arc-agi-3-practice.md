@@ -31,6 +31,15 @@ Each discovery includes an executable `inspect` form for the first divergent dec
 
 Use `(inspect-training 508)` to read the source and recorded error for a previous practice inspection or probe. At the start of a round, each task can identify a recent failed experiment by proposal number. Source retrieval uses zero SDK calls.
 
+Use `(run-starts values)` to find consecutive bands in a row or changes in a sequence of measurements. It returns pairs of zero-based index and value. To compare exact pixels over many observations, pass their grids to `grid-bands`. For example, this measurement reads the same rectangle in every selected observation and shares identical rows across time.
+
+```lisp
+(defprog measure [samples]
+  (grid-bands (map (fn [s] (get (get s "view") "grid")) samples) 0 0 63 63))
+```
+
+The result includes the clipped starting column `x`, hexadecimal `row_patterns`, and one entry in `frames` per grid. Each frame lists `[first_y last_y row_index]` spans using inclusive original row coordinates. The order matches the requested observations. Policies and workers can use the same operations.
+
 An Articoder experiment can choose which branch to extend after observing its siblings. Pass a checked program in place of the fixed paths. Node 0 is the starting position. Each `try-move` returns a node number and its public view. For example, this experiment compares the visible effects of two available actions and repeats the action that changed more pixels.
 
 ```lisp

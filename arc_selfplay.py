@@ -61,6 +61,9 @@ REGION_OPERATIONS = (
     "(region grid x y width height) returns the pixels inside a rectangle as a flat row-major vector, "
     "clipped to the public grid. (in-region records x y width height) keeps the points or pixel changes "
     "inside that rectangle, preserving coordinates and order. (count-of values item) counts equal items in a vector. "
+    "(run-starts values) returns [index,value] at each change. For a sequence of public frames, "
+    "(grid-bands grids x y width height) shares exact hexadecimal row_patterns across up to 32 grids of pixels. "
+    "Each frames entry is a list of [first_y,last_y,row_index] spans with inclusive original row numbers. "
 )
 GRAPH_OPERATIONS = (
     "(distances-to edges goals) returns the shortest number of directed edges from each node to any goal, "
@@ -229,6 +232,12 @@ def in_region(records, x, y, width, height):
     return result
 
 
+def run_starts(values):
+    if type(values) not in (list, tuple) or len(values) > 4096:
+        raise ValueError("run-starts takes a vector of up to 4096 values")
+    return [[i, value] for i, value in enumerate(values) if i == 0 or value != values[i - 1]]
+
+
 def bounds(points):
     if not isinstance(points, list) or len(points) > 4096:
         raise ValueError("bounds accepts a vector of up to 4096 coordinates or pixel changes")
@@ -309,6 +318,7 @@ def capabilities():
         "map?": lambda value: type(value) is dict, "vector?": lambda value: type(value) is list,
         "append": lambda items, value: [*items, value],
         "points": points, "region": region, "in-region": in_region, "count-of": list.count,
+        "run-starts": run_starts, "grid-bands": grid_bands,
         "bounds": bounds, "pixel-changes": pixel_changes, "distances-to": distances_to,
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],
         "filter": lambda function, values: [x for x in values if function(x)],
@@ -456,15 +466,39 @@ def hex_row(colors):
     return "".join(format(color, "x") for color in colors)
 
 
-def compact_view(view):
+def row_bands(rows, start=0):
     spans = []
-    for index, colors in enumerate(view["grid"]):
+    for index, colors in enumerate(rows, start):
         row = hex_row(tuple(colors))
         if spans and row == spans[-1][2]:
             spans[-1][1] = index
         else:
             spans.append([index, index, row])
-    return {key: view[key] for key in ("state", "levels", "total", "actions", "width", "height")} | {"grid_rows": spans}
+    return spans
+
+
+def compact_view(view):
+    return {key: view[key] for key in ("state", "levels", "total", "actions", "width", "height")} | {
+        "grid_rows": row_bands(view["grid"])}
+
+
+def grid_bands(grids, x, y, width, height):
+    """Encode exact cropped public pixels, sharing identical rows across frames."""
+    if type(grids) not in (list, tuple) or len(grids) > TRAINING_ANALYSIS_FRAME_LIMIT:
+        raise ValueError(f"grid-bands takes a vector of up to {TRAINING_ANALYSIS_FRAME_LIMIT} grids")
+    check_rectangle(x, y, width, height)
+    left, right = max(0, x), max(0, x + width)
+    top, bottom = max(0, y), max(0, y + height)
+    patterns = {}
+    frames = []
+    for grid in grids:
+        check_grid(grid)
+        rows = [row[left:right] for row in grid[top:bottom]]
+        if any(type(pixel) is not int or not 0 <= pixel <= 15 for row in rows for pixel in row):
+            raise ValueError("grid-bands requires integer pixel colors from 0 to 15")
+        frames.append([[first, last, patterns.setdefault(row, len(patterns))]
+                       for first, last, row in row_bands(rows, top)])
+    return {"x": left, "row_patterns": list(patterns), "frames": frames}
 
 
 def training_observations(observations):
