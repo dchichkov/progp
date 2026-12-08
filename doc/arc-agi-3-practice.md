@@ -21,6 +21,23 @@ A training probe returns a `from` pair for each unfinished branch below the epis
 
 Training notes include the matching positions saved by that experiment. Use `(inspect-training "incumbent" "ar25" 0 "positions")` to recall the six most recent sets for that task. Each set gives a proposal number and pairs of branch number and path length. For example, if proposal 410 lists `[3,33]`, use `[410 3]` to resume at move 33.
 
+An Articoder experiment can choose which branch to extend after observing its siblings. Pass a checked program in place of the fixed paths. Node 0 is the starting position. Each `try-move` returns a node number and its public view. For example, this experiment compares the visible effects of two available actions and repeats the action that changed more pixels.
+
+```lisp
+(probe-training "incumbent" "ls20" 0 13
+  (defprog compare [root]
+    (let [grid (fn [position] (get (get position "view") "grid"))
+          changed (fn [position] (len (pixel-changes (grid root) (grid position))))
+          a (try-move 0 [1])
+          b (try-move 0 [2])
+          choose-a (> (changed a) (changed b))
+          chosen (if choose-a a b)
+          next (try-move (get chosen "node") (if choose-a [1] [2]))]
+      [(changed a) (changed b) (changed next)])))
+```
+
+Switching to an earlier node replays its path and checks each frame hash. All new moves share the request’s probe allowance. The result includes continuation handles for unfinished leaves below the episode move limit.
+
 Use `(test-workers "incumbent" "ar25" 0 1)` to compare a verified training run with a smaller worker allowance. The alternate run uses the same saved policy, move horizon, game version and starting frame. Exact request hashes and occurrence counts bind each delegated program to its original input. If a changed decision asks for an unrecorded program, the comparison reports the missing reply. Zero-worker comparisons also work with older receipts. The operation uses zero live model calls and reports its SDK work separately under `worker_limit_sdk_calls`.
 
 The trainer can wrap any proposal, inspection or round ending in `(with-training-note "topic" "finding" action)`. Its next invocation receives the latest learner-authored note for each of the six most recently updated topics. Each note identifies the incumbent at the time it was written. These notes persist in the training store across restarts.

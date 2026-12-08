@@ -738,6 +738,49 @@ class ArcSelfPlayTests(TestCase):
                 with self.subTest(form=form), self.assertRaisesRegex(ValueError, error):
                     trainer.inspect_training(read_form(request + form + ')'), recorded)
 
+    def test_checked_probe_program_compares_siblings_then_extends_its_choice(self):
+        class Fork:
+            def __init__(self, task):
+                self.game_id = task[0]
+                self.value = 0
+            def reset(self):
+                return observation("NOT_FINISHED", 0, 1, [1, 2], [[[self.value]]])
+            def step(self, move):
+                self.value = self.value * 10 + move[0]
+                return self.reset()
+
+        form = '''(probe-training "incumbent" "seen" 0 0
+          (defprog explore [root]
+            (let [pixel (fn [p] (get (get (get (get p "view") "grid") 0) 0))
+                  siblings (map-checked (fn [m] (try-move 0 m)) [[1] [2]])
+                  a (get siblings 0) b (get siblings 1)
+                  best (if (< (pixel a) (pixel b)) a b)
+                  next (try-move (get best "node") [1])]
+              [(pixel a) (pixel b) (pixel next)])))'''
+        with closing(open_store(":memory:")) as db:
+            calls = count()
+            def propose(incumbent, evidence, history, previous):
+                if next(calls) == 0:
+                    return form
+                receipt = previous["inspections"][-1]
+                self.assertEqual(receipt["result"], [1, 2, 11])
+                self.assertEqual([(p["from"][1], p["action_number"]) for p in receipt["continuations"]],
+                                 [(2, 1), (3, 2)])
+                return "(finish-round)"
+            trainer = Trainer(db, Player(Fork, 4, probe_limit=3), [("seen", 0)], [], propose)
+            report = trainer.run(1)
+            self.assertEqual(report["rounds"][0]["inspection_sdk"], {"resets": 3, "replay_steps": 1, "branch_steps": 3})
+            trial = json.loads(db.execute("SELECT receipt FROM arc_trials WHERE stage='training'").fetchone()[0])
+            records = {("incumbent", ("seen", 0)): trial}
+            for source, message in ((form.replace("[1] [2]", "[1] [2] [1]"), "at most 3 moves"),
+                                    (form.replace("(get best \"node\")", "99"), "node already returned")):
+                with self.assertRaisesRegex(ValueError, message):
+                    trainer.inspect_training(read_form(source), records)
+            first, = db.execute("SELECT MIN(proposal) FROM arc_training_branches").fetchone()
+            continued = form.replace('"seen" 0 0', f'"seen" 0 [{first} 3]')
+            result = trainer.inspect_training(read_form(continued), records)[0]
+            self.assertEqual(result["result"], [111, 112, 1111])
+
     def test_training_branch_continuations_replay_their_exact_public_path(self):
         class Corridor:
             altered = False

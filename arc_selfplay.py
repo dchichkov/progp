@@ -577,6 +577,10 @@ def analyze_samples(analyzer, samples):
         result = analyzer(samples)
     except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
         raise ValueError(f"Training analysis failed: {error}") from error
+    return analysis_result(analyzer, result)
+
+
+def analysis_result(analyzer, result):
     try:
         memory_size(result)
     except ValueError as error:
@@ -1166,13 +1170,64 @@ class Trainer:
         return [{"revision": trial["revision"], "task": trial["task"], "action_numbers": actions,
                  **analyze_samples(analyzer, samples)}]
 
+    def run_probe_program(self, form, identity, trace, usage, branches, limit):
+        caps = capabilities() | {"try-move": lambda parent, move: need("try-move", parent, move),
+                                 "map-checked": policy_capabilities()["map-checked"]}
+        experiment = compile_prog(form, caps, fuel=TRAINING_ANALYSIS_FUEL_PER_FRAME * (1 + limit))
+        if len(experiment.form[2]) != 1:
+            raise ValueError("A training probe program takes one starting position with node and view fields.")
+        _, game, seed, game_id, initial = identity
+        routes = [[{"move": event["move"], "frame": event["frame"]} for event in trace]]
+        leaves = set()
+
+        def replay(node):
+            state = self.player.replay_session((game, seed), game_id, initial, routes[node], usage=usage)
+            if state is None:
+                raise ValueError("The recorded training observations could not be reproduced.")
+            return state
+
+        current = 0
+        session, frame = replay(current)
+
+        def advance(pending):
+            nonlocal current, session, frame
+            parent, action = pending.request.args
+            if type(parent) is not int or not 0 <= parent < len(routes):
+                raise ValueError("Choose node 0 or a node already returned by try-move.")
+            if len(routes) > limit:
+                raise ValueError(f"A training probe program may try at most {limit} moves in total.")
+            if len(routes[parent]) >= self.player.steps:
+                raise ValueError("The continued path would exceed the episode move limit.")
+            if parent != current:
+                session, frame = replay(parent)
+            if frame["state"] != "NOT_FINISHED":
+                raise ValueError("The training probe starts in a terminal state.")
+            move = check_move(action, frame)
+            usage["branch_steps"] += 1
+            frame = session.step(move)
+            current = len(routes)
+            routes.append([*routes[parent], {"move": move, "frame": self.player.frame_fingerprint(frame)}])
+            leaves.discard(parent)
+            if frame["state"] == "NOT_FINISHED" and len(routes[current]) < self.player.steps:
+                leaves.add(current)
+            return pending.resume({"node": current, "view": frame})
+
+        try:
+            value = run_requests(experiment, [{"node": 0, "view": frame}], advance)
+        except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
+            raise ValueError(f"Training probe program failed: {error}") from error
+        result = analysis_result(experiment, value)
+        if branches is not None:
+            branches.extend((node, identity, routes[node]) for node in sorted(leaves))
+        return result
+
     def probe_training(self, trial, prefix, paths, measurement, usage, branches=None):
         identity = (trial["revision"], *trial["task"], trial["game_id"], trial["initial"])
         source_revision = trial["revision"]
         if isinstance(prefix, Integer) and 0 <= prefix <= len(trial["trace"]):
             trace = trial["trace"][:int(prefix)]
         elif (isinstance(prefix, List) and len(prefix) == 2 and all(isinstance(i, Integer) for i in prefix)
-              and 0 < prefix[0] < 2**63 and 0 <= prefix[1] < 8):
+              and 0 < prefix[0] < 2**63 and 0 <= prefix[1] <= TRAINING_ANALYSIS_FRAME_LIMIT):
             row = self.db.execute(
                 "SELECT revision,trace FROM arc_training_branches WHERE proposal=? AND branch=? AND (revision=? OR ?) "
                 "AND game=? AND seed=? AND game_id=? AND initial=?",
@@ -1184,11 +1239,18 @@ class Trainer:
             trace = json.loads(raw)
         else:
             raise ValueError("Start a training probe at a recorded action number or a [proposal branch] continuation.")
+        info = {"revision": trial["revision"], "task": trial["task"], "probe_from": len(trace)}
+        if source_revision != trial["revision"]:
+            info["position_source_revision"] = source_revision
+        limit = min(self.player.probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)
+        if isinstance(paths, Expression) and paths and paths[0] == Symbol("defprog"):
+            if measurement is not None:
+                raise ValueError("Return the measurement directly from the training probe program.")
+            return [info | self.run_probe_program(paths, identity, trace, usage, branches, limit)]
         if not isinstance(paths, List) or not 1 <= len(paths) <= 8:
             raise ValueError("Supply one to eight nonempty training probe paths.")
         plans = [training_probe_path(path) for path in paths]
         steps = sum(count for count, _ in plans)
-        limit = min(self.player.probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)
         if steps > limit:
             raise ValueError(f"Training probe paths may contain at most {limit} moves in total.")
         analyzer = training_analyzer(measurement, 1 + steps) if measurement is not None else None
@@ -1236,9 +1298,7 @@ class Trainer:
                 route = [{"move": event["move"], "frame": event["frame"]} for event in trace] + suffix
                 branches.append((branch, identity, route))
         result = {"result": outcomes} if analyzer is None else analyze_samples(analyzer, samples)
-        if source_revision != trial["revision"]:
-            result["position_source_revision"] = source_revision
-        return [{"revision": trial["revision"], "task": trial["task"], "probe_from": len(trace), **result}]
+        return [info | result]
 
     def effect(self, pending, comparison=None, evaluated=None):
         request = pending.request
@@ -1581,6 +1641,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'public training paths on the same game, seed and starting frame. Your training notes include matching '
             'positions, with branches listed as [branch, action-number]. To find the six most recent sets for a '
             'task, use (inspect-training "incumbent" "game" seed "positions"). '
+            'For adaptive branching in one request, replace paths with (defprog experiment [root] ...). '
+            'The root has node 0 and a public view. (try-move parent-node move) returns a fresh node and view. '
+            'Compare siblings, then extend the most promising node using what you observed. Use map-checked '
+            'for effectful callbacks. Return a small plain-data finding. Unfinished leaves get continuation handles. '
             'Probes are experiments and do not select a policy. '
             'Use (test-workers "revision" "game" seed worker-limit) to compare a recorded training episode '
             'against the same harness with fewer workers. It makes zero new model calls. Exact recorded '
