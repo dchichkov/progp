@@ -1,7 +1,11 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier, Event
+from unittest.mock import patch
 from unittest import TestCase
 from contextlib import closing
 
@@ -238,6 +242,71 @@ class ArcSelfPlayTests(TestCase):
         source = '(defprog invalid [view memory]\n  (let [answer [1 2)] answer))'
         with self.assertRaisesRegex(ValueError, r"Mismatched delimiters at line 2, column 20.*line 2, column 16"):
             read_prog(source)
+
+    def test_parallel_games_keep_order_pairing_and_nested_worker_concurrency(self):
+        marker = ContextVar("test_marker", default="")
+        marker.set("trial context")
+        workers = Barrier(4, timeout=5)
+
+        def work(view, role, objective, evidence):
+            self.assertEqual(marker.get(), "trial context")
+            workers.wait()
+            return {"source": "(defprog arc-worker [view memory] 1)"}
+
+        source = """(defprog arc-policy [view memory]
+          (let [team (delegate [["a" "one" []] ["b" "two" []]])
+                target (get (points (get view "grid") 9) 0)]
+            [[6 (get target 0) 0] memory]))"""
+        tasks = [("first", 0), ("second", 1)]
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            player = Player(worlds, 3, work, 2, game_jobs=2)
+            trainer = Trainer(db, player, tasks, [], None)
+            policy = trainer.space.commit(source)
+            cache = {}
+            first = trainer.evaluate(policy, tasks, "training", cache)
+            second = trainer.evaluate(policy, tasks, "training", cache)
+            for results in (first, second):
+                self.assertEqual([tuple(row["task"]) for row in results], tasks)
+                self.assertTrue(all(row["verified"] and row["state"] == "WIN" for row in results))
+                self.assertTrue(all("source" in w and "error" not in w for row in results for w in row["workers"]))
+            self.assertTrue(all(w["paired_reply"] for row in second for w in row["workers"]))
+            self.assertEqual([r["trace"] for r in first], [r["trace"] for r in second])
+            repeated = list(player.trials(policy, [tasks[0], tasks[0]], cache))
+            self.assertTrue(all(w["paired_reply"] for row in repeated for w in row["workers"]))
+
+    def test_concurrent_workers_wait_for_reservations_and_recheck_actual_costs(self):
+        for charge, admitted in ((100, True), (2600, False)):
+            with self.subTest(charge=charge):
+                budget = ArcModelBudget(100_000, 6000)
+                entered, waiting, release = Event(), Event(), Event()
+                def provider(policy, prompt):
+                    if prompt == "first":
+                        entered.set()
+                        if not release.wait(4):
+                            raise AssertionError("First worker was never released")
+                    return {"source": "ok", "usage": {"input_tokens": 500, "output_tokens": charge}}
+                def call(label):
+                    return budget.call(provider, label, "worker", "worker", wait_for_inflight=True)
+                condition_wait = budget.lock.wait
+                def observed_wait():
+                    waiting.set()
+                    return condition_wait(timeout=3)
+                with patch.object(budget.lock, "wait", observed_wait), ThreadPoolExecutor(2) as pool:
+                    first = pool.submit(call, "first")
+                    self.assertTrue(entered.wait(3))
+                    second = pool.submit(call, "second")
+                    try:
+                        self.assertTrue(waiting.wait(3))
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result()["source"], "ok")
+                    if admitted:
+                        self.assertEqual(second.result()["source"], "ok")
+                    else:
+                        with self.assertRaises(InsufficientTokens):
+                            second.result()
+                self.assertEqual(budget.usage_by_actor()["worker"]["calls"], 2 if admitted else 1)
+                self.assertEqual(budget.report()["output"]["tokens-reserved"], 0)
 
     def test_training_and_workers_share_the_model_allowance(self):
         budget = ArcModelBudget(50_000, 6000)

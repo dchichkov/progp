@@ -2,7 +2,9 @@
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
+from contextvars import copy_context
 from functools import cache, lru_cache
 from hashlib import sha256
 import json
@@ -10,7 +12,7 @@ import operator
 from pathlib import Path
 import sqlite3
 import sys
-from threading import Lock
+from threading import Condition, Lock
 from time import monotonic
 
 import hy
@@ -78,7 +80,7 @@ class ArcModelBudget:
         self.output = RunBudget(output_tokens, None)
         self.input_overhead = {}
         self.by_actor = {}
-        self.lock = Lock()
+        self.lock = Condition()
 
     def begin_round(self):
         with self.lock:
@@ -89,17 +91,26 @@ class ArcModelBudget:
             self.output = RunBudget(output_tokens, None)
             self.by_actor.clear()
 
-    def call(self, provider, prompt, actor, stage):
+    def call(self, provider, prompt, actor, stage, *, wait_for_inflight=False):
         prompt_tokens = estimate(len(prompt.encode()))
         output_hold = REQUEST_OUTPUT_RESERVATION
         with self.lock:
-            input_hold = prompt_tokens + self.input_overhead.get(stage, REQUEST_INPUT_OVERHEAD)
-            for name, allowance, requested in (("input", self.input, input_hold), ("output", self.output, output_hold)):
-                remaining = allowance.snapshot()["tokens-left"]
-                if requested > remaining:
+            while True:
+                input_hold = prompt_tokens + self.input_overhead.get(stage, REQUEST_INPUT_OVERHEAD)
+                for name, allowance, requested in (("input", self.input, input_hold), ("output", self.output, output_hold)):
+                    balance = allowance.snapshot()
+                    remaining = balance["tokens-left"]
+                    if requested <= remaining:
+                        continue
+                    # Independent live requests can release unused reservations.
+                    if wait_for_inflight and requested <= remaining + balance["tokens-reserved"]:
+                        self.lock.wait()
+                        break
                     raise InsufficientTokens(
                         f"ARC {name} token allowance cannot reserve {requested} tokens ({remaining} available)."
                     )
+                else:
+                    break
             self.input.reserve(input_hold)
             self.output.reserve(output_hold)
             totals = self.by_actor.setdefault(actor, Counter())
@@ -120,6 +131,7 @@ class ArcModelBudget:
                                                      input_tokens - prompt_tokens)
                 self.input.settle(input_hold, {"input_tokens": input_tokens, "output_tokens": 0})
                 self.output.settle(output_hold, {"input_tokens": 0, "output_tokens": usage.get("output_tokens")})
+                self.lock.notify_all()
                 if failed:
                     totals["failed_calls"] += 1
                 for kind, hold in (("input", input_hold), ("output", output_hold)):
@@ -519,14 +531,38 @@ def trace_difference(incumbent, challenger):
 
 
 class Player:
-    def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0, fuel=PLAY_FUEL):
+    def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0, fuel=PLAY_FUEL, *, game_jobs=1):
         self.worlds = worlds
         self.steps = steps
         self.worker = worker
         self.worker_limit = worker_limit
         self.probe_limit = probe_limit
         self.fuel = fuel
+        if type(game_jobs) is not int or game_jobs < 1:
+            raise ValueError("game_jobs must be a positive integer")
+        self.game_jobs = game_jobs
         self.play = program("arc-play", {"need": need, "fuel-left": fuel_left}, fuel=fuel)
+
+    def trials(self, revision, tasks, comparison=None):
+        """Yield receipts in suite order, sharing paired worker replies per task."""
+        tasks = list(tasks)
+        keys = [tuple(task) for task in tasks]
+        replies = [None if comparison is None else comparison.setdefault(key, {}) for key in keys]
+        jobs = min(self.game_jobs, len(tasks))
+        if jobs < 2 or len(keys) != len(set(keys)):
+            for task, cache in zip(tasks, replies):
+                yield self.trial(revision, task, cache)
+            return
+        # The policy's parallel delegate uses its own bounded worker pool.
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = [pool.submit(copy_context().run, self.trial, revision, task, cache)
+                       for task, cache in zip(tasks, replies)]
+            try:
+                for future in futures:
+                    yield future.result()
+            finally:
+                for future in futures:
+                    future.cancel()
 
     def trial(self, revision, task, worker_replies=None):
         session = self.worlds(task)
@@ -811,9 +847,7 @@ class Trainer:
 
     def evaluate(self, revision, tasks, stage, comparison=None):
         trials = []
-        for task in tasks:
-            replies = None if comparison is None else comparison.setdefault(tuple(task), {})
-            trial = self.player.trial(revision, task, replies)
+        for trial in self.player.trials(revision, tasks, comparison):
             with self.db:
                 self.db.execute(
                     "INSERT INTO arc_trials(stage,revision,receipt) VALUES (?,?,?)",
@@ -1353,7 +1387,7 @@ def live_worker(budget):
             + ", ".join(policy_capabilities()) + ".\n\n"
             + json.dumps({"view": view, "role": role, "task": objective, "evidence": evidence})
         )
-        return budget.call(provider, prompt, "arc-worker", "arc-worker")
+        return budget.call(provider, prompt, "arc-worker", "arc-worker", wait_for_inflight=True)
 
     return work
 
@@ -1376,7 +1410,7 @@ def evaluate_saved(path, player, revisions, seeds):
         effects = Counter()
         for revision in selected:
             pinned = space.load(revision)
-            trials = [player.trial(pinned, task) for task in games]
+            trials = list(player.trials(pinned, games))
             for trial in trials:
                 sdk_calls.update(trial["sdk_calls"])
                 effects.update(trial["policy_effects"])
@@ -1391,6 +1425,7 @@ def argument_parser():
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--steps", type=int, default=128)
     parser.add_argument("--workers", type=int, default=WORKER_LIMIT)
+    parser.add_argument("--game-jobs", type=int, help="concurrent independent episodes (default: five with workers, one without)")
     parser.add_argument("--probe-steps", type=int, default=16)
     parser.add_argument("--fuel", type=int, default=PLAY_FUEL, help="checked instructions per episode")
     parser.add_argument("--input-tokens", type=int, default=INPUT_TOKENS, help="model input allowance per training round or validation run")
@@ -1413,10 +1448,13 @@ def main():
         parser.error(f"Use 0 to {WORKER_LIMIT} workers and 0 to 256 probe steps per episode")
     if min(args.fuel, args.input_tokens, args.output_tokens) <= 0:
         parser.error("Fuel and token allowances must be positive")
+    if args.game_jobs is not None and args.game_jobs < 1:
+        parser.error("--game-jobs must be positive")
+    jobs = args.game_jobs if args.game_jobs is not None else (len(TRAIN) if args.workers else 1)
     budget = ArcModelBudget(args.input_tokens, args.output_tokens)
     with redirect_stdout(sys.stderr):
         worker = live_worker(budget) if args.workers else None
-        player = Player(SDKWorlds(args.cache), args.steps, worker, args.workers, args.probe_steps, args.fuel)
+        player = Player(SDKWorlds(args.cache), args.steps, worker, args.workers, args.probe_steps, args.fuel, game_jobs=jobs)
         if args.command == "train":
             if args.rounds < 0:
                 parser.error("--rounds must be nonnegative")
@@ -1429,6 +1467,7 @@ def main():
                 result = trainer.run(args.rounds, budget)
         else:
             result = evaluate_saved(args.state, player, args.revision, args.seed or [2])
+    result["game_jobs"] = jobs
     result["model_budget"] = budget.report()
     result["model_usage"] = budget.usage_by_actor()
     print(json.dumps(result, indent=2))
