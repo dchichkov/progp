@@ -12,7 +12,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, distances_to, pixel_changes, points, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
+from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, distances_to, incumbent_context, pixel_changes, points, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
@@ -51,6 +51,37 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_extended_inspections_can_recover_exact_incumbent_bindings_and_full_source(self):
+        padding = "x" * 9000
+        policy = f'(defprog arc-policy [view memory] (let [padding "{padding}" action [6 1 0]] [action memory]))'
+        with closing(open_store(":memory:")) as db:
+            calls = count()
+            def propose(incumbent, evidence, history, previous):
+                context = incumbent_context(incumbent, previous)
+                match next(calls):
+                    case 0 | 1:
+                        self.assertEqual(context, "Incumbent:\n" + incumbent.source)
+                        return '(inspect-training "incumbent" "seen" 0 0)'
+                    case 2:
+                        self.assertIn("padding action", context)
+                        self.assertNotIn(padding, context)
+                        return '(inspect-training "incumbent" ["action"])'
+                    case 3:
+                        self.assertIn("action [6 1 0]", context)
+                        self.assertNotIn(padding, context)
+                        return f'(inspect-training "{incumbent.id}")'
+                    case _:
+                        self.assertEqual(context, "Incumbent:\n" + incumbent.source)
+                        return "(finish-round)"
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [], propose)
+            parent = trainer.bootstrap()
+            active = trainer.space.commit(policy, parent)
+            trainer.space.authorize(ROUTE, active.program, trainer.suite, lambda _: True)
+            trainer.space.activate(ROUTE, active, parent.id)
+            report = trainer.run(1, ArcModelBudget(100000, 10000))
+            self.assertEqual(report["active_revision"], active.id)
+            self.assertEqual(report["rounds"][0]["inspection_sdk"], {"resets": 2})
+
     def test_deployed_level_history_uses_only_verified_matching_practice_episodes(self):
         task = ("seen", 0)
         with closing(open_store(":memory:")) as db:

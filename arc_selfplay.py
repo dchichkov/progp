@@ -505,6 +505,37 @@ def challenger_feedback(incumbent, challenger, submitted_edit, text_limit):
     return {"changes_from_incumbent": changes}
 
 
+def outer_policy_bindings(incumbent):
+    form = incumbent.runner.form
+    if len(form) != 4 or not isinstance(form[3], Expression) or form[3][0] != Symbol("let"):
+        return []
+    bindings = form[3][1]
+    return [(str(name), value) for name, value in zip(bindings[::2], bindings[1::2])]
+
+
+def incumbent_context(incumbent, previous):
+    """Supply exact policy source on a coding turn and an index during extended experiments."""
+    full = "Incumbent:\n" + incumbent.source
+    previous = previous or {}
+    selected = previous.get("incumbent_bindings")
+    if selected is None and (previous.get("diagnostic_streak", 0) < 2 or len(incumbent.source) < 8192):
+        return full
+    if selected == [] or previous.get("error"):
+        return full
+    bindings = outer_policy_bindings(incumbent)
+    if not bindings:
+        return full
+    names = " ".join(name for name, _ in bindings)
+    index = (f"Incumbent {incumbent.id} outer let bindings in source order:\n{names}\n"
+             'Read the complete source with (inspect-training "incumbent") or request exact binding '
+             'expressions with (inspect-training "incumbent" ["name" ...]).')
+    if selected:
+        for name, value in bindings:
+            if name in selected:
+                index += "\n" + name + " " + hy.repr(value).removeprefix("'")
+    return index if len(index) < len(full) else full
+
+
 def challenger_context(history, previous):
     """Keep full details for the inspected revision and comparison scores for the others."""
     if not previous or not previous.get("inspection_task"):
@@ -1500,6 +1531,7 @@ class Trainer:
         palette_trials = None
         worker_trial = None
         show_challenger = None
+        incumbent_bindings = None
         note = None
         usage = Counter()
         error = "The developer returned no policy"
@@ -1563,6 +1595,16 @@ class Trainer:
                     source = source[start:end]
                 if form == Expression([Symbol("finish-round")]):
                     finished = True
+                elif (isinstance(form, Expression) and len(form) in (2, 3) and form[0] == Symbol("inspect-training")
+                      and isinstance(form[1], String) and str(form[1]) in ("incumbent", incumbent.id)):
+                    incumbent_bindings = []
+                    if len(form) == 3:
+                        chosen = form[2]
+                        names = {name for name, _ in outer_policy_bindings(incumbent)}
+                        if (not isinstance(chosen, List) or not 1 <= len(chosen) <= 8
+                                or not all(isinstance(name, String) and str(name) in names for name in chosen)):
+                            raise ValueError("Choose one to eight listed incumbent binding names.")
+                        incumbent_bindings = list(dict.fromkeys(map(str, chosen)))
                 elif isinstance(form, Expression) and len(form) == 2 and form[0] == Symbol("inspect-training"):
                     if isinstance(form[1], Integer) and 0 < form[1] < 2**63:
                         requested = [self.recall_experiment(int(form[1]), baseline_by_task)]
@@ -1625,10 +1667,13 @@ class Trainer:
             reply["proposal"] = proposal.lastrowid
         inspections = previous.get("inspections", []) if previous else []
         if requested:
+            reply["diagnostic_streak"] = (previous or {}).get("diagnostic_streak", 0) + 1
             inspections = [item for item in inspections if item not in requested] + requested
             inspections = inspections[-TRAINING_INSPECTION_HISTORY_LIMIT:]
         if show_challenger is not None:
             reply["show_challenger"] = show_challenger
+        if incumbent_bindings is not None and error is None:
+            reply["incumbent_bindings"] = incumbent_bindings
         if inspections:
             reply["inspections"] = inspections
             if candidate is None:
@@ -1815,7 +1860,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "public observations and use the result to change how your harness explores unfamiliar games. "
             "Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
-            "Available functions: " + ", ".join(capabilities()) + ".\n\nIncumbent:\n" + incumbent.source
+            "Available functions: " + ", ".join(capabilities()) + ".\n\n" + incumbent_context(incumbent, previous)
             + "\n\nTraining evidence (grid_rows spans are [first_y,last_y,row]. An integer row indexes that "
             "episode's row_patterns, a list of hexadecimal pixel strings):\n" + json.dumps(evidence, separators=(",", ":"))
             + "\n\nRecent training challengers:\n" + json.dumps(history, separators=(",", ":"))
