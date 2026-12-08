@@ -1,16 +1,18 @@
 # ARC efficiency experiment
 
-## Results through training round 17
+## Results through training round 21
 
-Articoder promoted eleven revisions over seventeen rounds. The latest, `257fd761`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 24 held-out game trials passed independent replay.
+Articoder promoted twelve revisions over twenty-one rounds. The latest, `0f658f88`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 26 held-out game trials passed independent replay.
 
 In round 11, Articoder revised the maze tile classifier. On `ls20` it reached the same confirmed level on move 13 using 390,710 instructions, down from 433,397. In round 12 it used `in-region` to detect changes in the playfield. Its five confirmation games used 5,307,620 instructions in total through their respective last clears, compared with 5,314,278 for the parent.
 
 In round 13, the policy reached the second `vc33` clear in ten moves using 31,111 checked instructions, down from 45,995 on the same fresh confirmation draw. Round 15 reduced the cost of completing all six `ft09` levels in 75 moves from 3,988,736 to 3,833,064 instructions. Round 16 changed how the policy scans five-by-five tiles and reached the first `ls20` clear on move 13 using 300,699 instructions, down from 390,566.
 
+In rounds 19 and 20, Articoder wrote maze experiments that inferred a graph from public pixels and exhausted their per-decision fuel while repeatedly updating distances. Running its same graphs through `distances-to` reproduced both 16-move experiments within the existing fuel allowance. In round 21, Articoder then used that operation in its deployed policy on the first trainer call. The confirmed first `ls20` clear still took 13 moves and used 139,358 instructions, down from 300,699. In six alternating replays per policy, median CPU time through the clear fell from 0.133 to 0.095 seconds. The complete 79-move episode fell from 0.339 to 0.259 seconds. The moves and frame hashes matched throughout.
+
 ### Training costs by round
 
-The first seventeen rounds charged 10,960,570 input tokens and 235,739 output tokens across 204 trainer calls and 248 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
+The first twenty-one rounds charged 14,167,730 input tokens and 296,329 output tokens across 278 trainer calls and 297 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
 
 | Round | Trainer calls | Worker calls | Input tokens | Output tokens | Trials | Trial SDK steps | Promoted levels in confirmation |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -31,8 +33,14 @@ The first seventeen rounds charged 10,960,570 input tokens and 235,739 output to
 | 15 | 7 | 16 | 408,995 | 11,908 | 20 | 6,072 | 12/37 |
 | 16 | 6 | 17 | 390,906 | 13,322 | 20 | 6,392 | 12/37 |
 | 17 | 24 | 8 | 972,975 | 14,349 | 10 | 3,036 | — |
+| 18 | 26 | 8 | 993,968 | 14,448 | 5 | 1,514 | — |
+| 19 | 22 | 14 | 976,135 | 17,795 | 5 | 1,682 | — |
+| 20 | 25 | 8 | 991,194 | 16,537 | 5 | 1,514 | — |
+| 21 | 1 | 19 | 245,863 | 11,810 | 20 | 7,600 | 12/37 |
 
 Trial SDK steps include live moves, probe moves, replayed prefixes and independent verification. For rounds 1–7 the total combines recorded moves and probes with the replay lengths of verified episodes. From round 8 the runner counts the SDK operations directly. Training diagnostics and held-out evaluations have separate receipts. A dash indicates that the round retained its incumbent.
+
+The 575 model calls across these rounds averaged 4.02 per minute of training-process wall time, including model waits. Rounds 9–21 also counted 23,461 checked policy requests such as moves, probes and delegations, averaging 5.55 per second. The trainer made another 212 requests to propose, evaluate or promote in that period.
 
 The five-game replay benchmark also tested concurrent scheduling with an artificial 1.5-second delay for each of its nine recorded worker replies. Across two runs per setting, median elapsed time fell from 20.61 seconds with one game at a time to 12.33 seconds with five concurrent games. Complete game receipts, including moves, worker requests, frames and fuel, matched. On live runs, the first round with concurrent games reached its first trainer request in 97.9 seconds. The previous three rounds took 132.8–144.5 seconds with fresh model replies.
 
@@ -77,6 +85,8 @@ Round 8 ran for 11 minutes 17 seconds. It used 21 trainer calls and 25 worker ca
 ## Sensitivity to display colors
 
 As an external diagnostic on the five training games, `04594638` played up to 128 moves per game with 16 probe moves and zero workers. It cleared 12 of 37 levels with the original colors. Two consistent color permutations each reduced the result to 1 of 37. All 15 trials passed independent replay. The permutations kept color 0 and shuffled colors 1 through 15 with Python random seeds 3817 and 9101. This diagnostic measures the local policy's dependence on display colors. The official held-out scores above include its workers.
+
+The same 128-move, worker-free test on `257fd761` cleared 12 levels with original colors. Swapping the two most common nonzero colors in each game's initial frame reduced the result to 3 levels. Swapping the two rarest nonzero colors reduced it to 2, and the seed-3817 shuffle produced 1. All 20 episodes passed independent replay. The training CLI now supplies the common-color comparison to the learner for each incumbent and tracks its SDK cost separately.
 
 ## What a worker changed
 
