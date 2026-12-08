@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 6ff841a9e242a5c770a97a49f40de2a8f759a84b3259664a9ed25d585315177d
+;; Stored revision 374f6d926811f39e39586c618c6a9d978ada5918e2147d8219af1697704ea3cf
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -21,7 +21,12 @@
           (fn
             [p]
             (all [(> (get p 0) 0) (< (get p 0) (- w 1)) (> (get p 1) 0) (< (get p 1) (- h 1))]))
-        changed (fn [a b] (any inside (pixel-changes a b)))
+        changed (fn [a b]
+		  (if (> w 2)
+                    (if (> h 2)
+                      (> (len (in-region (pixel-changes a b) 1 1 (- w 2) (- h 2))) 0)
+                      False)
+                    False))
         idle (if fresh 0 (if (changed prev g) 0 (+ 1 (lookup memory "idle" 0))))
         brief
           (fn
