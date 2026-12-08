@@ -191,7 +191,8 @@ def check_grid(grid):
 
 def points(grid, color):
     check_grid(grid)
-    return [[x, y] for y, row in enumerate(grid) for x, pixel in enumerate(row) if pixel == color]
+    return [[x, y] for y, row in enumerate(grid) if type(row) is not list or color in row
+            for x, pixel in enumerate(row) if pixel == color]
 
 
 def check_rectangle(x, y, width, height):
@@ -247,6 +248,7 @@ def pixel_changes(before, after):
     return [
         [x, y, old, new]
         for y, (left, right) in enumerate(zip(before, after))
+        if type(left) is not list or type(right) is not list or any(map(operator.ne, left, right))
         for x, (old, new) in enumerate(zip(left, right))
         if old != new
     ]

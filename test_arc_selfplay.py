@@ -11,7 +11,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
+from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, pixel_changes, points, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
@@ -189,6 +189,15 @@ class ArcSelfPlayTests(TestCase):
                      '(finish-round) ' + query[:-1], '(inspect-training "unterminated'):
             with self.subTest(source=text), self.assertRaises(ValueError):
                 read_training_action(text)
+
+    def test_frame_scans_preserve_row_order_and_pairwise_comparison(self):
+        grid = [[0, 1, 0], [], (1, 0), "10"]
+        self.assertEqual(points(grid, 1), [[1, 0], [0, 2]])
+        self.assertEqual(points(grid, "1"), [[0, 3]])
+        marker = float("nan")
+        before = [[1, 2, 3], [marker], (4, 5), []]
+        after = [[1, 2], [marker], (6, 5), [7]]
+        self.assertEqual(pixel_changes(before, after), [[0, 1, marker, marker], [0, 2, 4, 6]])
 
     def test_bounds_accepts_checked_pixel_changes(self):
         form = read_prog('(defprog delta [grids] (bounds (pixel-changes (get grids 0) (get grids 1))))')
