@@ -585,8 +585,11 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (= op "apply")
       (do
         (setv arity (get operand 0)
-              actuals (_take stack arity) callee (.pop stack)
+              start (- (len stack) arity 1)
+              callee (get stack start)
+              actuals (cut stack (+ start 1) None)
               closure (_as-closure callee))
+        (del (cut stack start None))
         (if (is-not closure None)
           (do
             (.append callers #(code pc env fuel))
