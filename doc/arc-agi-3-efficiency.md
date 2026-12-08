@@ -1,8 +1,8 @@
 # ARC efficiency experiment
 
-## Results through training round 23
+## Results through training round 25
 
-Articoder promoted thirteen revisions over twenty-three rounds. The latest, `023e6333`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 28 held-out game trials passed independent replay.
+Articoder promoted fourteen revisions over twenty-five rounds. The latest, `16c9c6f2`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 30 held-out game trials passed independent replay.
 
 In round 11, Articoder revised the maze tile classifier. On `ls20` it reached the same confirmed level on move 13 using 390,710 instructions, down from 433,397. In round 12 it used `in-region` to detect changes in the playfield. Its five confirmation games used 5,307,620 instructions in total through their respective last clears, compared with 5,314,278 for the parent.
 
@@ -14,9 +14,11 @@ In round 23, Articoder replaced repeated pixel lookups with a checked two-by-two
 
 Independently replaying 449 archived practice branches across three games recovered a third `ar25` clear from round 20. Two of that round’s branches reached the third clear, on moves 101 and 102. The shorter path shares its first 32 moves and frame hashes with the deployed policy. On move 33 they chose different points on the same screen. The deployed policy cleared two levels. Subsequent trainers can compare those public observations and probe the same choice.
 
+Round 25 improved the confirmed second clear on `ar25`. Articoder added a rule that checks two pieces’ vertical extents and looks for holes in the linked piece. The rule reduced live moves from 31 to 30, worker calls from one to zero, and SDK steps for probes from 237 to 76. Including the live moves and independent replay, total SDK steps through the clear fell from 299 to 136. Checked instructions increased from 420,117 to 492,843. Six alternating replays per policy reproduced every move and frame hash. Median CPU time fell from 0.300 to 0.233 seconds with the recorded worker reply available locally.
+
 ### Training costs by round
 
-The first twenty-three rounds charged 16,135,484 input tokens and 329,682 output tokens across 331 trainer calls and 317 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
+The first twenty-five rounds charged 17,582,499 input tokens and 357,631 output tokens across 371 trainer calls and 344 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
 
 | Round | Trainer calls | Worker calls | Input tokens | Output tokens | Trials | Trial SDK steps | Promoted levels in confirmation |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -43,10 +45,12 @@ The first twenty-three rounds charged 16,135,484 input tokens and 329,682 output
 | 21 | 1 | 19 | 245,863 | 11,810 | 20 | 7,600 | 12/37 |
 | 22 | 24 | 8 | 972,239 | 15,440 | 5 | 1,514 | — |
 | 23 | 29 | 12 | 995,515 | 17,913 | 20 | 6,728 | 12/37 |
+| 24 | 31 | 8 | 975,060 | 14,480 | 5 | 1,518 | — |
+| 25 | 9 | 19 | 471,955 | 13,469 | 20 | 6,070 | 12/37 |
 
 Trial SDK steps include live moves, probe moves, replayed prefixes and independent verification. For rounds 1–7 the total combines recorded moves and probes with the replay lengths of verified episodes. From round 8 the runner counts the SDK operations directly. Training diagnostics and held-out evaluations have separate receipts. A dash indicates that the round retained its incumbent.
 
-The 648 model calls across these rounds averaged 4.11 per minute of training-process wall time, including model waits. Rounds 9–23 also counted 26,424 checked policy requests such as moves, probes and delegations, averaging 5.18 per second. The trainer made another 270 requests to propose, evaluate or promote in that period.
+The 715 model calls across these rounds averaged 4.22 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
 
 The five-game replay benchmark also tested concurrent scheduling with an artificial 1.5-second delay for each of its nine recorded worker replies. Across two runs per setting, median elapsed time fell from 20.61 seconds with one game at a time to 12.33 seconds with five concurrent games. Complete game receipts, including moves, worker requests, frames and fuel, matched. On live runs, the first round with concurrent games reached its first trainer request in 97.9 seconds. The previous three rounds took 132.8–144.5 seconds with fresh model replies.
 
