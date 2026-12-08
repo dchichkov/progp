@@ -1361,6 +1361,12 @@ class Trainer:
                 clear["first_difference"] = {"action_number": difference["action_number"],
                                              "incumbent_moves": difference["incumbent_moves"],
                                              "probe_moves": difference["challenger_moves"]}
+            last = clear["action_number"]
+            first = min(difference["action_number"], last) if difference else last
+            positions = " ".join(map(str, sorted({first - 1, first, last - 1, last})))
+            game, seed = trial["task"]
+            clear["inspect"] = (f'(inspect-training "incumbent" {json.dumps(game)} {seed} '
+                                f'(clear {clear["level"]} [{positions}]))')
             return clear
 
     def verify_probe_clears(self, discoveries):
@@ -1389,11 +1395,20 @@ class Trainer:
         _, revision, game, seed, requested = form[:5]
         task = (str(game), int(seed))
         trial = recordings.get((str(revision), task))
+        clear_request = isinstance(requested, Expression) and requested and requested[0] == Symbol("clear")
+        by_source = trial is None and clear_request
+        if by_source:
+            trial = recordings.get(("incumbent", task))
         if trial is None:
+            baseline = recordings.get(("incumbent", task))
+            discovery = self.better_probe_clear(baseline) if baseline is not None else None
+            if discovery and discovery["source_revision"] == str(revision):
+                raise ValueError("That revision is the source of a verified practice path. Inspect its decisions with "
+                                 + discovery["inspect"])
             raise ValueError("No matching training episode in the current proposal context.")
         usage = Counter() if usage is None else usage
         clear_info = {}
-        if isinstance(requested, Expression) and requested and requested[0] == Symbol("clear"):
+        if clear_request:
             if len(requested) != 3 or not isinstance(requested[1], Integer) or not 0 < requested[1] < 2**63:
                 raise ValueError("Use (clear level action-number) or (clear level [action-numbers]).")
             clear, requested = int(requested[1]), requested[2]
@@ -1401,8 +1416,8 @@ class Trainer:
                 raise ValueError("Choose an action number on the verified clear path.")
             row = self.db.execute("SELECT revision,trace FROM arc_probe_clears WHERE game=? AND seed=? AND game_id=? "
                                   "AND initial=? AND level=?", (*task, trial["game_id"], trial["initial"], clear)).fetchone()
-            if row is None:
-                raise ValueError("No verified practice probe path to that level on this layout.")
+            if row is None or (by_source and row[0] != str(revision)):
+                raise ValueError("No verified practice probe path to that level for this source and layout.")
             clear_info = {"clear_path": clear}
             if row[0] != trial["revision"]:
                 clear_info["position_source_revision"] = row[0]
@@ -1435,7 +1450,9 @@ class Trainer:
             raise ValueError("The recorded training observations could not be reproduced.")
         samples = [{
             "revision": trial["revision"], "task": trial["task"], "action_number": action,
-            "move": trace[action - 1]["move"] if action else None, "view": views[action], **clear_info,
+            "move": trace[action - 1]["move"] if action else None,
+            "next_move": trace[action]["move"] if action < len(trace) else None,
+            "view": views[action], **clear_info,
         } for action in actions]
         if analyzer is None:
             return samples
@@ -1965,8 +1982,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'Use (inspect-training proposal-number) to retrieve your own earlier inspection or probe source and '
             'its recorded error. A round’s first training evidence identifies recent failed experiments by number. '
             'verified_probe_clear is a public training experiment that independently reproduced a level beyond '
-            'the policy baseline. first_difference locates the first divergent move and shows the two choices. '
-            'Inspect the common frame immediately before that move. Use (clear level [action-numbers]) in place of action-number; '
+            'the policy baseline. Its inspect form selects the decision where the two paths diverged and the level '
+            'transition. Run it directly or append a measurement. Each inspected view has the move that led to it '
+            'and next_move chosen from it, or None at the end of the path. Use (clear level [action-numbers]) in place of action-number; '
             'probe alternatives from (clear level action-number). Infer the decisions from visible changes and '
             'test a reusable rule in the policy. '
             'For adaptive branching in one request, replace paths with (defprog experiment [root] ...). '
