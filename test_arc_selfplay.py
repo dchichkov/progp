@@ -12,7 +12,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, distances_to, incumbent_context, pixel_changes, points, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
+from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, decision_after_clear, distances_to, incumbent_context, pixel_changes, points, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
@@ -51,6 +51,18 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_compare_decisions_after_paths_rejoin_at_different_move_numbers(self):
+        def event(move, frame):
+            return {"move": [move], "frame": frame}
+        live = [event(2, "a"), event(2, "clear"), event(1, "same"), event(3, "wrong")]
+        path = [event(1, "b"), event(1, "c"), event(3, "clear"), event(1, "same"), event(4, "new")]
+        trial = {"trace": live, "levels": 1, "progress_steps": {"1": 2}}
+        self.assertEqual(decision_after_clear(trial, path), {
+            "level": 1, "incumbent_frame_at": 2, "probe_frame_at": 3, "incumbent_choice_at": 4, "probe_choice_at": 5,
+            "incumbent_moves": [[3]], "probe_moves": [[4]]})
+        self.assertIsNone(decision_after_clear(trial, path[:2]))
+        self.assertIsNone(decision_after_clear(trial | {"progress_steps": {}}, path))
+
     def test_legacy_probe_paths_reveal_only_verified_progress_on_the_same_layout(self):
         class Corridor:
             def __init__(self, task):

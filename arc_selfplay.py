@@ -710,6 +710,26 @@ def trace_difference(incumbent, challenger):
     }
 
 
+def decision_after_clear(trial, path):
+    """Compare choices from the same public frame after the incumbent's last level gain."""
+    levels = trial["levels"]
+    progress = trial["progress_steps"]
+    live = progress.get(levels, progress.get(str(levels)))
+    if not live:
+        return None
+    frame = trial["trace"][live - 1]["frame"]
+    for probe, event in enumerate(path, 1):
+        if event["frame"] == frame:
+            diff = trace_difference(trial["trace"][live:], path[probe:])
+            if diff:
+                return {"level": levels, "incumbent_frame_at": live, "probe_frame_at": probe,
+                        "incumbent_choice_at": live + diff["action_number"],
+                        "probe_choice_at": probe + diff["action_number"],
+                        "incumbent_moves": diff["incumbent_moves"], "probe_moves": diff["challenger_moves"]}
+            break
+    return None
+
+
 class Player:
     def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0, fuel=PLAY_FUEL, *, game_jobs=1):
         self.worlds = worlds
@@ -1356,13 +1376,18 @@ class Trainer:
         ).fetchone()
         if row:
             clear = dict(zip(("level", "action_number", "proposal", "branch", "source_revision"), row[:5]))
-            difference = trace_difference(trial["trace"], json.loads(row[5]))
+            path = json.loads(row[5])
+            difference = trace_difference(trial["trace"], path)
             if difference:
                 clear["first_difference"] = {"action_number": difference["action_number"],
                                              "incumbent_moves": difference["incumbent_moves"],
                                              "probe_moves": difference["challenger_moves"]}
             last = clear["action_number"]
             first = min(difference["action_number"], last) if difference else last
+            aligned = decision_after_clear(trial, path)
+            if aligned:
+                clear["after_incumbent_clear"] = aligned
+                first = min(aligned["probe_choice_at"], last)
             positions = " ".join(map(str, sorted({first - 1, first, last - 1, last})))
             game, seed = trial["task"]
             clear["inspect"] = (f'(inspect-training "incumbent" {json.dumps(game)} {seed} '
@@ -1982,7 +2007,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'Use (inspect-training proposal-number) to retrieve your own earlier inspection or probe source and '
             'its recorded error. A round’s first training evidence identifies recent failed experiments by number. '
             'verified_probe_clear is a public training experiment that independently reproduced a level beyond '
-            'the policy baseline. Its inspect form selects the decision where the two paths diverged and the level '
+            'the policy baseline. after_incumbent_clear compares paths from a matching public frame at the last '
+            'level the incumbent cleared, even when the paths reached it on different moves. The inspect form selects '
+            'the first differing decision after that match when available and the level '
             'transition. Run it directly or append a measurement. Each inspected view has the move that led to it '
             'and next_move chosen from it, or None at the end of the path. Use (clear level [action-numbers]) in place of action-number; '
             'probe alternatives from (clear level action-number). Infer the decisions from visible changes and '
