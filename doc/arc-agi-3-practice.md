@@ -35,6 +35,10 @@ Each discovery includes an executable `inspect` form for the first divergent dec
 
 Use `(inspect-training 508)` to read the source and recorded error for a previous practice inspection or probe. At the start of a round, each task can identify a recent failed experiment by proposal number. Source retrieval uses zero SDK calls.
 
+If a completed measurement passes the plain-data memory check but exceeds the 12,288-byte prompt allowance, its receipt includes `saved_result_bytes` and `source_proposal`. Use `(inspect-training 508 (defprog summary [result] [(len result) (get result 0)]))` to compute a smaller answer from the saved value. This works after a restart, uses the standard one-sample measurement fuel, and makes zero SDK or worker calls. Unfinished probe branches still receive continuation handles.
+
+Wrapping a measured inspection or probe in `with-training-note` also saves its complete result, including when it fits in the prompt. Later Articoder instances see the source proposal and byte count beside that note. They can retrieve selected evidence using the same checked summary form.
+
 To see what a saved policy does from a verified public position, use `(probe-training "incumbent" "ar25" 0 (clear 3 99) (policy 2))`. The harness starts with empty memory, has up to two live moves, and can use its normal lookahead. It gets zero workers by default. `(policy 2 1)` permits one fresh Articoder worker within the round’s existing token allowance. A move number or a saved branch handle can also identify the starting position. Every SDK reset, including those for lookahead and independent verification, reproduces the recorded prefix first.
 
 For each newly discovered clear beyond the incumbent, `policy_finishes` checks the incumbent one move from the goal, then two, four, and so on within the probe allowance, stopping at the first failed finish. It reports the policy’s moves alongside the successful path’s moves. The worker-free results survive restarts. The training report counts this work under `policy_restart_sdk_calls`. The normal training, confirmation and held-out scores start from a new game.

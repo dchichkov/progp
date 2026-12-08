@@ -1153,6 +1153,11 @@ class ArcSelfPlayTests(TestCase):
                         sample = previous["inspections"][-1]
                         self.assertEqual(sample["result"], [0, 1, 2])
                         handle = sample["continuations"][0]["from"]
+                        note = previous["training_notes"][0]
+                        self.assertEqual((note["source_proposal"], note["saved_result_bytes"]), (handle[0], 7))
+                        recovered = trainer.recall_experiment(handle[0], [("seen", 0)],
+                                                              read_form("(defprog last [result] (get result 2))"))
+                        self.assertEqual(recovered["result"], 2)
                         self.assertEqual(previous["training_notes"][0]["positions"],
                                          {"task": ["seen", 0], "proposal": handle[0], "branches": [[0, 2]]})
                         return path + f'[{handle[0]} {handle[1]}] [[[2] [1]]] ' + measure + ')'
@@ -1268,6 +1273,54 @@ class ArcSelfPlayTests(TestCase):
                 for other in (number + 1, number + 2):
                     with self.assertRaisesRegex(ValueError, "current practice task"):
                         trainer.recall_experiment(other, tasks)
+
+    def test_oversized_probe_result_can_be_queried_after_restart_without_sdk_replay(self):
+        class OpenWorld(World):
+            def step(self, move):
+                return self.reset()
+
+        tasks = [("seen", 0)]
+        player = Player(lambda task: OpenWorld(*task), 3, probe_limit=2)
+        source = ('(probe-training "incumbent" "seen" 0 0 [[[6 0 0]]] '
+                  '(defprog measure [samples] (map (fn [i] "abcdefghijklmnop") (range 800))))')
+        summary = '(defprog summary [result] [(len result) (get result 799)])'
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / STORE
+            with closing(open_store(path)) as db:
+                collected = []
+                def propose(incumbent, evidence, history, previous):
+                    if not previous:
+                        return source
+                    collected.append(previous["inspections"][-1])
+                    return "(finish-round)"
+                Trainer(db, player, tasks, [], propose).run(1)
+                item, = collected
+                number = item["source_proposal"]
+                self.assertEqual(item["continuations"], [{"from": [number, 0], "action_number": 1}])
+                self.assertEqual(item["saved_result_bytes"], 15201)
+            with closing(open_store(path)) as db:
+                replies = []
+                def recall(incumbent, evidence, history, previous):
+                    if not replies:
+                        replies.append(number)
+                        return f"(inspect-training {number} {summary})"
+                    self.assertEqual(previous["inspections"][-1]["result"], [800, "abcdefghijklmnop"])
+                    return "(finish-round)"
+                trainer = Trainer(db, player, tasks, [], recall)
+                self.assertEqual(trainer.run(1)["rounds"][0]["inspection_sdk"], {})
+                self.assertEqual(trainer.recall_experiment(number, tasks)["saved_result_bytes"], 15201)
+                with self.assertRaisesRegex(ValueError, "current practice task"):
+                    trainer.recall_experiment(number, [("other", 0)], read_form(summary))
+                with self.assertRaisesRegex(ValueError, "JSON bytes"):
+                    trainer.recall_experiment(number, tasks, read_form("(defprog identity [result] result)"))
+                adaptive = ('(probe-training "incumbent" "seen" 0 0 (defprog experiment [root] '
+                            '(do (try-move 0 [6 0 0]) (map (fn [i] "abcdefghijklmnop") (range 800)))))')
+                drafts = iter([adaptive, "(finish-round)"])
+                trainer.propose = lambda *args: next(drafts)
+                trainer.run(1)
+                stored = db.execute("SELECT proposal,branch FROM arc_training_branches ORDER BY proposal DESC LIMIT 1").fetchone()
+                self.assertGreater(stored[0], number)
+                self.assertEqual(stored[1], 1)
 
     def test_training_notes_survive_restarts_and_keep_the_latest_finding_per_topic(self):
         seen = []

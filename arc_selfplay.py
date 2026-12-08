@@ -763,15 +763,21 @@ def analyze_samples(analyzer, samples):
     return analysis_result(analyzer, result)
 
 
+class OversizedAnalysis(ValueError):
+    def __init__(self, encoded):
+        self.encoded = encoded
+        super().__init__(f"Training analysis returned {len(encoded)} bytes. Select fewer samples or summarize "
+                         f"the result within {TRAINING_ANALYSIS_RESULT_BYTES} JSON bytes.")
+
+
 def analysis_result(analyzer, result):
     try:
         memory_size(result)
     except ValueError as error:
         raise ValueError(f"Training analysis must return a bounded plain-data summary: {error}") from error
-    size = len(json.dumps(result, separators=(",", ":")).encode())
-    if size > TRAINING_ANALYSIS_RESULT_BYTES:
-        raise ValueError(f"Training analysis returned {size} bytes. Select fewer samples or summarize "
-                         f"the result within {TRAINING_ANALYSIS_RESULT_BYTES} JSON bytes.")
+    encoded = json.dumps(result, separators=(",", ":"), ensure_ascii=True)
+    if len(encoded) > TRAINING_ANALYSIS_RESULT_BYTES:
+        raise OversizedAnalysis(encoded)
     return {"analysis": str(analyzer.form[1]), "result": result}
 
 
@@ -1189,6 +1195,8 @@ class Trainer:
                        "revision TEXT, trace TEXT NOT NULL, PRIMARY KEY(game,seed,game_id,initial,level))")
             db.execute("CREATE TABLE IF NOT EXISTS arc_restart_trials (id INTEGER PRIMARY KEY, cache_key TEXT UNIQUE, "
                        "revision TEXT, summary TEXT NOT NULL, receipt TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS arc_analysis_results (proposal INTEGER PRIMARY KEY "
+                       "REFERENCES arc_proposals(id), revision TEXT NOT NULL, result TEXT NOT NULL)")
 
     def _prior_training_levels(self, incumbent_id):
         """Latest verified practice score for matching layouts in each earlier deployment."""
@@ -1392,12 +1400,20 @@ class Trainer:
                 failures[task] = {"proposal": proposal, "error": error}
         return failures
 
-    def recall_experiment(self, proposal, tasks):
-        row = self.db.execute("SELECT incumbent,source,error FROM arc_proposals WHERE id=?", (proposal,)).fetchone()
+    def recall_experiment(self, proposal, tasks, measurement=None):
+        row = self.db.execute("SELECT COALESCE(r.revision,p.incumbent),p.source,p.error,r.result FROM arc_proposals p "
+                              "LEFT JOIN arc_analysis_results r ON r.proposal=p.id WHERE p.id=?", (proposal,)).fetchone()
         task = experiment_task(row[1]) if row else None
         if task not in tasks:
             raise ValueError("Choose a recorded inspection or probe on a current practice task.")
-        return {"revision": row[0], "task": list(task), "source_proposal": proposal, "source": row[1], "error": row[2]}
+        info = {"revision": row[0], "task": list(task), "source_proposal": proposal}
+        if measurement is not None:
+            if row[3] is None:
+                raise ValueError("That proposal has no saved analysis result to summarize.")
+            return info | analyze_samples(training_analyzer(measurement, 1), json.loads(row[3]))
+        if row[3] is not None:
+            info["saved_result_bytes"] = len(row[3])
+        return info | {"source": row[1], "error": row[2]}
 
     def training_positions(self, trial):
         groups = {}
@@ -1730,10 +1746,9 @@ class Trainer:
             value = run_requests(experiment, [{"node": 0, "view": frame}], advance)
         except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
             raise ValueError(f"Training probe program failed: {error}") from error
-        result = analysis_result(experiment, value)
         if branches is not None:
             branches.extend((node, identity, routes[node]) for node in sorted(leaves))
-        return result
+        return analysis_result(experiment, value)
 
     def probe_training(self, trial, prefix, paths, measurement, usage, branches=None, discoveries=None):
         identity = (trial["revision"], *trial["task"], trial["game_id"], trial["initial"])
@@ -1899,6 +1914,7 @@ class Trainer:
         discoveries = []
         palette_trials = None
         worker_trial = None
+        saved_analysis = None
         show_challenger = None
         incumbent_bindings = None
         diagnostic_action = False
@@ -1908,14 +1924,17 @@ class Trainer:
         try:
             context = previous
             notes = self.db.execute(
-                "SELECT n.proposal, topic, note, incumbent FROM arc_training_notes n JOIN arc_proposals p ON p.id=n.proposal "
-                "WHERE proposal IN (SELECT MAX(proposal) FROM arc_training_notes GROUP BY topic) "
-                "ORDER BY proposal DESC LIMIT 6"
+                "SELECT n.proposal,topic,note,incumbent,length(r.result) FROM arc_training_notes n "
+                "JOIN arc_proposals p ON p.id=n.proposal LEFT JOIN arc_analysis_results r ON r.proposal=n.proposal "
+                "WHERE n.proposal IN (SELECT MAX(proposal) FROM arc_training_notes GROUP BY topic) "
+                "ORDER BY n.proposal DESC LIMIT 6"
             ).fetchall()
             if notes:
                 findings = []
-                for proposal, topic, body, revision in notes:
+                for proposal, topic, body, revision, result_bytes in notes:
                     finding = {"topic": topic, "note": body, "incumbent": revision}
+                    if result_bytes is not None:
+                        finding.update(source_proposal=proposal, saved_result_bytes=result_bytes)
                     for branch, game, seed, game_id, initial, depth in self.db.execute(
                         "SELECT branch,game,seed,game_id,initial,json_array_length(trace) FROM arc_training_branches "
                         "WHERE proposal=? ORDER BY branch", (proposal,),
@@ -1985,15 +2004,18 @@ class Trainer:
                         if not isinstance(chosen, List) or not chosen or not all(isinstance(name, String) for name in chosen):
                             raise ValueError("Supply a nonempty vector of incumbent binding names as strings.")
                         incumbent_bindings = list(dict.fromkeys(map(str, chosen)))
+                elif (isinstance(form, Expression) and len(form) in (2, 3) and form[0] == Symbol("inspect-training")
+                      and isinstance(form[1], Integer) and 0 < form[1] < 2**63):
+                    requested = [self.recall_experiment(int(form[1]), baseline_by_task, form[2] if len(form) == 3 else None)]
                 elif isinstance(form, Expression) and len(form) == 2 and form[0] == Symbol("inspect-training"):
-                    if isinstance(form[1], Integer) and 0 < form[1] < 2**63:
-                        requested = [self.recall_experiment(int(form[1]), baseline_by_task)]
-                    elif isinstance(form[1], String) and str(form[1]) in history:
+                    if isinstance(form[1], String) and str(form[1]) in history:
                         show_challenger = str(form[1])
                     else:
                         raise ValueError("Choose a listed training challenger to inspect.")
                 elif isinstance(form, Expression) and form and form[0] in (Symbol("inspect-training"), Symbol("probe-training")):
                     requested = self.inspect_training(form, recordings, usage, branches, discoveries)
+                    if note is not None and "analysis" in requested[0]:
+                        saved_analysis = json.dumps(requested[0]["result"], separators=(",", ":"), ensure_ascii=True)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-workers"):
                     requested, worker_trial = self.compare_workers(form, recordings)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-palette"):
@@ -2010,6 +2032,11 @@ class Trainer:
                 error = None
             except (ValueError, TypeError, SyntaxError) as exc:
                 error = str(exc)
+                if isinstance(exc, OversizedAnalysis) and (task := experiment_task(source)) in baseline_by_task:
+                    saved_analysis = exc.encoded
+                    source_revision = incumbent.id if str(form[1]) == "incumbent" else str(form[1])
+                    requested = [{"revision": source_revision, "task": list(task)}]
+                    error += " The checked result is saved. Summarize it using the proposal number."
                 print(f"Rejected Articoder policy proposal: {error}", file=sys.stderr)
         revision = candidate.id if candidate is not None else None
         if evaluated is not None and revision in evaluated and not self.better(evaluated[revision], evidence):
@@ -2021,6 +2048,10 @@ class Trainer:
                 "INSERT INTO arc_proposals(incumbent,revision,source,error) VALUES (?,?,?,?)",
                 (incumbent.id, revision, source, error),
             )
+            if saved_analysis is not None:
+                self.db.execute("INSERT INTO arc_analysis_results VALUES (?,?,?)",
+                                (proposal.lastrowid, requested[0]["revision"], saved_analysis))
+                requested[0].update(source_proposal=proposal.lastrowid, saved_result_bytes=len(saved_analysis))
             if note is not None:
                 self.db.execute("INSERT INTO arc_training_notes(proposal,topic,note) VALUES (?,?,?)",
                                 (proposal.lastrowid, *note))
@@ -2250,6 +2281,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'task, use (inspect-training "incumbent" "game" seed "positions"). '
             'Use (inspect-training proposal-number) to retrieve your own earlier inspection or probe source and '
             'its recorded error. A round’s first training evidence identifies recent failed experiments by number. '
+            'When saved_result_bytes is present, (inspect-training proposal-number (defprog summary [result] ...)) '
+            'reads the complete saved result locally. Select entries or compute a smaller answer with zero SDK or worker calls. '
             'verified_probe_clear is a public training experiment that independently reproduced a level beyond '
             'the policy baseline. after_incumbent_clear compares paths from a matching public frame at the last '
             'level the incumbent cleared, even when the paths reached it on different moves. The inspect form selects '
@@ -2281,7 +2314,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'on this draw at the same move limit and original colors. Count hires after the last clear when '
             'deciding what your next worker should investigate. These matched practice trials are separate from promotion. '
             'Wrap any action as (with-training-note "topic" "finding" action) to send your next Articoder '
-            'instance a finding, a hypothesis to test, or an experiment already tried. The latest note per topic '
+            'instance a finding, a hypothesis to test, or an experiment already tried. A note on a measured '
+            'inspection or probe keeps its complete result under source_proposal for reuse. The latest note per topic '
             'survives rounds and restarts. The six most recently updated topics are shown with their incumbent. '
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
             "reduce actions to the same progress, then reduce probe SDK actions and worker calls. On an otherwise "
