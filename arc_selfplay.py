@@ -14,6 +14,7 @@ from threading import Lock
 
 import hy
 from hy.models import Expression, Integer, Keyword, List, String, Symbol
+from abstract.mail import lower_template_edit
 from arc_sdk import DEFAULT_CACHE, SDKWorlds
 from audit import Journal, model_call
 from coder_context import estimate, usage as provider_usage
@@ -22,7 +23,7 @@ from prog_eval import FuelExhausted, compile_prog, fuel_left, read_form, read_pr
 from prog_live import drive_requests, run_requests
 from prog_search import attempt, pmap
 from prog_store import Space
-from releases import form_diff, open_store
+from releases import form_diff, open_store, replace_subtree
 from run_budget import InsufficientTokens, RunBudget
 from subscription import SubscriptionTimeout
 
@@ -767,6 +768,24 @@ class Trainer:
             return incumbent
         return challenger
 
+    def revise_training(self, incumbent, form, history):
+        if not 3 <= len(form) <= 10 or not isinstance(form[1], String):
+            raise ValueError('Use (revise-training "base" (template-edit pattern replacement) ...) with one to eight edits.')
+        base = str(form[1])
+        if base == "incumbent":
+            revision = incumbent
+        elif base in history:
+            revision = self.recent_revision(base)
+        else:
+            raise ValueError("Choose the incumbent or a listed training challenger as the revision to edit.")
+        source = revision.form
+        for index, edit in enumerate(form[2:], 1):
+            try:
+                source = replace_subtree(source, *lower_template_edit(source, edit))
+            except ValueError as error:
+                raise ValueError(f"Training edit {index}: {error}") from error
+        return self.space.commit(source, incumbent)
+
     def inspect_training(self, form, recordings, usage=None):
         probing = bool(form) and form[0] == Symbol("probe-training")
         arities = (6, 7) if probing else (5, 6)
@@ -961,6 +980,8 @@ class Trainer:
                     requested = self.inspect_training(form, recordings, usage)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
                     candidate = self.space.edit(incumbent, form)
+                elif isinstance(form, Expression) and form and form[0] == Symbol("revise-training"):
+                    candidate = self.revise_training(incumbent, form, history)
                 else:
                     form = read_prog(source)
                     if str(form[1]) != POLICY or tuple(map(str, form[2])) != POLICY_SIGNATURE:
@@ -1060,7 +1081,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "for routine work and spend worker calls where they improve decisions. "
             "Return one bare Lisp form. Prefer (template-edit pattern replacement) for a local change to "
             "Incumbent below. The pattern must match exactly one subtree. Use (? name) to capture a subtree "
-            "in the pattern and reuse it in the replacement. For broader changes, return "
+            "in the pattern and reuse it in the replacement. To repair a listed training challenger or make "
+            'several related changes, use (revise-training "base" (template-edit pattern replacement) ...), '
+            'where base is "incumbent" or the full listed revision ID. Up to eight edits apply in order to '
+            "that base. The result is checked as one child of the current incumbent. For broader changes, return "
             "(defprog arc-policy [view memory] ...). Use the remaining round budget to refine a rejected "
             "proposal or try a different approach. Return (finish-round) to end this round with Incumbent "
             "when another attempt is unlikely to help. "

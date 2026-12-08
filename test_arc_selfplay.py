@@ -46,6 +46,36 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_related_edits_repair_a_listed_challenger_as_one_checked_child(self):
+        calls = count()
+        def propose(incumbent, evidence, history, previous):
+            match next(calls):
+                case 0:
+                    return '(defprog arc-policy [view memory] (let [position 2] [[6 position 0] memory]))'
+                case 1:
+                    self.assertIn("did not show a verified improvement", previous["error"])
+                    challenger = previous["revision"].id
+                    self.assertEqual(history[0]["revision"], challenger)
+                    return (f'(revise-training "{challenger}" '
+                            '(template-edit [position 2] [coords (get (points (get view "grid") 9) 0)]) '
+                            '(template-edit [6 position 0] [6 (get coords 0) 0]))')
+                case _:
+                    self.fail("Unexpected proposal")
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            result = trainer.run(1)
+            winner = trainer.space.load(result["active_revision"])
+            self.assertEqual(winner.parent, result["initial_revision"])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0], 3)
+            self.assertEqual(len(result["lineage"]), 2)
+            self.assertTrue(trainer.player.trial(winner, ("fresh", 2))["verified"])
+            with self.assertRaisesRegex(ValueError, "listed training challenger"):
+                trainer.revise_training(winner, read_form('(revise-training "unlisted" (template-edit 0 1))'), {})
+            with self.assertRaisesRegex(ValueError, "Training edit 2"):
+                trainer.revise_training(winner, read_form(
+                    '(revise-training "incumbent" (template-edit [view memory] [v m]) (template-edit absent 0))'), {})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0], 3)
+
     def test_region_measurements_clip_flatten_and_preserve_bounded_results(self):
         grid = [[1, 2, 3], [4, 5, 6], [7, 2, 9]]
         for x, y, w, h in ((-1, -1, 3, 3), (2, 1, 4, 4), (-4, -3, 2, 2),
