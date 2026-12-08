@@ -239,6 +239,35 @@ class ArcSelfPlayTests(TestCase):
                                                      {("incumbent", task): trial})
                 self.assertEqual(result["view"]["state"], "WIN")
 
+    def test_practice_experiments_return_source_and_results_in_one_turn(self):
+        task = ("seen", 0)
+        with closing(open_store(":memory:")) as db:
+            actions = iter([
+                '(with-training-note "choice" "Read selection." (inspect-training "incumbent" "seen" 0 [0 1] (bindings ["marks"])))',
+                '(probe-training "incumbent" "seen" 0 0 [[[6 1 0]]] (defprog score [samples] (len samples)) (bindings ["row" "row"]))',
+                '(inspect-training "incumbent" "seen" 0 0 (bindings []))',
+                '(finish-round)',
+            ])
+            feedback = []
+            def propose(incumbent, rows, history, previous):
+                if previous:
+                    feedback.append((previous, incumbent_context(incumbent, previous)))
+                return next(actions)
+            trainer = Trainer(db, Player(worlds, 4, probe_limit=1), [task], [], propose)
+            parent = trainer.bootstrap()
+            policy = trainer.space.commit(ADAPTIVE, parent)
+            trainer.space.authorize(ROUTE, policy.program, trainer.suite, lambda _: True)
+            trainer.space.activate(ROUTE, policy, parent.id)
+            trainer.run(1, ArcModelBudget(100_000, 10_000))
+            (frames, source), (probe, _), (invalid, _) = feedback
+            self.assertEqual([r["action_number"] for r in frames["inspections"]], [0, 1])
+            self.assertEqual(frames["incumbent_bindings"], ["marks"])
+            self.assertIn("marks (filter", source)
+            self.assertEqual(probe["incumbent_bindings"], ["row"])
+            self.assertEqual(probe["inspections"][-1]["result"], 2)
+            self.assertIn("nonempty vector", invalid["error"])
+            self.assertEqual(trainer.inspection_sdk, {"resets": 2, "replay_steps": 1, "branch_steps": 1})
+
     def test_extended_inspections_can_recover_exact_incumbent_bindings_and_full_source(self):
         padding = "x" * 9000
         bindings = " ".join(f"b{i} {i}" for i in range(10))

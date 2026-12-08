@@ -593,6 +593,12 @@ def outer_policy_bindings(incumbent):
     return [(str(name), value) for name, value in zip(bindings[::2], bindings[1::2])]
 
 
+def binding_names(chosen):
+    if not isinstance(chosen, List) or not chosen or not all(isinstance(name, String) for name in chosen):
+        raise ValueError("Supply a nonempty vector of incumbent binding names as strings.")
+    return list(dict.fromkeys(map(str, chosen)))
+
+
 def incumbent_context(incumbent, previous):
     """Supply exact policy source on a coding turn and an index during extended experiments."""
     full = "Incumbent:\n" + incumbent.source
@@ -610,7 +616,8 @@ def incumbent_context(incumbent, previous):
     names = " ".join(name for name, _ in bindings)
     index = (f"Incumbent {incumbent.id} outer let bindings in source order:\n{names}\n"
              'Read the complete source with (inspect-training "incumbent") or request exact binding '
-             'expressions with (inspect-training "incumbent" ["name" ...]).')
+             'expressions with (inspect-training "incumbent" ["name" ...]). To read code alongside your next '
+             'experiment, append (bindings ["name" ...]) inside its inspect-training or probe-training form.')
     if selected:
         known = {name for name, _ in bindings}
         missing = [name for name in selected if name not in known]
@@ -2066,16 +2073,21 @@ class Trainer:
                     source = source[start:end]
                 diagnostic_action = (isinstance(form, Expression) and bool(form)
                                      and str(form[0]) in ("inspect-training", "probe-training", "test-workers", "test-palette"))
+                if (diagnostic_action and form[0] in (Symbol("inspect-training"), Symbol("probe-training"))
+                        and len(form) >= 3 and isinstance(form[-1], Expression) and form[-1]
+                        and form[-1][0] == Symbol("bindings")):
+                    clause = form[-1]
+                    if len(clause) != 2:
+                        raise ValueError('Use (bindings ["name" ...]) to read policy code with a training result.')
+                    incumbent_bindings = binding_names(clause[1])
+                    form = Expression(form[:-1])
                 if form == Expression([Symbol("finish-round")]):
                     finished = True
                 elif (isinstance(form, Expression) and len(form) in (2, 3) and form[0] == Symbol("inspect-training")
                       and isinstance(form[1], String) and str(form[1]) in ("incumbent", incumbent.id)):
                     incumbent_bindings = []
                     if len(form) == 3:
-                        chosen = form[2]
-                        if not isinstance(chosen, List) or not chosen or not all(isinstance(name, String) for name in chosen):
-                            raise ValueError("Supply a nonempty vector of incumbent binding names as strings.")
-                        incumbent_bindings = list(dict.fromkeys(map(str, chosen)))
+                        incumbent_bindings = binding_names(form[2])
                 elif (isinstance(form, Expression) and len(form) in (2, 3) and form[0] == Symbol("inspect-training")
                       and isinstance(form[1], Integer) and 0 < form[1] < 2**63):
                     requested = [self.recall_experiment(int(form[1]), baseline_by_task, form[2] if len(form) == 3 else None)]
@@ -2339,6 +2351,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
             "After an inspection the baseline includes detailed observations for that training task "
             "and outcomes for every task. You may inspect any listed training episode. "
+            'Append (bindings ["name" ...]) to an inspection or probe to receive exact incumbent code '
+            'with the experiment result in one turn. '
             'To test alternative moves from a recorded training position, return (probe-training "revision" "game" '
             'seed action-number paths), e.g. paths [[[1]] [[2] [1]]]. '
             f'Use up to eight paths and {min(probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)} moves total. Each path starts from the same verified '

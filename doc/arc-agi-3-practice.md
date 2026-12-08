@@ -39,6 +39,8 @@ If a completed measurement passes the plain-data memory check but exceeds the 12
 
 A training note also saves an inspection or probe that supplied no measurement. A fixed-path probe saves its outcome records, including the branch, move, level and pixel changes. A frame inspection saves the requested observation records in order. Either can be queried using the note’s `source_proposal`.
 
+To read the code behind a decision while inspecting it, append `(bindings ["name" ...])` to a training inspection or probe. For example, `(inspect-training "incumbent" "ar25" 0 [30 31] (bindings ["shape" "align"]))` returns both public observations and both exact incumbent definitions in the next model request. The clause also works after a checked measurement.
+
 Wrapping a measured inspection or probe in `with-training-note` also saves its complete result, including when it fits in the prompt. Later Articoder instances see the source proposal and byte count beside that note. They can retrieve selected evidence using the same checked summary form.
 
 To see what a saved policy does from a verified public position, use `(probe-training "incumbent" "ar25" 0 (clear 3 99) (policy 2))`. The harness starts with empty memory, has up to two live moves, and can use its normal lookahead. It gets zero workers by default. `(policy 2 1)` permits one fresh Articoder worker within the round’s existing token allowance. A move number or a saved branch handle can also identify the starting position. Every SDK reset, including those for lookahead and independent verification, reproduces the recorded prefix first.
