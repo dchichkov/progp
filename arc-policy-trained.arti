@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision f7c96590696ecac5298ec1901db32ac3007059d5d99cbde6b6fab8101b852562
+;; Stored revision 257fd7614a5613c7cde2b6a4c1d2ac77701dbcdfbdc9376f18a54ec351a88f83
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -239,20 +239,19 @@
                                 True
                                 (if
                                   (> x 3)
-                                  (all
-                                    (fn
-                                      [j]
-                                      (let [a (+ x (% j 5))
-                                            b (+ y (// j 5))
-                                            c (at a b)]
-                                        (if (contains [0 1 3] c) True
-                                          (if token
-                                            False
-                                            (if (if (contains [4 11] c) (<= sy b) False) True
-                                              (if (contains [5 9] c)
-                                                (all [(>= a (- ex 2)) (<= a (+ ex 6)) (>= b (- ey 2)) (<= b (+ ey 6))])
-                                                False))))))
-                                    (range 25))
+                                  (let [tile (region g x y 5 5)
+                                        plain (= (+ (+ (count-of tile 0) (count-of tile 1)) (count-of tile 3)) 25)]
+                                    (if plain True
+                                      (if token False
+                                        (all (fn [j]
+                                          (let [c (get tile j)]
+                                            (if (contains [0 1 3] c) True
+                                              (let [b (+ y (// j 5))]
+                                                (if (contains [4 11] c) (<= sy b)
+                                                  (if (contains [5 9] c)
+                                                    (let [a (+ x (% j 5))]
+                                                      (all [(>= a (- ex 2)) (<= a (+ ex 6)) (>= b (- ey 2)) (<= b (+ ey 6))]))
+                                                    False)))))) (range 25)))))
                                   False))))
                           ids)
                       ns
