@@ -1,5 +1,6 @@
 """The public ARC-AGI-3 SDK boundary for checked Articoder programs."""
 
+from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 import sysconfig
@@ -52,6 +53,14 @@ class SDKSession:
 
 
 class SDKWorlds:
+    @staticmethod
+    def frame_fingerprint(frame):
+        # SDKSession.view produces one map of integers, pixel arrays and an ASCII
+        # enum name. Sorting its keys gives the same compact JSON as older receipts.
+        from pydantic_core import to_json
+
+        return sha256(to_json(dict(sorted(frame.items())))).hexdigest()
+
     def __init__(self, cache):
         from arc_agi import Arcade, OperationMode
         from arcengine import GameAction

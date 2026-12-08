@@ -353,6 +353,15 @@ def memory_size(value, budget=32768, depth=16):
             budget = memory_size(item, budget, depth - 1)
         return budget - 1
     if kind is list:
+        # Pixel rows usually fit as a whole. Check their integers once and
+        # charge all the list slots and scalar values together.
+        cost = 3 * len(value)
+        if depth and budget >= cost:
+            for item in value:
+                if type(item) is not int or item.bit_length() > 128:
+                    break
+            else:
+                return budget - cost - 1
         for item in value:
             if type(item) is int:
                 # Pixel grids are the usual case. Charge the list slot and integer
@@ -603,6 +612,7 @@ def trace_difference(incumbent, challenger):
 class Player:
     def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0, fuel=PLAY_FUEL, *, game_jobs=1):
         self.worlds = worlds
+        self.frame_fingerprint = SDKWorlds.frame_fingerprint if type(worlds) is SDKWorlds else fingerprint
         self.steps = steps
         self.worker = worker
         self.worker_limit = worker_limit
@@ -637,7 +647,7 @@ class Player:
     def trial(self, revision, task, worker_replies=None, *, replay_only=False):
         session = self.worlds(task)
         frame = session.reset()
-        initial = fingerprint(frame)
+        initial = self.frame_fingerprint(frame)
         samples = {"initial": compact_view(frame), "early_actions": []}
         trace = []
         fuel_remaining = self.fuel
@@ -732,12 +742,12 @@ class Player:
             branch = self.worlds(task)
             probe_resets += 1
             branch_frame = branch.reset()
-            if branch.game_id != session.game_id or fingerprint(branch_frame) != initial:
+            if branch.game_id != session.game_id or self.frame_fingerprint(branch_frame) != initial:
                 return None
             for event in trace:
                 probe_sdk_calls += 1
                 branch_frame = branch.step(check_move(event["move"], branch_frame))
-                if fingerprint(branch_frame) != event["frame"]:
+                if self.frame_fingerprint(branch_frame) != event["frame"]:
                     return None
             views = []
             for move in moves:
@@ -806,7 +816,7 @@ class Player:
             frame = session.step(move)
             cost = fuel_remaining - remaining
             fuel_remaining = remaining
-            trace.append({"move": move, "frame": fingerprint(frame), "fuel": cost})
+            trace.append({"move": move, "frame": self.frame_fingerprint(frame), "fuel": cost})
             if peak_decision is None or cost > peak_decision["instructions"]:
                 peak_decision = {"move_number": len(trace), "instructions": cost}
             if len(trace) <= 8:
@@ -858,7 +868,7 @@ class Player:
         if usage is not None:
             usage["resets"] += 1
         frame = session.reset()
-        if session.game_id != game_id or fingerprint(frame) != initial:
+        if session.game_id != game_id or self.frame_fingerprint(frame) != initial:
             return None
         if observe is not None:
             observe(0, frame)
@@ -868,7 +878,7 @@ class Player:
             if usage is not None:
                 usage["replay_steps"] += 1
             frame = session.step(event["move"])
-            if fingerprint(frame) != event["frame"]:
+            if self.frame_fingerprint(frame) != event["frame"]:
                 return None
             if observe is not None:
                 observe(action, frame)
@@ -1187,7 +1197,7 @@ class Trainer:
                 previous = frame
                 frame = session.step(move)
                 if branches is not None:
-                    suffix.append({"move": move, "frame": fingerprint(frame)})
+                    suffix.append({"move": move, "frame": self.player.frame_fingerprint(frame)})
                 event = {"branch": branch, "step": step, "move": move}
                 if analyzer is None:
                     outcomes.append(event | {"state": frame["state"], "levels": frame["levels"], **view_delta(previous, frame)})
