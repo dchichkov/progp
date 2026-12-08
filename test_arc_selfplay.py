@@ -656,6 +656,39 @@ class ArcSelfPlayTests(TestCase):
             with self.assertRaisesRegex(ValueError, "layout could not be reproduced"):
                 trainer.compare_palette(read_form(request), {("incumbent", ("seen", 0)): control | {"initial": "changed"}})
 
+    def test_color_comparison_restarts_at_a_verified_position_with_fresh_memory(self):
+        class TwoLevels:
+            def __init__(self, task):
+                self.game_id = task[0]
+            def reset(self):
+                self.moves = 0
+                return observation("NOT_FINISHED", 0, 2, [6], [[[9, 1]]])
+            def step(self, move):
+                self.moves += 1
+                if self.moves == 1:
+                    return observation("NOT_FINISHED", 1, 2, [6], [[[1, 9]]])
+                won = move == [6, 1, 0]
+                return observation("WIN" if won else "GAME_OVER", 1 + won, 2, [], [[[1, 9]]])
+
+        with closing(open_store(":memory:")) as db:
+            task = ("seen", 0)
+            trainer = Trainer(db, Player(TwoLevels, 4), [task], [], None)
+            policy = trainer.space.commit(ADAPTIVE, trainer.bootstrap())
+            row, = trainer.evaluate(policy, [task], "training")
+            records = {("incumbent", task): row}
+            source = '(test-palette "incumbent" "seen" 0 [0 9 2 3 4 5 6 7 8 1 10 11 12 13 14 15] 1 0 (from 1))'
+            (result,), (_, control, recolored) = trainer.compare_palette(read_form(source), records)
+            self.assertEqual([r["levels"] for r in (control, recolored)], [2, 1])
+            self.assertTrue(all(r["verified"] and r["practice_from"] == 1 for r in (control, recolored)))
+            self.assertEqual(result["first_changed_move"], {"move_number": 1, "original": [6, 1, 0], "swapped": [6, 0, 0]})
+            self.assertEqual(trainer.palette_sdk["position_replay_steps"], 4)
+            for invalid in (source.replace("(from 1)", "(from 5)"), source.replace("1 0 (from", "4 0 (from")):
+                with self.assertRaises(ValueError):
+                    trainer.compare_palette(read_form(invalid), records)
+            corrupted = row | {"trace": [row["trace"][0] | {"frame": "changed"}, *row["trace"][1:]]}
+            with self.assertRaisesRegex(ValueError, "could not be reproduced"):
+                trainer.compare_palette(read_form(source), {("incumbent", task): corrupted})
+
     def test_color_comparison_workers_see_the_displayed_frame_and_share_identical_requests(self):
         calls = []
         def worker(view, role, objective, evidence):

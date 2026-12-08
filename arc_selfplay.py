@@ -1409,9 +1409,9 @@ class Trainer:
         return [summary], (fingerprint(baseline["trace"]), alternate)
 
     def compare_palette(self, form, recordings):
-        if len(form) != 7 or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
-            raise ValueError('Use (test-palette "revision" "game" seed [16 colors] steps workers).')
-        _, revision, game, seed, colors, moves, workers = form
+        if len(form) not in (7, 8) or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
+            raise ValueError('Use (test-palette "revision" "game" seed [16 colors] steps workers) or append (from action).')
+        _, revision, game, seed, colors, moves, workers = form[:7]
         task = str(game), int(seed)
         recorded = recordings.get((str(revision), task))
         if recorded is None:
@@ -1423,23 +1423,46 @@ class Trainer:
             raise ValueError(f"Choose one to {self.player.steps} live steps per color comparison episode.")
         if not isinstance(workers, Integer) or not 0 <= workers <= self.player.worker_limit:
             raise ValueError(f"Choose zero to {self.player.worker_limit} workers per color comparison episode.")
+        start = 0
+        if len(form) == 8:
+            clause = form[7]
+            if (not isinstance(clause, Expression) or len(clause) != 2 or clause[0] != Symbol("from")
+                    or not isinstance(clause[1], Integer) or not 0 <= clause[1] <= len(recorded["trace"])):
+                raise ValueError("Choose (from action) with an action number on the recorded practice path.")
+            start = int(clause[1])
+            if start + moves > self.player.steps:
+                raise ValueError("The color comparison would exceed the remaining episode move allowance.")
         palette = list(map(int, colors))
-        return self.play_palette(recorded, palette, int(moves), int(workers), self.palette_sdk)
+        return self.play_palette(recorded, palette, int(moves), int(workers), self.palette_sdk, start)
 
-    def play_palette(self, recorded, palette, moves, workers, usage):
+    def play_palette(self, recorded, palette, moves, workers, usage, start=0):
         task = tuple(recorded["task"])
         policy = self.recent_revision(recorded["revision"])
         replies = {}
         trials = []
+        prefix = recorded["trace"][:start] if start else []
+        expected = prefix[-1]["frame"] if prefix else recorded["initial"]
         for mapping in (list(range(16)), palette):
+            prefix_usage = Counter()
+
             def worlds(task):
-                return PaletteSession(self.player.worlds(task), mapping, recorded["game_id"], recorded["initial"])
+                session = (PracticePosition(self.player, task, recorded["game_id"], recorded["initial"], prefix, prefix_usage)
+                           if prefix else self.player.worlds(task))
+                return PaletteSession(session, mapping, recorded["game_id"], expected)
             player = Player(worlds, int(moves), self.player.worker, int(workers), self.player.probe_limit, self.player.fuel)
-            trial = player.trial(policy, task, replies)
+            try:
+                trial = player.trial(policy, task, replies)
+            finally:
+                if start:
+                    usage["position_replay_steps"] += prefix_usage["replay_steps"]
+            if start:
+                trial["practice_from"] = start
             trials.append(trial)
             usage.update(trial["sdk_calls"])
         summary = {"task": list(task), "revision": policy.id, "palette": palette,
                    "step_limit": int(moves), "worker_limit": int(workers)}
+        if start:
+            summary.update(practice_from=start, first_changed_move=first_color_choice(*trials))
         for label, trial in zip(("control", "recolored"), trials):
             summary[label] = diagnostic_score(trial)
         return [summary], (palette, *trials)
@@ -2547,7 +2570,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'To test dependence on color IDs on a recorded training game, use (test-palette "revision" "game" seed '
             '[16 colors] moves workers). Supply a permutation of 0..15. The original and recolored public frames '
             'use the same rules, layout and explicit per-episode move and worker limits. Zero workers isolates '
-            'local policy logic. Both runs share the round model allowance. Their results are diagnostic. '
+            'local policy logic. Append (from action-number) to start both policies with empty memory at the same '
+            'reproduced practice position, for example immediately after a clear. Both runs share the round model '
+            'allowance. Their results are diagnostic. '
             'practice_color_check compares a worker-free original with a swap of its two most common nonzero '
             'initial colors at the same move limit. first_changed_move reports where their actions first differ. '
             'Inspect "color-choice" in place of the action number to compare both verified views immediately before '
