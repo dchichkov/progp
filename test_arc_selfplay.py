@@ -611,6 +611,62 @@ class ArcSelfPlayTests(TestCase):
         self.assertFalse(better([more_workers, more_levels | {"verified": False}], incumbent))
         self.assertFalse(better([first | {"quality": [0, 0, 0, 0, 0]}, more_levels], incumbent))
 
+    def test_training_branch_continuations_replay_their_exact_public_path(self):
+        class Corridor:
+            altered = False
+            def __init__(self, task):
+                self.game_id = task[0]
+                self.position = 0
+            def view(self):
+                return observation("NOT_FINISHED", 0, 1, [1, 2], [[
+                    [self.position, int(self.altered and self.position == 2)]]])
+            def reset(self):
+                self.position = 0
+                return self.view()
+            def step(self, move):
+                self.position += move[0]
+                return self.view()
+
+        path = '(probe-training "incumbent" "seen" 0 '
+        measure = '(defprog read-pos [samples] (map (fn [s] (get (get (get (get s "view") "grid") 0) 0)) samples))'
+        calls = count()
+        handle = None
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            player = Player(Corridor, 5, probe_limit=2)
+            def propose(incumbent, evidence, history, previous):
+                nonlocal handle
+                match next(calls):
+                    case 0:
+                        return path + '0 [[[1] [1]]] ' + measure + ')'
+                    case 1:
+                        sample = previous["inspections"][-1]
+                        self.assertEqual(sample["result"], [0, 1, 2])
+                        handle = sample["continuations"][0]["from"]
+                        return path + f'[{handle[0]} {handle[1]}] [[[2] [1]]] ' + measure + ')'
+                    case _:
+                        sample = previous["inspections"][-1]
+                        self.assertEqual((sample["probe_from"], sample["result"]), (2, [2, 4, 5]))
+                        return "(finish-round)"
+            trainer = Trainer(db, player, [("seen", 0)], [], propose)
+            report = trainer.run(1)
+            self.assertEqual(report["rounds"][0]["inspection_sdk"],
+                             {"resets": 2, "replay_steps": 2, "branch_steps": 4})
+            self.assertEqual(report["active_revision"], report["initial_revision"])
+            trial = json.loads(db.execute("SELECT receipt FROM arc_trials WHERE stage='training'").fetchone()[0])
+            restarted = Trainer(db, player, [("seen", 0)], [], None)
+            recorded = {("incumbent", ("seen", 0)): trial}
+            form = read_form(path + f'[{handle[0]} 0] [[[2]]] ' + measure + ')')
+            self.assertEqual(restarted.inspect_training(form, recorded)[0]["result"], [2, 4])
+            for field, value in (("revision", "other"), ("initial", "other"), ("game_id", "other")):
+                with self.assertRaisesRegex(ValueError, "No matching training continuation"):
+                    restarted.inspect_training(form, {("incumbent", ("seen", 0)): trial | {field: value}})
+            end, = db.execute("SELECT MAX(proposal) FROM arc_training_branches").fetchone()
+            with self.assertRaisesRegex(ValueError, "episode move limit"):
+                restarted.inspect_training(read_form(path + f'[{end} 0] [[[1] [1]]])'), recorded)
+            Corridor.altered = True
+            with self.assertRaisesRegex(ValueError, "could not be reproduced"):
+                restarted.inspect_training(form, recorded)
+
     def test_training_probes_branch_from_verified_frames_and_account_for_sdk_work(self):
         class TwoMoves(World):
             def reset(self):

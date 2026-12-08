@@ -864,6 +864,12 @@ class Trainer:
                 "replay_steps INTEGER NOT NULL, branch_steps INTEGER NOT NULL)"
             )
             db.execute(
+                "CREATE TABLE IF NOT EXISTS arc_training_branches ("
+                "proposal INTEGER NOT NULL REFERENCES arc_proposals(id), branch INTEGER NOT NULL, "
+                "revision TEXT NOT NULL, game TEXT NOT NULL, seed INTEGER NOT NULL, game_id TEXT NOT NULL, "
+                "initial TEXT NOT NULL, trace TEXT NOT NULL, PRIMARY KEY(proposal,branch))"
+            )
+            db.execute(
                 "CREATE TABLE IF NOT EXISTS arc_palette_trials ("
                 "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), "
                 "palette TEXT NOT NULL, control TEXT NOT NULL, recolored TEXT NOT NULL)"
@@ -967,7 +973,7 @@ class Trainer:
             summary[label] = {key: trial[key] for key in fields} | {"worker_count": len(trial["workers"])}
         return [summary], (palette, *trials)
 
-    def inspect_training(self, form, recordings, usage=None):
+    def inspect_training(self, form, recordings, usage=None, branches=None):
         probing = bool(form) and form[0] == Symbol("probe-training")
         arities = (6, 7) if probing else (5, 6)
         if len(form) not in arities or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
@@ -979,7 +985,7 @@ class Trainer:
             raise ValueError("No matching training episode in the current proposal context.")
         usage = Counter() if usage is None else usage
         if probing:
-            return self.probe_training(trial, requested, form[5], form[6] if len(form) == 7 else None, usage)
+            return self.probe_training(trial, requested, form[5], form[6] if len(form) == 7 else None, usage, branches)
         limit = TRAINING_ANALYSIS_FRAME_LIMIT if len(form) == 6 else TRAINING_INSPECTION_HISTORY_LIMIT
         actions = requested if isinstance(requested, List) else [requested]
         if not 1 <= len(actions) <= limit or not all(isinstance(action, Integer) for action in actions):
@@ -1008,9 +1014,21 @@ class Trainer:
         return [{"revision": trial["revision"], "task": trial["task"], "action_numbers": actions,
                  **analyze_samples(analyzer, samples)}]
 
-    def probe_training(self, trial, prefix, paths, measurement, usage):
-        if not isinstance(prefix, Integer) or not 0 <= prefix <= len(trial["trace"]):
-            raise ValueError("A training probe must start at a recorded action number.")
+    def probe_training(self, trial, prefix, paths, measurement, usage, branches=None):
+        identity = (trial["revision"], *trial["task"], trial["game_id"], trial["initial"])
+        if isinstance(prefix, Integer) and 0 <= prefix <= len(trial["trace"]):
+            trace = trial["trace"][:int(prefix)]
+        elif (isinstance(prefix, List) and len(prefix) == 2 and all(isinstance(i, Integer) for i in prefix)
+              and 0 < prefix[0] < 2**63 and 0 <= prefix[1] < 8):
+            row = self.db.execute(
+                "SELECT trace FROM arc_training_branches WHERE proposal=? AND branch=? AND revision=? "
+                "AND game=? AND seed=? AND game_id=? AND initial=?", (*map(int, prefix), *identity),
+            ).fetchone()
+            if row is None:
+                raise ValueError("No matching training continuation for this revision and starting layout.")
+            trace = json.loads(row[0])
+        else:
+            raise ValueError("Start a training probe at a recorded action number or a [proposal branch] continuation.")
         if not isinstance(paths, List) or not 1 <= len(paths) <= 8 or any(
             not isinstance(path, List) or not path for path in paths
         ):
@@ -1025,10 +1043,11 @@ class Trainer:
         analyzer = training_analyzer(measurement, 1 + steps) if measurement is not None else None
         samples = []
         outcomes = []
-        prefix = int(prefix)
+        if isinstance(prefix, List) and len(trace) + max(map(len, paths)) > self.player.steps:
+            raise ValueError("The continued path would exceed the episode move limit.")
         for branch, path in enumerate(paths):
             state = self.player.replay_session(tuple(trial["task"]), trial["game_id"], trial["initial"],
-                                               trial["trace"][:prefix], usage=usage)
+                                               trace, usage=usage)
             if state is None:
                 raise ValueError("The recorded training observations could not be reproduced.")
             session, frame = state
@@ -1036,6 +1055,7 @@ class Trainer:
                 raise ValueError("The training probe starts in a terminal state.")
             if analyzer is not None and not samples:
                 samples.append({"branch": None, "step": 0, "move": None, "view": frame})
+            suffix = []
             for step, move in enumerate(path, 1):
                 if frame["state"] != "NOT_FINISHED":
                     break
@@ -1043,13 +1063,18 @@ class Trainer:
                 usage["branch_steps"] += 1
                 previous = frame
                 frame = session.step(move)
+                if branches is not None:
+                    suffix.append({"move": move, "frame": fingerprint(frame)})
                 event = {"branch": branch, "step": step, "move": move}
                 if analyzer is None:
                     outcomes.append(event | {"state": frame["state"], "levels": frame["levels"], **view_delta(previous, frame)})
                 else:
                     samples.append(event | {"view": frame})
+            if branches is not None and frame["state"] == "NOT_FINISHED" and len(trace) + len(suffix) < self.player.steps:
+                route = [{"move": event["move"], "frame": event["frame"]} for event in trace] + suffix
+                branches.append((branch, identity, route))
         result = {"result": outcomes} if analyzer is None else analyze_samples(analyzer, samples)
-        return [{"revision": trial["revision"], "task": trial["task"], "probe_from": prefix, **result}]
+        return [{"revision": trial["revision"], "task": trial["task"], "probe_from": len(trace), **result}]
 
     def effect(self, pending, comparison=None, evaluated=None):
         request = pending.request
@@ -1121,6 +1146,7 @@ class Trainer:
         source = None
         finished = False
         requested = []
+        branches = []
         palette_trials = None
         show_challenger = None
         note = None
@@ -1165,7 +1191,7 @@ class Trainer:
                         raise ValueError("Choose a listed training challenger to inspect.")
                     show_challenger = str(form[1])
                 elif isinstance(form, Expression) and form and form[0] in (Symbol("inspect-training"), Symbol("probe-training")):
-                    requested = self.inspect_training(form, recordings, usage)
+                    requested = self.inspect_training(form, recordings, usage, branches)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-palette"):
                     requested, palette_trials = self.compare_palette(form, recordings)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
@@ -1196,6 +1222,14 @@ class Trainer:
             if usage:
                 self.db.execute("INSERT INTO arc_training_inspections VALUES (?,?,?,?)",
                                 (proposal.lastrowid, usage["resets"], usage["replay_steps"], usage["branch_steps"]))
+            if requested and branches:
+                continuations = []
+                for branch, identity, trace in branches:
+                    handle = [proposal.lastrowid, branch]
+                    self.db.execute("INSERT INTO arc_training_branches VALUES (?,?,?,?,?,?,?,?)",
+                                    (*handle, *identity, json.dumps(trace, separators=(",", ":"))))
+                    continuations.append({"from": handle, "action_number": len(trace)})
+                requested[0]["continuations"] = continuations
             if palette_trials is not None:
                 self.db.execute("INSERT INTO arc_palette_trials VALUES (?,?,?,?)",
                                 (proposal.lastrowid, *(json.dumps(item, separators=(",", ":")) for item in palette_trials)))
@@ -1346,7 +1380,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'position in a fresh SDK session and stops on terminal state. Read branch (zero-based), step, move, '
             'state, levels, and pixel changes in the result, or append a pure (defprog measure [samples] ...) '
             'to examine full views. Its first sample is the common start with branch None and step 0; subsequent '
-            'samples identify the branch, step and move. Probes are experiments and do not select a policy. '
+            'samples identify the branch, step and move. Each unfinished path can return a continuation. '
+            'Pass its from pair [proposal branch] in place of action-number on the same revision, game and seed '
+            'to replay and verify that path before testing new moves, up to the episode move limit. '
+            'Probes are experiments and do not select a policy. '
             'To test dependence on color IDs on a recorded training game, use (test-palette "revision" "game" seed '
             '[16 colors] moves workers). Supply a permutation of 0..15. The original and recolored public frames '
             'use the same rules, layout and explicit per-episode move and worker limits. Zero workers isolates '
