@@ -440,6 +440,30 @@ def challenger_feedback(incumbent, challenger, submitted_edit, text_limit):
     return {"changes_from_incumbent": changes}
 
 
+def challenger_context(history, previous):
+    """Keep full details for the inspected revision and comparison scores for the others."""
+    if not previous or not previous.get("inspection_task"):
+        return history
+    selected = previous.get("show_challenger")
+    if selected is None:
+        selected = previous["inspections"][-1]["revision"]
+    result = []
+    for row in history:
+        if row["revision"] == selected:
+            result.append(row)
+            continue
+        trials = []
+        for trial in row["trials"]:
+            brief = {k: v for k, v in trial.items() if k in (
+                "task", "stage", "state", "steps", "quality", "error", "instructions_to_progress", "trace_difference")}
+            worker = trial.get("last_worker")
+            if worker and worker.get("error"):
+                brief["worker_error"] = worker["error"]
+            trials.append(brief)
+        result.append({"revision": row["revision"], "details_on_request": True, "trials": trials})
+    return result
+
+
 def training_evidence(rows, inspection_task=None):
     evidence = []
     for row in rows:
@@ -1098,6 +1122,7 @@ class Trainer:
         finished = False
         requested = []
         palette_trials = None
+        show_challenger = None
         note = None
         usage = Counter()
         error = "The developer returned no policy"
@@ -1135,6 +1160,10 @@ class Trainer:
                     source = source[start:end]
                 if form == Expression([Symbol("finish-round")]):
                     finished = True
+                elif isinstance(form, Expression) and len(form) == 2 and form[0] == Symbol("inspect-training"):
+                    if not isinstance(form[1], String) or str(form[1]) not in history:
+                        raise ValueError("Choose a listed training challenger to inspect.")
+                    show_challenger = str(form[1])
                 elif isinstance(form, Expression) and form and form[0] in (Symbol("inspect-training"), Symbol("probe-training")):
                     requested = self.inspect_training(form, recordings, usage)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-palette"):
@@ -1176,6 +1205,8 @@ class Trainer:
         if requested:
             inspections = [item for item in inspections if item not in requested] + requested
             inspections = inspections[-TRAINING_INSPECTION_HISTORY_LIMIT:]
+        if show_challenger is not None:
+            reply["show_challenger"] = show_challenger
         if inspections:
             reply["inspections"] = inspections
             if candidate is None:
@@ -1239,6 +1270,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
     def propose(incumbent, rows, history, previous):
         remaining = budget.report()
         evidence = training_evidence(rows, previous.get("inspection_task") if previous else None)
+        history = challenger_context(history, previous)
         prompt = (
             "You are Articoder. Evolve yourself into a specialized ARC-AGI-3 harness, using only your "
             "training episodes for development and selection. An independent evaluator will run your saved "
@@ -1291,7 +1323,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "that produced the challenger from the Incumbent below. changes_from_incumbent lists exact "
             "subtree replacements at zero-based paths in Incumbent. Other candidates carry source or "
             "a labeled source prefix. Use runtime errors and worker receipts to repair a "
-            "candidate when it showed useful training progress. "
+            'candidate when it showed useful training progress. For an entry with details_on_request, '
+            'return (inspect-training "full-listed-revision-ID") to see its available source, edits and trial '
+            'details without replaying the game. '
             "The last challenger's trace_difference gives the first differing action or frame versus the "
             "incumbent on the same training task, with up to four moves per policy starting there. "
             "A null difference means the recorded moves and frames match. "

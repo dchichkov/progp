@@ -11,7 +11,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import analyze_samples, challenger_feedback, read_training_action, region, training_analyzer, training_evidence, training_observations
+from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, read_training_action, region, training_analyzer, training_evidence, training_observations
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
@@ -207,6 +207,40 @@ class ArcSelfPlayTests(TestCase):
             for change in delta:
                 form = replace_subtree(form, change["path"], read_form(change["before"]), read_form(change["after"]))
             self.assertEqual(form, sibling.form)
+
+    def test_training_challenger_details_can_be_requested_without_an_sdk_replay(self):
+        calls = count()
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], None)
+            incumbent = trainer.bootstrap()
+            challenger = trainer.space.commit(ADAPTIVE, incumbent)
+            trainer.evaluate(challenger, trainer.training, "training")
+
+            def propose(inc, evidence, history, previous):
+                row, = challenger_context(history, previous)
+                match next(calls):
+                    case 0:
+                        self.assertNotIn("details_on_request", row)
+                        return '(inspect-training "incumbent" "seen" 0 0)'
+                    case 1:
+                        self.assertTrue(row["details_on_request"])
+                        self.assertEqual(row["trials"][0]["quality"], history[0]["trials"][0]["quality"])
+                        return f'(inspect-training "{challenger.id}")'
+                    case 2:
+                        self.assertEqual(row, history[0])
+                        self.assertEqual(row["revision"], challenger.id)
+                        return "(finish-round)"
+                    case 3:
+                        return '(inspect-training "unlisted")'
+                    case _:
+                        self.assertIn("listed training challenger", previous["error"])
+                        return "(finish-round)"
+
+            trainer.propose = propose
+            result = trainer.run(2)
+            self.assertEqual(result["active_revision"], incumbent.id)
+            self.assertEqual(result["rounds"][0]["inspection_sdk"]["resets"], 1)
+            self.assertFalse(result["rounds"][1]["inspection_sdk"])
 
     def test_inspection_followups_keep_every_games_progress_and_focus_frame_detail(self):
         with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
