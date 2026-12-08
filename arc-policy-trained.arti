@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 257fd7614a5613c7cde2b6a4c1d2ac77701dbcdfbdc9376f18a54ec351a88f83
+;; Stored revision 0f658f88285985af747f5a0a178765068df06360a8e648c849d8315525b4bf48
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -225,72 +225,46 @@
                       [])]
               (if
                 (= (len targets) 1)
-                (let [end (get targets 0)
-                      ex (tx end)
-                      ey (ty end)
-                      open
-                        (map
-                          (fn
-                            [i]
-                            (let [x (tx i)
-                                  y (ty i)]
-                              (if
-                                (= i start)
-                                True
-                                (if
-                                  (> x 3)
-                                  (let [tile (region g x y 5 5)
-                                        plain (= (+ (+ (count-of tile 0) (count-of tile 1)) (count-of tile 3)) 25)]
-                                    (if plain True
-                                      (if token False
-                                        (all (fn [j]
-                                          (let [c (get tile j)]
-                                            (if (contains [0 1 3] c) True
-                                              (let [b (+ y (// j 5))]
-                                                (if (contains [4 11] c) (<= sy b)
-                                                  (if (contains [5 9] c)
-                                                    (let [a (+ x (% j 5))]
-                                                      (all [(>= a (- ex 2)) (<= a (+ ex 6)) (>= b (- ey 2)) (<= b (+ ey 6))]))
-                                                    False)))))) (range 25)))))
-                                  False))))
-                          ids)
-                      ns
-                        (map
-                          (fn
-                            [i]
-                            (if
-                              (get open i)
-                              (filter
-                                (fn
-                                  [j]
-                                  (if
-                                    (all [(>= j 0) (< j (len ids))])
-                                    (if (<= (abs (- (% i nx) (% j nx))) 1) (get open j) False)
-                                    False))
-                                [(- i nx) (+ i nx) (- i 1) (+ i 1)])
-                              []))
-                          ids)
-                      seed (map (fn [i] (if (= i end) 0 999)) ids)
-                      relax
-                        (fn
-                          [ds]
-                          (map
-                            (fn
-                              [i]
-                              (let [d (get ds i)
-                                    js (get ns i)]
-                                (if
-                                  (< d 999)
-                                  d
-                                  (if
-                                    js
-                                    (min [999 (+ 1 (min (map (fn [j] (get ds j)) js)))])
-                                    999))))
-                            ids))
-                      twice (fn [ds] (relax (relax ds)))
-                      four (fn [ds] (twice (twice ds)))
-                      eight (fn [ds] (four (four ds)))
-                      ds (eight (eight (eight seed)))]
+                (let [end (get targets 0) ex (tx end) ey (ty end) open (map
+                                                                         (fn
+                                                                           [i]
+                                                                           (let [x (tx i)
+                                                                                 y (ty i)]
+                                                                             (if
+                                                                               (= i start)
+                                                                               True
+                                                                               (if
+                                                                                 (> x 3)
+                                                                                 (let [tile (region g x y 5 5)
+                                                                                       plain (= (+ (+ (count-of tile 0) (count-of tile 1)) (count-of tile 3)) 25)]
+                                                                                   (if plain True
+                                                                                     (if token False
+                                                                                       (all (fn [j]
+											 (let [c (get tile j)]
+											   (if (contains [0 1 3] c) True
+								                             (let [b (+ y (// j 5))]
+                                                                                               (if (contains [4 11] c) (<= sy b)
+												 (if (contains [5 9] c)
+												   (let [a (+ x (% j 5))]
+												     (all [(>= a (- ex 2)) (<= a (+ ex 6)) (>= b (- ey 2)) (<= b (+ ey 6))]))
+												   False)))))) (range 25)))))
+                                                                                 False))))
+                                                                         ids) ns (map
+                                                                                         (fn
+                                                                                           [i]
+                                                                                           (if
+                                                                                             (get open i)
+                                                                                             (filter
+                                                                                               (fn
+												 [j]
+												 (if
+												   (all [(>= j 0) (< j (len ids))])
+												   (if (<= (abs (- (% i nx) (% j nx))) 1) (get open j) False)
+												   False))
+                                                                                               [(- i nx) (+ i nx) (- i 1) (+ i 1)])
+                                                                                             []))
+                                                                                         ids)
+                      ds (map (fn [d] (if (< d 0) 999 (if (> d 24) 999 d))) (distances-to ns [end]))]
                   (if (contains ids start) (if (< (get ds start) 999) [ox oy nx ds] []) []))
                 []))
             oldroute)
