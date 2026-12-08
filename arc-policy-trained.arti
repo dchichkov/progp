@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision ca092e6ace36057588b2abca4a4f787f2ca2333a251d5c2cc0534eb6e96c768b
+;; Stored revision 0459463859c88360f0a20c48c921446938bcc7e171b2523c1a94afbdb0b4136f
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -1016,6 +1016,34 @@
         ei (if switch (+ ei0 1) ei0)
         edge
           (if edgemoves
+              (let [feed
+                    (if (if clickonly (= (len edges) 4) False)
+                        (let [tabs (sort (map (fn [p] [(get p 1) (get p 0) p]) edges))
+                              a (get (get tabs 0) 2)
+                              b (get (get tabs 1) 2)
+                              c (get (get tabs 2) 2)
+                              d (get (get tabs 3) 2)
+                              yb (get b 1)
+                              yc (get c 1)
+                              yd (get d 1)]
+                          (if (all [(= (get a 0) 0) (= (get b 0) 0)
+                                    (= (get c 0) 0) (= (get d 0) 0)
+                                    (= (- yb (get a 1)) 8) (= (- yc yb) 12)
+                                    (= (- yd yc) 8) (< (+ yd 8) h)])
+                              (let [marks (points g 14)]
+                                (if (= (len marks) 20)
+                                    (let [upper (filter (fn [p] (< (get p 1) yd)) marks)
+                                          lower (filter (fn [p] (>= (get p 1) (+ yd 8))) marks)
+                                          shelf (region g 0 (- yd 4) w 1)]
+                                      (if (all [(= (len upper) 8) (= (len lower) 12)
+                                                (>= (count-of shelf 5) (// w 2))])
+                                          (let [stock (count-of (region g 0 (+ yb 4) w 1) 0)]
+                                            (if (>= stock 4) (cell d) (cell b)))
+                                          []))
+                                    []))
+                              []))
+                        [])]
+                (if feed feed
             (let [nc (len edgemoves)
                   amber (if (all [(>= nc 3) (<= nc 6) (> (fuel-left) 250000)]) (points g 14) [])
                   metric-data (if (all [(>= (len amber) 8) (<= (len amber) 40)])
@@ -1177,8 +1205,8 @@
                             last
                             (get edgemoves (% (+ (- (get lastids 0) 1) nedge) nedge))))
                         ordinary))
-                    ordinary))))
-            [])
+                    ordinary))))))
+              [])
         scan (% (+ 31 (* t 103)) (* w h))
         scatter [6 (% scan w) (// scan w)]
         anchor
