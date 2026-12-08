@@ -119,7 +119,7 @@ behavior. Use an integrity-checked store for the payload and simulator state.
       (return #((- height arity 1) names spent cap (_source-text form))))
     (setv [op arg] (get code i) next (+ i 1) branch None)
     (cond
-      (in op #("constant" "load")) (+= height 1)
+      (in op #("constant" "capability" "load")) (+= height 1)
       (= op "drop") (-= height 1)
       (= op "vector") (+= height (- 1 arg))
       (= op "apply") (-= height (get arg 0))

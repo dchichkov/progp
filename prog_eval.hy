@@ -295,12 +295,12 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
 
 (defclass _Code [list]
   "Instruction buffer with compile-time context; only its instructions are kept."
-  (defn __init__ [self resolve-revision]
+  (defn __init__ [self caps resolve-revision]
     (.__init__ (super))
-    (setv self.resolve-revision resolve-revision)))
+    (setv self.caps caps self.resolve-revision resolve-revision)))
 
-(defn _compile-body [body scope [resolve-revision None]]
-  (setv code (_Code resolve-revision))
+(defn _compile-body [body scope caps resolve-revision]
+  (setv code (_Code caps resolve-revision))
   (_sequence body scope code)
   (_emit code "return")
   (tuple code))
@@ -313,11 +313,11 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (is kind Symbol)
     (do
       (setv name (str node))
-      (if (in name _literals)
-        (_emit code "constant" (get _literals name))
-        (do
-          (when (not (in name scope)) (raise (ValueError (+ "Unbound name: " name))))
-          (_emit code "load" name))))
+      (cond
+        (in name _literals) (_emit code "constant" (get _literals name))
+        (in name scope) (_emit code "load" name)
+        (in name code.caps) (_emit code "capability" #(name (get code.caps name)))
+        True (raise (ValueError (+ "Unbound name: " name)))))
 
     (is kind List)
     (do
@@ -331,7 +331,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
             tag (if (is (type head) Symbol) (str head) None))
       (cond
         (and (= tag "stored-revision") (is-not code.resolve-revision None)
-             (not (in tag scope)))
+             (not (in tag scope)) (not (in tag code.caps)))
         (do
           (when (not (and (= (len node) 2) (is (type (get node 1)) String)))
             (raise (ValueError "stored-revision takes one literal revision ID string.")))
@@ -360,7 +360,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
         (do
           (when (< (len node) 3) (raise (ValueError "fn needs parameters and a body.")))
           (setv params (_parameters (get node 1))
-                body (_compile-body (cut node 2 None) (.union scope params) code.resolve-revision))
+                body (_compile-body (cut node 2 None) (.union scope params) code.caps code.resolve-revision))
           (_emit code "closure" #(params body node)))
 
         (= tag "let")
@@ -419,6 +419,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (for [[op operand] code]
       (cond
         (= op "load") (when (not (in operand bound)) (.add names operand))
+        (= op "capability") (.add names (get operand 0))
         (= op "bind") (.append bound operand)
         (= op "unbind") (when operand (setv bound (cut bound 0 (- operand))))
         (= op "closure")
@@ -528,6 +529,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
           pc (+ pc 1))
     (cond
       (= op "constant") (.append stack operand)
+      (= op "capability") (.append stack (get operand 1))
       (= op "load") (.append stack (_lookup env operand))
       (= op "drop") (.pop stack)
       (= op "vector") (.append stack (_take stack operand))
@@ -583,7 +585,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (when (not (and (is (type key) str) (_binding-spelling key)))
       (raise (ValueError "Each capability key must be a valid string name.")))
     (setv (get values key) value))
-  (setv scope (.union (set values) params [name])
-        code (_compile-body body scope resolve-revision)
+  (setv scope (.union (set params) [name])
+        code (_compile-body body scope values resolve-revision)
         env #((MappingProxyType values) None))
   (_Closure params code env fuel name form))

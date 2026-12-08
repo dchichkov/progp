@@ -59,4 +59,16 @@
       (except [err Exception]
         (.assertIsInstance self err #(TypeError ValueError)))
       (else
-        (.fail self "closure-source accepted a referenced opaque capture")))))
+        (.fail self "closure-source accepted a referenced opaque capture"))))
+
+  (defn test_nested_closures_distinguish_capabilities_from_shadowing_lets [self]
+    (setv caps {"op" operator.add}
+          make-pair (self.compile-source
+            "(defprog make-pair [] (let [first (fn [x] (op x 2)) op (fn [x y] x)] [first (fn [x] (op x 2))]))"
+            caps)
+          [before after] (make-pair))
+    (setv (get caps "op") operator.sub)
+    (.assertEqual self (before 5) 7)
+    (.assertEqual self (after 5) 5)
+    (with [(.assertRaisesRegex self ValueError "shadow")]
+      (prog_eval.closure-source before "op"))))
