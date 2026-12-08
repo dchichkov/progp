@@ -189,10 +189,17 @@ def region(grid, x, y, width, height):
 
 def bounds(points):
     if not isinstance(points, list) or len(points) > 4096:
-        raise ValueError("bounds accepts a vector of up to 4096 coordinate pairs")
+        raise ValueError("bounds accepts a vector of up to 4096 coordinates or pixel changes")
     if not points:
         return []
-    xs, ys = zip(*points, strict=True)
+    try:
+        columns = zip(*points, strict=True)
+        if len(points[0]) == 4:
+            xs, ys, _, _ = columns
+        else:
+            xs, ys = columns
+    except (TypeError, ValueError):
+        raise ValueError("bounds requires [x y] coordinates or [x y old new] pixel changes") from None
     if not all(type(value) is int for axis in (xs, ys) for value in axis):
         raise ValueError("bounds requires integer coordinates")
     return [min(xs), min(ys), max(xs), max(ys)]
@@ -1078,7 +1085,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "map and filter only support pure callbacks. "
             "The Python primitives (points grid color) return coordinates [x y], and (pixel-changes old-grid "
             "new-grid) returns [x y old new] records. (bounds coordinates) returns [left top right bottom], "
-            "or [] for an empty collection. "
+            "or [] for an empty collection. It also accepts pixel-changes records directly. "
             f"{REGION_OPERATIONS}"
             "Use only defprog, let, if, fn, do, vector literals and the listed calls. In a let, each binding "
             "can reference earlier bindings. Use nested if for short-circuit conditions. "
@@ -1165,7 +1172,7 @@ def live_worker(budget):
             "and `memory` arguments are your only data bindings. The runtime view includes grid, frames, "
             "grid_rows, actions, levels, state, width, height, total, workers_left, and probe_steps_left. "
             "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
-            "(bounds coordinates) returns [left top right bottom], or [] for no points. "
+            "(bounds coordinates) returns [left top right bottom], or [] for no points. It also accepts pixel-changes records. "
             f"{REGION_OPERATIONS}"
             "(fuel-left) reads the episode's remaining checked instruction allowance. "
             "(try-worker worker view memory) runs a delegated worker and returns None on a worker runtime error. "

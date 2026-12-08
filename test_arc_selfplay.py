@@ -65,6 +65,13 @@ class ArcSelfPlayTests(TestCase):
         with self.assertRaisesRegex(ValueError, "plain-data"):
             analyze_samples(lambda _: object(), [])
 
+    def test_bounds_accepts_checked_pixel_changes(self):
+        form = read_prog('(defprog delta [grids] (bounds (pixel-changes (get grids 0) (get grids 1))))')
+        measure = training_analyzer(form, 1)
+        base = [[1, 2, 3], [4, 5, 6]]
+        self.assertEqual(measure([base, base]), [])
+        self.assertEqual(measure([base, [[1, 9, 3], [4, 5, 8]]]), [1, 0, 2, 1])
+
     def test_challenger_source_changes_reconstruct_across_branches(self):
         padding = " ".join(f"(+ {i} x)" for i in range(36))
         with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
