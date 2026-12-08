@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 0f658f88285985af747f5a0a178765068df06360a8e648c849d8315525b4bf48
+;; Stored revision 023e633368bc866c8f7b11c251dddc8c874b4591934a02dd09c680568a69a505
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -871,11 +871,7 @@
 								    [(>= x 2) (>= y 2) (< (+ x 3) w) (< (+ y 3) h)])
 								  (let [c (color p)]
 								    (if
-								      (all
-									[(contains [14 15] c)
-									 (= c (at (+ x 1) y))
-									 (= c (at x (+ y 1)))
-									 (= c (at (+ x 1) (+ y 1)))])
+								      (if (contains [14 15] c) (= (region g x y 2 2) [c c c c]) False)
                                                                       (if
 									(any
 									  (fn [j] (= (key p (get offsets j)) 2))
@@ -887,11 +883,7 @@
 									    (let [a (+ x (* 2 (get q 0)))
 										  b (+ y (* 2 (get q 1)))
 										  k (at a b)]
-									      (all
-										[(contains [0 2 3] k)
-										 (= k (at (+ a 1) b))
-										 (= k (at a (+ b 1)))
-										 (= k (at (+ a 1) (+ b 1)))])))
+									      (if (contains [0 2 3] k) (= (region g a b 2 2) [k k k k]) False)))
 									  offsets))
 								      False))
 								  False)))
