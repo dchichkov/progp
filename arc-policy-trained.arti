@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 374f6d926811f39e39586c618c6a9d978ada5918e2147d8219af1697704ea3cf
+;; Stored revision 06d64e16da9d2fc394f215a78f3385c3fb97859e93f08d0a8ec39098ee809246
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -29,10 +29,13 @@
                     False))
         idle (if fresh 0 (if (changed prev g) 0 (+ 1 (lookup memory "idle" 0))))
         brief
-          (fn
-            [a b]
-            (let [ds (pixel-changes a b)]
-              (filter inside (map (fn [i] (get ds i)) (range (min [40 (len ds)]))))))
+	  (fn [a b]
+	    (if (all [(> w 2) (> h 2)])
+	      (let [ds (pixel-changes a b)
+		    n (len ds)
+		    prefix (if (<= n 40) ds (map (fn [i] (get ds i)) (range 40)))]
+		(in-region prefix 1 1 (- w 2) (- h 2)))
+	      []))
         box
           (fn [ps] (bounds ps))
         budget (get view "probe_steps_left")
@@ -699,7 +702,7 @@
 									[p]
 									(let [x (get p 0)
 									      y (get p 1)]
-                                                                          (if
+									  (if
 									    (all
 									      [(> x 0)
 									       (> y 0)
