@@ -368,6 +368,14 @@ class ArcSelfPlayTests(TestCase):
             check = training_evidence(evidence)[0]["practice_color_check"]
             self.assertEqual((check["swapped_colors"], check["move_limit"], check["worker_limit"]), ([9, 1], 4, 0))
             self.assertEqual((check["original"]["levels"], check["swapped"]["levels"]), (1, 0))
+            self.assertEqual(check["with_workers"], {"levels": 1, "moves": 1, "last_clear": 1,
+                                                     "worker_count": 1, "hired_after_last_clear": 0})
+            # The control has a four-move allowance. Ignore later clears and hires in a longer baseline.
+            extended = evidence[0] | {"progress_steps": {"1": 1, "2": 5}, "steps": 6,
+                                      "workers": [{"step": step, "role": "search"} for step in (0, 1, 3, 4)]}
+            limited = training_evidence([extended])[0]["practice_color_check"]["with_workers"]
+            self.assertEqual(limited, {"levels": 1, "moves": 4, "last_clear": 1,
+                                       "worker_count": 3, "hired_after_last_clear": 2})
             return "(finish-round)"
         with TemporaryDirectory() as folder:
             for i in range(2):

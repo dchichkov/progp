@@ -633,7 +633,19 @@ def training_evidence(rows, inspection_task=None):
         if "earlier_experiment_error" in row:
             entry["earlier_experiment_error"] = row["earlier_experiment_error"]
         if "practice_color_check" in row:
-            entry["practice_color_check"] = row["practice_color_check"]
+            check = row["practice_color_check"]
+            if (row["workers"] and "levels" in check.get("original", {})
+                    and all("step" in worker for worker in row["workers"])):
+                limit = check["move_limit"]
+                progress = [(int(level), step) for level, step in row["progress_steps"].items() if step <= limit]
+                last = max((step for _, step in progress), default=None)
+                hires = [worker["step"] for worker in row["workers"] if worker["step"] < limit]
+                check = check | {"with_workers": {
+                    "levels": max((level for level, _ in progress), default=row["observations"]["initial"]["levels"]),
+                    "moves": min(row["steps"], limit), "last_clear": last, "worker_count": len(hires),
+                    "hired_after_last_clear": sum(step >= last for step in hires) if last is not None else None,
+                }}
+            entry["practice_color_check"] = check
         if "verified_probe_clear" in row:
             entry["verified_probe_clear"] = row["verified_probe_clear"]
         worker_tokens = Counter()
@@ -2175,7 +2187,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'local policy logic. Both runs share the round model allowance. Their results are diagnostic. '
             'practice_color_check compares a worker-free original with a swap of its two most common nonzero '
             'initial colors at the same move limit. When clears fall, test a rule using shape, relative color '
-            'or response to an action. These matched practice trials are separate from promotion. '
+            'or response to an action. Compare with_workers and original for the effect of allowing delegation '
+            'on this draw at the same move limit and original colors. Count hires after the last clear when '
+            'deciding what your next worker should investigate. These matched practice trials are separate from promotion. '
             'Wrap any action as (with-training-note "topic" "finding" action) to send your next Articoder '
             'instance a finding, a hypothesis to test, or an experiment already tried. The latest note per topic '
             'survives rounds and restarts. The six most recently updated topics are shown with their incumbent. '
