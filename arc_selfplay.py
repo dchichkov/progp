@@ -276,6 +276,30 @@ def fingerprint(view):
     return sha256(json.dumps(view, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+class PaletteSession:
+    """Present a consistent color permutation of the official public frames."""
+    def __init__(self, session, palette, game_id, expected_initial):
+        self.session = session
+        self.game_id = session.game_id
+        if self.game_id != game_id:
+            raise ValueError("The recorded game version is unavailable for the color comparison.")
+        self.palette = palette
+        self.expected_initial = expected_initial
+
+    def view(self, frame):
+        frames = [[[self.palette[color] for color in row] for row in grid] for grid in frame["frames"]]
+        return frame | {"frames": frames, "grid": frames[-1] if frames else []}
+
+    def reset(self):
+        frame = self.session.reset()
+        if fingerprint(frame) != self.expected_initial:
+            raise ValueError("The original training layout could not be reproduced for the color comparison.")
+        return self.view(frame)
+
+    def step(self, move):
+        return self.view(self.session.step(move))
+
+
 def memory_size(value, budget=32768, depth=16):
     if budget <= 0 or depth < 0:
         raise ValueError("Policy memory exceeds its data allowance")
@@ -705,6 +729,7 @@ class Trainer:
         self.policy_effects = Counter()
         self.evolution_effects = Counter()
         self.inspection_sdk = Counter()
+        self.palette_sdk = Counter()
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
         self.suite = "arc-train/" + sha256(config.encode()).hexdigest()
@@ -733,6 +758,11 @@ class Trainer:
                 "CREATE TABLE IF NOT EXISTS arc_training_inspections ("
                 "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), resets INTEGER NOT NULL, "
                 "replay_steps INTEGER NOT NULL, branch_steps INTEGER NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS arc_palette_trials ("
+                "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), "
+                "palette TEXT NOT NULL, control TEXT NOT NULL, recolored TEXT NOT NULL)"
             )
 
     def evaluate(self, revision, tasks, stage, comparison=None):
@@ -800,6 +830,40 @@ class Trainer:
             except ValueError as error:
                 raise ValueError(f"Training edit {index}: {error}") from error
         return self.space.commit(source, incumbent)
+
+    def compare_palette(self, form, recordings):
+        if len(form) != 7 or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
+            raise ValueError('Use (test-palette "revision" "game" seed [16 colors] steps workers).')
+        _, revision, game, seed, colors, moves, workers = form
+        task = str(game), int(seed)
+        recorded = recordings.get((str(revision), task))
+        if recorded is None:
+            raise ValueError("No matching training episode in the current proposal context.")
+        if (not isinstance(colors, List) or len(colors) != 16 or not all(isinstance(color, Integer) for color in colors)
+                or sorted(map(int, colors)) != list(range(16))):
+            raise ValueError("The palette must contain each integer from 0 through 15 once.")
+        if not isinstance(moves, Integer) or not 1 <= moves <= self.player.steps:
+            raise ValueError(f"Choose one to {self.player.steps} live steps per color comparison episode.")
+        if not isinstance(workers, Integer) or not 0 <= workers <= self.player.worker_limit:
+            raise ValueError(f"Choose zero to {self.player.worker_limit} workers per color comparison episode.")
+        palette = list(map(int, colors))
+        policy = self.recent_revision(recorded["revision"])
+        replies = {}
+        trials = []
+        for mapping in (list(range(16)), palette):
+            def worlds(task):
+                return PaletteSession(self.player.worlds(task), mapping, recorded["game_id"], recorded["initial"])
+            player = Player(worlds, int(moves), self.player.worker, int(workers), self.player.probe_limit, self.player.fuel)
+            trial = player.trial(policy, task, replies)
+            trials.append(trial)
+            self.palette_sdk.update(trial["sdk_calls"])
+        fields = ("state", "verified", "error", "levels", "total", "steps", "progress_steps",
+                  "instructions_to_progress", "sdk_calls")
+        summary = {"task": list(task), "revision": policy.id, "palette": palette,
+                   "step_limit": int(moves), "worker_limit": int(workers)}
+        for label, trial in zip(("control", "recolored"), trials):
+            summary[label] = {key: trial[key] for key in fields} | {"worker_count": len(trial["workers"])}
+        return [summary], (palette, *trials)
 
     def inspect_training(self, form, recordings, usage=None):
         probing = bool(form) and form[0] == Symbol("probe-training")
@@ -955,6 +1019,7 @@ class Trainer:
         source = None
         finished = False
         requested = []
+        palette_trials = None
         note = None
         usage = Counter()
         error = "The developer returned no policy"
@@ -994,6 +1059,8 @@ class Trainer:
                     finished = True
                 elif isinstance(form, Expression) and form and form[0] in (Symbol("inspect-training"), Symbol("probe-training")):
                     requested = self.inspect_training(form, recordings, usage)
+                elif isinstance(form, Expression) and form and form[0] == Symbol("test-palette"):
+                    requested, palette_trials = self.compare_palette(form, recordings)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("template-edit"):
                     candidate = self.space.edit(incumbent, form)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("revise-training"):
@@ -1022,6 +1089,9 @@ class Trainer:
             if usage:
                 self.db.execute("INSERT INTO arc_training_inspections VALUES (?,?,?,?)",
                                 (proposal.lastrowid, usage["resets"], usage["replay_steps"], usage["branch_steps"]))
+            if palette_trials is not None:
+                self.db.execute("INSERT INTO arc_palette_trials VALUES (?,?,?,?)",
+                                (proposal.lastrowid, *(json.dumps(item, separators=(",", ":")) for item in palette_trials)))
         self.inspection_sdk.update(usage)
         reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
         inspections = previous.get("inspections", []) if previous else []
@@ -1049,6 +1119,7 @@ class Trainer:
             previous = active.id
             stopped = None
             before_inspection = self.inspection_sdk.copy()
+            before_palette = self.palette_sdk.copy()
             before_trials = self.trial_sdk_calls.copy()
             before_policy = self.policy_effects.copy()
             before_evolution = self.evolution_effects.copy()
@@ -1063,6 +1134,7 @@ class Trainer:
                 active = self.space.active(ROUTE, POLICY)
             report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
             report["inspection_sdk"] = dict(self.inspection_sdk - before_inspection)
+            report["palette_sdk_calls"] = dict(self.palette_sdk - before_palette)
             report["trial_sdk_calls"] = dict(self.trial_sdk_calls - before_trials)
             report["policy_effects"] = dict(self.policy_effects - before_policy)
             report["evolution_effects"] = dict(self.evolution_effects - before_evolution)
@@ -1097,6 +1169,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "Confirmation draws a fresh set of worker replies. "
             f"Each episode may delegate up to {worker_limit} worker calls within the shared token allowance. "
             "Develop a harness that transfers to unfamiliar games through its own observation and adaptation. "
+            "Public layouts can repeat across seeds. Test whether a decision depends on a particular layout or color ID. "
             "Combine efficient Python-backed frame primitives with checked Lisp policy logic and prog/Articoder "
             "child instances for AI work. The checked harness includes the coder and decides when to decompose "
             "the problem, delegate, test a hypothesis, reuse skills, or act directly. Use local computation "
@@ -1162,6 +1235,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'state, levels, and pixel changes in the result, or append a pure (defprog measure [samples] ...) '
             'to examine full views. Its first sample is the common start with branch None and step 0; subsequent '
             'samples identify the branch, step and move. Probes are experiments and do not select a policy. '
+            'To test dependence on color IDs on a recorded training game, use (test-palette "revision" "game" seed '
+            '[16 colors] moves workers). Supply a permutation of 0..15. The original and recolored public frames '
+            'use the same rules, layout and explicit per-episode move and worker limits. Zero workers isolates '
+            'local policy logic. Both runs share the round model allowance. Their results are diagnostic. '
             'Wrap any action as (with-training-note "topic" "finding" action) to send your next Articoder '
             'instance a finding, a hypothesis to test, or an experiment already tried. The latest note per topic '
             'survives rounds and restarts. The six most recently updated topics are shown with their incumbent. '

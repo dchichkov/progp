@@ -46,6 +46,66 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_color_comparisons_are_verified_training_only_and_cannot_promote(self):
+        palette = "[0 9 2 3 4 5 6 7 8 1 10 11 12 13 14 15]"
+        request = f'(test-palette "incumbent" "seen" 0 {palette} 4 0)'
+        calls = count()
+        def propose(incumbent, evidence, history, previous):
+            if next(calls) == 0:
+                return request
+            summary = previous["inspections"][-1]
+            self.assertEqual((summary["control"]["levels"], summary["recolored"]["levels"]), (0, 1))
+            self.assertTrue(summary["control"]["verified"] and summary["recolored"]["verified"])
+            return "(finish-round)"
+        source = '''(defprog arc-policy [view memory]
+          (let [marks (points (get view "grid") 1) x (if marks (get (get marks 0) 0) 0)]
+            [[6 x 0] memory]))'''
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], propose)
+            base = trainer.bootstrap()
+            policy = trainer.space.commit(source, base)
+            trainer.space.authorize(ROUTE, policy.program, "fixture", lambda r: True)
+            trainer.space.activate(ROUTE, policy, base.id)
+            result = trainer.run(1)
+            self.assertEqual(result["active_revision"], policy.id)
+            self.assertEqual(result["rounds"][0]["palette_sdk_calls"],
+                             {"live_resets": 2, "live_steps": 2, "verification_resets": 2, "verification_steps": 2})
+            control, recolored = map(json.loads, db.execute("SELECT control,recolored FROM arc_palette_trials").fetchone())
+            self.assertNotEqual(control["initial"], recolored["initial"])
+            self.assertEqual(control["game_id"], recolored["game_id"])
+            recorded = {("incumbent", ("seen", 0)): control}
+            with self.assertRaisesRegex(ValueError, "No matching training episode"):
+                trainer.compare_palette(read_form(request.replace('"seen"', '"unseen"')), recorded)
+            with self.assertRaisesRegex(ValueError, "each integer"):
+                trainer.compare_palette(read_form(request.replace("14 15]", "14 14]")), recorded)
+            with self.assertRaisesRegex(ValueError, "workers per"):
+                trainer.compare_palette(read_form(request.replace("4 0)", "4 1)")), recorded)
+            with self.assertRaisesRegex(ValueError, "layout could not be reproduced"):
+                trainer.compare_palette(read_form(request), {("incumbent", ("seen", 0)): control | {"initial": "changed"}})
+
+    def test_color_comparison_workers_see_the_displayed_frame_and_share_identical_requests(self):
+        calls = []
+        def worker(view, role, objective, evidence):
+            calls.append(view["grid_rows"])
+            return {"source": "(defprog arc-worker [view memory] [[6 1 0] memory])"}
+        player = Player(worlds, 4, worker, 1)
+        with closing(open_store(":memory:")) as db:
+            trainer = Trainer(db, player, [("seen", 0)], [], None)
+            policy = trainer.space.commit('''(defprog arc-policy [view memory]
+              (let [parts (delegate [["target" "Choose a move" []]])] ((get parts 0) view memory)))''')
+            trial = player.trial(policy, ("seen", 0))
+            recorded = {("incumbent", ("seen", 0)): trial}
+            for palette, count in ((list(range(16)), 1), ([0, 9, 2, 3, 4, 5, 6, 7, 8, 1, 10, 11, 12, 13, 14, 15], 2)):
+                calls.clear()
+                colors = " ".join(map(str, palette))
+                _, (_, control, recolored) = trainer.compare_palette(
+                    read_form(f'(test-palette "incumbent" "seen" 0 [{colors}] 4 1)'), recorded)
+                self.assertTrue(control["verified"] and recolored["verified"])
+                self.assertEqual(len(calls), count)
+                self.assertEqual(recolored["workers"][0].get("paired_reply", False), count == 1)
+                if count == 2:
+                    self.assertNotEqual(calls[0], calls[1])
+
     def test_related_edits_repair_a_listed_challenger_as_one_checked_child(self):
         calls = count()
         def propose(incumbent, evidence, history, previous):
