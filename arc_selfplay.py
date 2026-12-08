@@ -46,11 +46,16 @@ HISTORY_WORKER_SOURCE_LIMIT = 8000
 TRAINING_INSPECTION_HISTORY_LIMIT = 4
 TRAINING_ANALYSIS_FRAME_LIMIT = 32
 TRAINING_ANALYSIS_FUEL_PER_FRAME = 65536
+TRAINING_ANALYSIS_RESULT_BYTES = 12_288
 WORKER_ROLE_LIMIT = 60
 WORKER_TASK_LIMIT = 4096
 DELEGATION_LIMITS = (
     f"Delegate at most eight assignments per batch. Each role and task is a nonempty string, "
     f"up to {WORKER_ROLE_LIMIT} and {WORKER_TASK_LIMIT} characters respectively. "
+)
+REGION_OPERATIONS = (
+    "(region grid x y width height) returns the pixels inside a rectangle as a flat row-major vector, "
+    "clipped to the public grid. (count-of values item) counts equal items in a vector. "
 )
 POLICY_DATA_CONTRACT = (
     'Arithmetic and comparisons take exactly two operands. (put memory "key" value) returns a new '
@@ -152,6 +157,14 @@ def points(grid, color):
     return [[x, y] for y, row in enumerate(grid) for x, pixel in enumerate(row) if pixel == color]
 
 
+def region(grid, x, y, width, height):
+    check_grid(grid)
+    if any(type(n) is not int for n in (x, y, width, height)) or width < 0 or height < 0:
+        raise ValueError("region takes integer coordinates and nonnegative dimensions")
+    left, right = max(0, x), max(0, x + width)
+    return [pixel for row in grid[max(0, y):max(0, y + height)] for pixel in row[left:right]]
+
+
 def bounds(points):
     if not isinstance(points, list) or len(points) > 4096:
         raise ValueError("bounds accepts a vector of up to 4096 coordinate pairs")
@@ -189,7 +202,8 @@ def capabilities():
         "put": put, "len": len, "contains": operator.contains,
         "map?": lambda value: type(value) is dict, "vector?": lambda value: type(value) is list,
         "append": lambda items, value: [*items, value],
-        "points": points, "bounds": bounds, "pixel-changes": pixel_changes,
+        "points": points, "region": region, "count-of": list.count,
+        "bounds": bounds, "pixel-changes": pixel_changes,
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],
         "filter": lambda function, values: [x for x in values if function(x)],
         "zip": lambda left, right: list(zip(left, right)), "sort": sorted,
@@ -369,9 +383,16 @@ def training_analyzer(form, samples):
 def analyze_samples(analyzer, samples):
     try:
         result = analyzer(samples)
-        memory_size(result, budget=2048)
     except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
         raise ValueError(f"Training analysis failed: {error}") from error
+    try:
+        memory_size(result)
+    except ValueError as error:
+        raise ValueError(f"Training analysis must return a bounded plain-data summary: {error}") from error
+    size = len(json.dumps(result, separators=(",", ":")).encode())
+    if size > TRAINING_ANALYSIS_RESULT_BYTES:
+        raise ValueError(f"Training analysis returned {size} bytes. Select fewer samples or summarize "
+                         f"the result within {TRAINING_ANALYSIS_RESULT_BYTES} JSON bytes.")
     return {"analysis": str(analyzer.form[1]), "result": result}
 
 
@@ -1021,6 +1042,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "The Python primitives (points grid color) return coordinates [x y], and (pixel-changes old-grid "
             "new-grid) returns [x y old new] records. (bounds coordinates) returns [left top right bottom], "
             "or [] for an empty collection. "
+            f"{REGION_OPERATIONS}"
             "Use only defprog, let, if, fn, do, vector literals and the listed calls. In a let, each binding "
             "can reference earlier bindings. Use nested if for short-circuit conditions. "
             f"{POLICY_DATA_CONTRACT} "
@@ -1039,7 +1061,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "To measure a trace locally, append (defprog measurement [samples] ...) to inspect-training. "
             f"Select up to {TRAINING_ANALYSIS_FRAME_LIMIT} steps. Each sample has action_number, move and view; "
             "its view contains the public grid. Your pure checked program can use points, pixel-changes, map "
-            "and the other data operations. It returns one small plain-data result under its chosen program name. "
+            f"and the other data operations. Return a plain-data summary of at most {TRAINING_ANALYSIS_RESULT_BYTES} JSON bytes. "
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
             "After an inspection the baseline includes detailed observations for that training task "
             "and outcomes for every task. You may inspect any listed training episode. "
@@ -1107,6 +1129,7 @@ def live_worker(budget):
             "grid_rows, actions, levels, state, width, height, total, workers_left, and probe_steps_left. "
             "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
             "(bounds coordinates) returns [left top right bottom], or [] for no points. "
+            f"{REGION_OPERATIONS}"
             "(fuel-left) reads the episode's remaining checked instruction allowance. "
             "(try-worker worker view memory) runs a delegated worker and returns None on a worker runtime error. "
             f"Delegation, probes and skills share the parent episode's budget. {DELEGATION_LIMITS}Call them directly or use "

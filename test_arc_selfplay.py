@@ -7,7 +7,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import challenger_feedback, training_evidence, training_observations
+from arc_selfplay import analyze_samples, challenger_feedback, region, training_analyzer, training_evidence, training_observations
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
@@ -46,6 +46,25 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_region_measurements_clip_flatten_and_preserve_bounded_results(self):
+        grid = [[1, 2, 3], [4, 5, 6], [7, 2, 9]]
+        for x, y, w, h in ((-1, -1, 3, 3), (2, 1, 4, 4), (-4, -3, 2, 2),
+                           (1, 0, 0, 2), (1, 0, 2, 0), (0, 0, 3, 3)):
+            expected = [v for j, row in enumerate(grid) for i, v in enumerate(row)
+                        if x <= i < x + w and y <= j < y + h]
+            self.assertEqual(region(grid, x, y, w, h), expected)
+        with self.assertRaises(ValueError):
+            region(grid, True, 0, 1, 1)
+        with self.assertRaises(ValueError):
+            region(grid, 0, 0, -1, 1)
+        form = read_prog('(defprog summary [grids] (map (fn [g] (count-of (region g 0 0 3 3) 2)) grids))')
+        measured = analyze_samples(training_analyzer(form, 1), [grid] * 900)
+        self.assertEqual(measured["result"], [2] * 900)
+        with self.assertRaisesRegex(ValueError, "JSON bytes"):
+            analyze_samples(lambda _: "x" * 13000, [])
+        with self.assertRaisesRegex(ValueError, "plain-data"):
+            analyze_samples(lambda _: object(), [])
+
     def test_challenger_source_changes_reconstruct_across_branches(self):
         padding = " ".join(f"(+ {i} x)" for i in range(36))
         with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
