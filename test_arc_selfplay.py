@@ -546,6 +546,16 @@ class ArcSelfPlayTests(TestCase):
         with self.assertRaisesRegex(ValueError, "plain-data"):
             analyze_samples(lambda _: object(), [])
 
+    def test_grid_edges_connect_passable_cells_without_wrapping_or_padding(self):
+        build = training_analyzer(read_prog("(defprog graph [args] (grid-edges (get args 0) (get args 1)))"), 1)
+        self.assertEqual(build([3, [1, 0, 1, 1, 1]]), [[3], [], [], [0, 4], [3]])
+        self.assertEqual(build([2, [1, 1, 1, 1]]), [[2, 1], [3, 0], [0, 3], [1, 2]])
+        self.assertEqual(build([1, [1, 1, 0, 1]]), [[1], [0], [], []])
+        self.assertEqual(build([5, []]), [])
+        for args in ([0, []], [True, [1]], [2, "xx"], [64, [1] * 4097]):
+            with self.assertRaisesRegex(ValueError, "grid-edges"):
+                build(args)
+
     def test_directed_distances_follow_edges_to_any_supplied_goal(self):
         graph = [[1, 2], [0, 3], [2], [], [1], []]
         self.assertEqual(distances_to(graph, [3, 5, 3]), [2, 1, -1, 0, 2, 0])

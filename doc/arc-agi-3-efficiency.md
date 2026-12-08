@@ -20,6 +20,8 @@ In round 26, Articoder moved repeated panel lookups out of an inner loop. The co
 
 Round 29 tested the deployed harness near the third `ar25` clear found by practice probes. With fresh memory and zero workers it cleared the level from one move back. From two moves back it chose `[1], [1]`. The verified finishing moves were `[5], [2]`. The official policy still cleared two levels from the initial position.
 
+A separate replay tested the cost of building a four-neighbor graph from the harness’s own passability mask. An `ls20` measurement written by Articoder in round 29 required 101,299 checked instructions with its original graph construction. Using `grid-edges` produced the same result in 23,123 instructions, within the 65,536-instruction allowance. In a local policy comparison, replacing the adjacency construction preserved all 79 moves and frame hashes. The first clear took 118,457 instructions, down from 139,358. These timings and instruction counts describe the replay experiment. Training and fresh confirmation determine whether Articoder deploys an edit that uses the operation.
+
 ### Training costs by round
 
 Through round 29, training charged 20,925,054 input tokens and 406,600 output tokens across 466 trainer calls and 383 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.

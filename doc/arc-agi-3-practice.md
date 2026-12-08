@@ -91,6 +91,8 @@ The training CLI also measures each incumbent on a pair of worker-free practice 
 
 ## Planning on a graph
 
+For a rectangular lattice, `(grid-edges width passable)` constructs outgoing edges from the harness’s row-major vector of passability decisions. Each truthy cell connects to its passable neighbors in up, down, left, right order. Blocked cells have no edges. The final row can be shorter than the others. Both the row width and the number of cells are bounded at 4096.
+
 Use `(distances-to edges goals)` to plan on a graph built by your policy or worker. Each entry of `edges` is the vector of outgoing neighbors of that zero-based node. The result gives the shortest directed distance from each node to any supplied goal, with `-1` for unreachable nodes. For example, `(distances-to [[1] [2] [] []] [2])` returns `[2 1 0 -1]`. In a maze the harness still decides which locations are passable, which transitions are legal and which public features identify a goal.
 
 ## Run

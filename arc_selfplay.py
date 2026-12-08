@@ -66,6 +66,8 @@ REGION_OPERATIONS = (
     "Each frames entry is a list of [first_y,last_y,row_index] spans with inclusive original row numbers. "
 )
 GRAPH_OPERATIONS = (
+    "(grid-edges width passable) builds four-neighbor edges from your row-major vector of passable cells. "
+    "Truthy cells connect to their passable up, down, left and right neighbors. "
     "(distances-to edges goals) returns the shortest number of directed edges from each node to any goal, "
     "or -1 when unreachable. Build the graph from your observations. edges[i] lists i's outgoing neighbors; "
     "nodes are zero-based integers. Up to 4096 nodes and 32768 edges. "
@@ -268,6 +270,26 @@ def pixel_changes(before, after):
     ]
 
 
+def grid_edges(width, passable):
+    if type(width) is not int or not 1 <= width <= 4096 or type(passable) is not list or len(passable) > 4096:
+        raise ValueError("grid-edges requires a row width from 1 to 4096 and a vector of up to 4096 cells")
+    edges = []
+    size = len(passable)
+    for index, cell in enumerate(passable):
+        neighbors = []
+        if cell:
+            if index >= width and passable[index - width]:
+                neighbors.append(index - width)
+            if index + width < size and passable[index + width]:
+                neighbors.append(index + width)
+            if index % width and passable[index - 1]:
+                neighbors.append(index - 1)
+            if (index + 1) % width and index + 1 < size and passable[index + 1]:
+                neighbors.append(index + 1)
+        edges.append(neighbors)
+    return edges
+
+
 def distances_to(edges, goals):
     """Multi-source breadth-first search over the reverse of a checked program's graph."""
     if type(edges) is not list or len(edges) > 4096 or type(goals) is not list or len(goals) > 4096:
@@ -319,7 +341,7 @@ def capabilities():
         "append": lambda items, value: [*items, value],
         "points": points, "region": region, "in-region": in_region, "count-of": list.count,
         "run-starts": run_starts, "grid-bands": grid_bands,
-        "bounds": bounds, "pixel-changes": pixel_changes, "distances-to": distances_to,
+        "bounds": bounds, "pixel-changes": pixel_changes, "grid-edges": grid_edges, "distances-to": distances_to,
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],
         "filter": lambda function, values: [x for x in values if function(x)],
         "zip": lambda left, right: list(zip(left, right)), "sort": sorted,
