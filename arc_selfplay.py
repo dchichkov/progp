@@ -364,6 +364,21 @@ def memory_size(value, budget=32768, depth=16):
     raise ValueError("Policy memory must contain plain data")
 
 
+def worker_result(value):
+    """Keep a small plain return value, or report only its outer shape."""
+    kind = type(value)
+    try:
+        memory_size(value, budget=256)
+        encoded = json.dumps(value, separators=(",", ":"))
+        if len(encoded) <= 256:
+            return {"value": json.loads(encoded)}
+    except ValueError:
+        pass
+    if kind in (list, dict, str):
+        return {"type": {list: "vector", dict: "map", str: "string"}[kind], "length": len(value)}
+    return {"type": "callable" if callable(value) else kind.__name__}
+
+
 def check_move(move, view):
     if type(move) is not list or not move or any(type(value) is not int for value in move):
         raise ValueError("A move must be an integer vector")
@@ -485,6 +500,13 @@ def training_evidence(rows, inspection_task=None):
             entry["observations"] = training_observations(row["observations"])
             for worker, receipt in zip(entry["workers"], row["workers"][-4:]):
                 worker["source"] = receipt.get("source", "")[:2500]
+                if "step" in receipt:
+                    worker["hired_after_moves"] = receipt["step"]
+                if "try_worker" in receipt:
+                    worker["try_worker"] = receipt["try_worker"]
+                    next_step = receipt["try_worker"]["last"]["step"]
+                    if next_step < len(row["trace"]):
+                        worker["following_live_move"] = row["trace"][next_step]["move"]
         evidence.append(entry)
     return evidence
 
@@ -715,14 +737,26 @@ class Player:
             if not callable(worker) or worker not in worker_receipts or worker in running_workers:
                 return None
             running_workers.add(worker)
+            receipt = worker_receipts[worker]
+            stats = receipt.setdefault("try_worker", {"calls": 0, "errors": 0, "instructions": 0})
+            stats["calls"] += 1
+            last = {"step": len(trace)}
+            stats["last"] = last
+            before = pending.remaining_fuel
             try:
-                return drive_requests(pending.start_child(worker, view, memory), advance)
-            except FuelExhausted:
+                value = drive_requests(pending.start_child(worker, view, memory), advance)
+                last["returned"] = worker_result(value)
+                return value
+            except FuelExhausted as error:
+                stats["errors"] += 1
+                last["error"] = str(error)
                 raise
             except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
-                worker_receipts[worker]["error"] = str(error)
+                stats["errors"] += 1
+                last["error"] = receipt["error"] = str(error)
                 return None
             finally:
+                stats["instructions"] += before - pending.remaining_fuel
                 running_workers.remove(worker)
 
         def advance(pending):
@@ -1332,6 +1366,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "Use (fuel-left) to read the remaining checked instruction allowance and limit expensive work. "
             "The fuel receipt shows the peak instructions for a recorded move and the allowance after the last move. "
             "Use those measurements when choosing a fuel margin or a cheaper decision path. "
+            "Detailed training worker receipts show when the worker was hired. For try-worker calls, compare "
+            "its last returned data to the following live move and check its total instructions and errors. "
             "Return None to end the episode with its current replayable progress. "
             "View keys: state, levels, total, actions, grid, frames, grid_rows, width, height, "
             "workers_left, and probe_steps_left. (delegate [[role task evidence] ...]) splits work among "

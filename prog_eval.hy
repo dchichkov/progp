@@ -67,6 +67,11 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (except [IndexError]
         (raise (RuntimeError "This suspension has already been resumed.") :from None))))
 
+  (defn [property] remaining-fuel [self]
+    "Read the shared instruction balance of this pending call on its owner thread."
+    (setv [budget _] (self._continuation))
+    (get budget 0))
+
   (defn resume [self value]
     "Supply the application's result and continue evaluation."
     (when (and (isinstance self.request AuthorizationNeed)

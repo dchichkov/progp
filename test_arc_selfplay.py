@@ -11,7 +11,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, read_training_action, region, training_analyzer, training_evidence, training_observations
+from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
@@ -967,6 +967,15 @@ class ArcSelfPlayTests(TestCase):
         self.assertEqual(result["trials"], 50)
         self.assertEqual(budget.report()["input"]["tokens-charged"], 120_000)
 
+    def test_worker_return_samples_are_small_detached_plain_data(self):
+        result = [[6, 3, 1], {"n": 7}]
+        snapshot = worker_result(result)
+        result[1]["n"] = 9
+        self.assertEqual(snapshot, {"value": [[6, 3, 1], {"n": 7}]})
+        self.assertEqual(worker_result([0] * 4096), {"type": "vector", "length": 4096})
+        self.assertEqual(worker_result(lambda: None), {"type": "callable"})
+        self.assertEqual(worker_result(None), {"value": None})
+
     def test_policy_recovers_from_a_worker_error_and_keeps_shared_fuel_and_probes(self):
         bad_worker = '''(defprog arc-worker [view memory]
                           (do (probe [[6 1 0]])
@@ -994,10 +1003,20 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual((trial["levels"], trial["steps"], trial["probe_steps"]), (1, 1, 1))
             self.assertEqual(trial["workers"][0]["error"], "'last_move'")
             self.assertNotIn("error", trial["workers"][1])
+            bad, good = [w["try_worker"] for w in trial["workers"]]
+            self.assertEqual((bad["calls"], bad["errors"], bad["last"]["error"]), (1, 1, "'last_move'"))
+            self.assertGreater(bad["instructions"], 300)
+            self.assertEqual((good["calls"], good["errors"]), (1, 0))
+            self.assertEqual(good["last"], {"step": 0, "returned": {"value": [[6, 1, 0], {}]}})
+            details = training_evidence([trial])[0]["workers"]
+            self.assertEqual(details[1]["following_live_move"], [6, 1, 0])
+            self.assertEqual(details[1]["hired_after_moves"], 0)
 
             exhausted = Player(worlds, 4, work, 2, 1, fuel=256).trial(policy, ("seen", 0))
             self.assertEqual(exhausted["error"], "Program evaluation fuel exhausted.")
             self.assertEqual((exhausted["steps"], exhausted["probe_steps"]), (0, 1))
+            self.assertEqual(exhausted["workers"][0]["try_worker"]["errors"], 1)
+            self.assertIn("fuel exhausted", exhausted["workers"][0]["try_worker"]["last"]["error"])
 
     def test_policy_delegates_work_reuses_a_skill_and_probes_before_acting(self):
         assignments = []

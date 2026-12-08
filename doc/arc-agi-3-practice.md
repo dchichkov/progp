@@ -57,7 +57,7 @@ Training and validation JSON reports include `model_usage` by actor. `calls` cou
 
 Each trial's `sdk_calls` counts resets and steps for live play, probe paths and their replayed prefixes, and independent verification. `trial_sdk_calls` sums these across the report or round. Diagnostic training inspections are accounted for separately under `inspection_sdk`.
 
-`policy_effects` counts checked requests such as `step`, `probe` and `delegate`, including requests issued by delegated programs. A single delegation request can dispatch multiple workers. Training also reports `evolution_effects` for proposals, evaluations and promotions. Divide a round's request count by its `elapsed_seconds` to measure throughput including time spent waiting for models.
+`policy_effects` counts checked requests such as `step`, `probe` and `delegate`, including requests issued by delegated programs. A single delegation request can dispatch multiple workers. For programs invoked via `try-worker`, the per-worker receipt counts executions, errors and checked instructions, including nested work. It records the most recent return value up to 256 JSON bytes, or the shape of a larger value. Detailed training feedback shows the subsequent live move when one was played. A worker called directly by the policy can execute without a `try_worker` receipt. Training also reports `evolution_effects` for proposals, evaluations and promotions. Divide a round's request count by its `elapsed_seconds` to measure throughput including time spent waiting for models.
 
 ## Reproduce engine timings
 
