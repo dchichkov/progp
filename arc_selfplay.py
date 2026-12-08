@@ -5,7 +5,7 @@ from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
 from contextvars import copy_context
-from functools import cache, lru_cache
+from functools import cache, lru_cache, partial
 from hashlib import sha256
 from itertools import zip_longest
 import json
@@ -510,13 +510,13 @@ def memory_size(value, budget=32768, depth=16):
     raise ValueError("Policy memory must contain plain data")
 
 
-def worker_result(value):
+def worker_result(value, limit=256):
     """Keep a small plain return value, or report only its outer shape."""
     kind = type(value)
     try:
-        memory_size(value, budget=256)
+        memory_size(value, budget=limit)
         encoded = json.dumps(value, separators=(",", ":"))
-        if len(encoded) <= 256:
+        if len(encoded) <= limit:
             return {"value": json.loads(encoded)}
     except ValueError:
         pass
@@ -942,7 +942,10 @@ class Player:
                 for future in futures:
                     future.cancel()
 
-    def trial(self, revision, task, worker_replies=None, *, replay_only=False, observe_decision=None, profile=False):
+    def trial(self, revision, task, worker_replies=None, *, replay_only=False, observe_decision=None,
+              profile=False, binding_observers=None):
+        runner, binding_counts = (profile_outer_bindings(revision.runner, binding_observers)
+                                  if profile or binding_observers else (revision, None))
         session = self.worlds(task)
         frame = session.reset()
         initial = self.frame_fingerprint(frame)
@@ -950,7 +953,6 @@ class Player:
         trace = []
         fuel_remaining = self.fuel
         peak_decision = None
-        runner, binding_counts = profile_outer_bindings(revision.runner) if profile else (revision, None)
         bindings_to_progress = []
         progress = {}
         worker_calls = []
@@ -1727,7 +1729,7 @@ class Trainer:
         return tests
 
     def inspect_decisions(self, trial, requested, measurement, usage):
-        if len(requested) != 2 or measurement is None:
+        if len(requested) not in (2, 3) or measurement is None:
             raise ValueError("Supply (decisions action-numbers) and a measurement of the reconstructed decisions.")
         actions = requested[1] if isinstance(requested[1], List) else [requested[1]]
         if (not trial["verified"] or not 1 <= len(actions) <= TRAINING_ANALYSIS_FRAME_LIMIT
@@ -1737,23 +1739,38 @@ class Trainer:
         analyzer = training_analyzer(measurement, len(actions))
         samples = {}
         memory = {}
+        names = binding_names(requested[2]) if len(requested) == 3 else []
+        current = {}
+        next_move = 1
+
+        def capture(name, value):
+            if next_move in actions:
+                current[name] = worker_result(value, limit=2048)
 
         def observe(number, view, move, next_memory):
-            nonlocal memory
+            nonlocal memory, current, next_move
             if number in actions:
                 samples[number] = {"action_number": number, "view": view, "move": move,
                                    "memory_before": memory, "memory_after": next_memory}
+                if names:
+                    samples[number]["bindings"] = current
+            current = {}
+            next_move = number + 1
             memory = next_memory
 
         end = max(actions)
         player = Player(self.player.worlds, end, worker_limit=trial.get("worker_limit", self.player.worker_limit),
                         probe_limit=self.player.probe_limit, fuel=self.player.fuel)
+        observers = {name: partial(capture, name) for name in names}
         replay = player.trial(self.recent_revision(trial["revision"]), tuple(trial["task"]),
-                              recorded_worker_replies(trial), replay_only=True, observe_decision=observe)
+                              recorded_worker_replies(trial), replay_only=True, observe_decision=observe,
+                              binding_observers=observers)
         for key, count in replay["sdk_calls"].items():
             usage["resets" if key.endswith("resets") else "replay_steps"] += count
         if (not replay["verified"] or replay["initial"] != trial["initial"] or replay["game_id"] != trial["game_id"]
-                or trace_difference(trial["trace"][:end], replay["trace"]) is not None):
+                or trace_difference(trial["trace"][:end], replay["trace"]) is not None
+                or (names and any("fuel" in old and old["fuel"] != new["fuel"]
+                                  for old, new in zip(trial["trace"][:end], replay["trace"])))):
             raise ValueError("The recorded policy decisions could not be reproduced: " +
                              (replay["error"] or "the game, moves, or frames changed."))
         result = analyze_samples(analyzer, [samples[n] for n in actions])
@@ -2436,6 +2453,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'To inspect your own decision state, select (decisions [move-numbers]) with a measurement. '
             'Moves start at 1. Each sample has the public view before the move, the chosen move, action_number, '
             'memory_before and memory_after. The stored policy replays its recorded workers with zero new model calls. '
+            'To see intermediate values, use (decisions [move-numbers] ["binding" ...]). In each sample, '
+            'bindings maps the chosen outer let names to {value: data} or the type and length of a larger value. '
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
             "When grouped under observations, integer rows in their public views index the shared row_patterns. "
             "After an inspection the baseline includes detailed observations for that training task "

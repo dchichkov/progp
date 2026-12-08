@@ -613,6 +613,10 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (if callers
         (setv [code pc env fuel] (.pop callers))
         (return (.pop stack)))
+      (= op "observe-bind")
+      ;; Only a private diagnostic runner installs this instruction. It binds
+      ;; the original value and charges exactly the same fuel as an ordinary bind.
+      (do (setv value (.pop stack)) (.append env value) (operand value))
       True (raise (RuntimeError "Invalid evaluator instruction.")))))
 
 (defn compile-prog [form caps [fuel 4096] [resolve-revision None]]

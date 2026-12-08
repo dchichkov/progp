@@ -19,13 +19,14 @@ class _MeasuredInstruction:
         return iter(self.instruction)
 
 
-def profile_outer_bindings(program):
+def profile_outer_bindings(program, observers=None):
     """Return a private checked runner and cumulative inclusive instruction counts."""
     form = program.form
     counts = Counter()
-    if len(form) != 4 or not isinstance(form[3], Expression) or form[3][0] != Symbol("let"):
-        return program, counts
-    names = list(map(str, form[3][1][::2]))
+    outer = len(form) == 4 and isinstance(form[3], Expression) and form[3][0] == Symbol("let")
+    names = list(map(str, form[3][1][::2])) if outer else []
+    if observers and (missing := [name for name in observers if name not in names]):
+        raise ValueError("Unknown outer let bindings: " + ", ".join(missing))
     code = list(program._code)
     if not names or code[-2:] != [("unbind", len(names)), ("return", None)]:
         return program, counts
@@ -62,9 +63,17 @@ def profile_outer_bindings(program):
         charge("(body)")
         depth -= 1
 
+    def observe(name, value):
+        charge(name)
+        if depth == 1:
+            observers[name](value)
+
     code[0] = _MeasuredInstruction(code[0], enter)
     for pc, name in bindings:
-        code[pc] = _MeasuredInstruction(code[pc], partial(charge, name))
+        if observers and name in observers:
+            code[pc] = ("observe-bind", partial(observe, name))
+        else:
+            code[pc] = _MeasuredInstruction(code[pc], partial(charge, name))
     code[-1] = _MeasuredInstruction(code[-1], leave)
     runner = copy(program)
     runner._code = tuple(code)

@@ -503,6 +503,20 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(result["result"], [[3, [6, 0, 0], 2, 8, 9], [1, [6, 0, 0], 0, 0, 7]])
             self.assertEqual(calls, ["read"])
             self.assertEqual(usage, {"resets": 2, "replay_steps": 6})
+            selection = '(decisions [3 1] ["n" "inc" "team"])'
+            summary = '(defprog report [samples] (map (fn [s] (get s "bindings")) samples))'
+            inspect = read_form(f'(inspect-training "incumbent" "seen" 0 {selection} {summary})')
+            values, = trainer.inspect_training(inspect, saved)
+            self.assertEqual(values["result"],
+                             [{"n": {"value": 8}, "inc": {"value": 1}, "team": {"value": []}},
+                              {"n": {"value": 0}, "inc": {"value": 7}, "team": {"type": "vector", "length": 1}}])
+            bad_trace = [dict(event) for event in trial["trace"]]
+            bad_trace[1]["fuel"] += 1
+            with self.assertRaisesRegex(ValueError, "could not be reproduced"):
+                trainer.inspect_training(inspect, {("incumbent", ("seen", 0)): trial | {"trace": bad_trace}})
+            with self.assertRaisesRegex(ValueError, "Unknown outer let bindings: missing"):
+                trainer.inspect_training(read_form(f'(inspect-training "incumbent" "seen" 0 '
+                                                   f'(decisions 1 ["missing"]) {summary})'), saved)
             for change, error in (({"workers": []}, "No recorded reply"), ({"initial": "changed"}, "could not be reproduced"),
                                   ({"verified": False}, "verified training episode")):
                 with self.subTest(change=list(change)), self.assertRaisesRegex(ValueError, error):
