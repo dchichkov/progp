@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import closing, redirect_stdout
-from functools import cache
+from functools import cache, lru_cache
 from hashlib import sha256
 import json
 import operator
@@ -248,7 +248,14 @@ def memory_size(value, budget=32768, depth=16):
         return budget - 1
     if kind is list:
         for item in value:
-            budget = memory_size(item, budget - 1, depth - 1)
+            if type(item) is int:
+                # Pixel grids are the usual case. Charge the list slot and integer
+                # exactly as the recursive scalar check does.
+                if budget < 3 or depth == 0 or item.bit_length() > 128:
+                    raise ValueError("Policy memory exceeds its data allowance")
+                budget -= 3
+            else:
+                budget = memory_size(item, budget - 1, depth - 1)
         return budget - 1
     raise ValueError("Policy memory must contain plain data")
 
@@ -275,13 +282,15 @@ def check_decision(decision, view):
     return check_move(move, view)
 
 
+@lru_cache(maxsize=1024)
+def hex_row(colors):
+    return "".join(format(color, "x") for color in colors)
+
+
 def compact_view(view):
-    rows = [
-        "".join(format(color, "x") for color in row)
-        for row in view["grid"]
-    ]
     spans = []
-    for index, row in enumerate(rows):
+    for index, colors in enumerate(view["grid"]):
+        row = hex_row(tuple(colors))
         if spans and row == spans[-1][2]:
             spans[-1][1] = index
         else:
