@@ -392,7 +392,34 @@ class ArcSelfPlayTests(TestCase):
             trainer.space.activate(ROUTE, active, parent.id)
             report = trainer.run(1, ArcModelBudget(100000, 10000))
             self.assertEqual(report["active_revision"], active.id)
-            self.assertEqual(report["rounds"][0]["inspection_sdk"], {"resets": 2})
+            self.assertEqual(report["rounds"][0]["inspection_sdk"], {"resets": 1})
+            self.assertEqual(report["rounds"][0]["inspection_cached_frames"], 1)
+
+    def test_cached_inspections_require_the_same_public_path_and_do_not_supply_live_probes(self):
+        task = ("seen", 0)
+        with closing(open_store(":memory:")) as db:
+            trainer = Trainer(db, Player(worlds, 4, probe_limit=1), [task], [], None)
+            trial, = trainer.evaluate(trainer.bootstrap(), [task], "training")
+            recordings = {("incumbent", task): trial}
+            usage = Counter()
+            trainer.inspect_training(read_form('(inspect-training "incumbent" "seen" 0 1)'), recordings, usage)
+            read = read_form('(inspect-training "incumbent" "seen" 0 0 (defprog pixels [s] (get (get (get s 0) "view") "grid")))')
+            original = trainer.inspect_training(read, recordings, usage)
+            original[0]["result"][0][0] = 99
+            self.assertEqual(trainer.inspect_training(read, recordings, usage)[0]["result"][0][0], 0)
+            keys = read_form('(inspect-training "incumbent" "seen" 0 0 (defprog keys [s] (map (fn [k] k) (get (get s 0) "view"))))')
+            self.assertEqual(trainer.inspect_training(keys, recordings, usage)[0]["result"], list(worlds(task).reset()))
+            self.assertEqual(usage, {"resets": 1, "replay_steps": 1})
+            trainer.inspect_training(read_form('(probe-training "incumbent" "seen" 0 0 [[[6 1 0]]])'), recordings, usage)
+            self.assertEqual(usage, {"resets": 2, "replay_steps": 1, "branch_steps": 1})
+            changed = dict(trial, trace=[trial["trace"][0] | {"frame": "wrong"}])
+            with self.assertRaisesRegex(ValueError, "could not be reproduced"):
+                trainer.inspect_training(read_form('(inspect-training "incumbent" "seen" 0 1)'),
+                                         {("incumbent", task): changed}, usage)
+            self.assertEqual(len(trainer.inspection_frames), 2)
+            for field in ("initial", "game_id"):
+                with self.assertRaisesRegex(ValueError, "could not be reproduced"):
+                    trainer.inspect_training(read, {("incumbent", task): trial | {field: "different"}}, usage)
 
     def test_deployed_level_history_uses_only_verified_matching_practice_episodes(self):
         task = ("seen", 0)

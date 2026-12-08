@@ -1,6 +1,6 @@
 # ARC efficiency experiment
 
-## Results through training round 37
+## Results through training round 38
 
 Articoder promoted nineteen revisions. The latest, `b1dd6c8e`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 40 held-out game trials passed independent replay.
 
@@ -40,9 +40,13 @@ An offline trial shortened the `ar25` practice probe’s 101-move route to the t
 
 Replaying the round 8 `vc33` edit from four practice positions and the round 25 `ar25` edit from four more showed how a local policy-edit trial can distinguish candidates. Within twelve moves, the edited harness reached one more level than its parent at seven of those eight positions. All runs started with empty memory and zero workers. Submitting the exact `vc33` child from its saved local trial then reproduced its five-game training and confirmation promotion in an isolated store. All 20 official-SDK trials verified.
 
-### Training costs by round
+#In round 38, Articoder used connected-component measurements to find and independently verify a 71-move practice path to the third level of `ar25`, shortening its previous 101-move path. Its candidate policy also reached the third clear on move 71 with 1,948,686 instructions. It exhausted the eight-million-instruction allowance after move 176. The complete episode failed verification and the incumbent stayed deployed.
 
-Through round 37, training charged 28,693,579 input tokens and 515,219 output tokens across 726 trainer calls and 465 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
+A round-local cache now retains public frames reproduced by ordinary practice inspections. Replaying 101 historical inspection requests in their original round order produced identical results while reducing SDK resets from 101 to 23 and prefix steps from 8,415 to 1,790. Policy decisions, branching experiments, scored trials and held-out evaluation continue to use fresh SDK sessions.
+
+## Training costs by round
+
+Through round 38, training charged 29,664,471 input tokens and 539,314 output tokens across 754 trainer calls and 479 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
 
 | Round | Trainer calls | Worker calls | Input tokens | Output tokens | Trials | Trial SDK steps | Promoted levels in confirmation |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -83,10 +87,11 @@ Through round 37, training charged 28,693,579 input tokens and 515,219 output to
 | 35 | 33 | 8 | 907,167 | 10,322 | 5 | 1,521 | — |
 | 36 | 29 | 11 | 991,663 | 15,060 | 20 | 5,412 | 12/37 |
 | 37 | 29 | 14 | 953,948 | 18,122 | 25 | 6,777 | 12/37 |
+| 38 | 28 | 14 | 970,892 | 24,095 | 10 | 3,071 | — |
 
 Trial SDK steps include live moves, probe moves, replayed prefixes and independent verification. For rounds 1–7 the total combines recorded moves and probes with the replay lengths of verified episodes. From round 8 the runner counts the SDK operations directly. Training diagnostics and held-out evaluations have separate receipts. A dash indicates that the round retained its incumbent.
 
-The 1,191 model calls averaged 4.77 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
+The 1,233 model calls averaged 4.74 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
 
 Round 29 stopped when an external replay study held a database read lock during a trainer write. Its row comes from the model journal and five committed trial receipts. The trainer journal retained the final response, but the corresponding proposal and inspection did not commit. Training resumed from `c5d7ee82` with write-ahead logging.
 

@@ -1,7 +1,7 @@
 """Train checked Articoder players on ARC and evaluate saved revisions separately."""
 
 import argparse
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
 from contextvars import copy_context
@@ -13,6 +13,7 @@ import operator
 from pathlib import Path
 import sqlite3
 import sys
+import zlib
 from threading import Condition, Lock
 from time import monotonic
 
@@ -51,6 +52,8 @@ TRAINER_REQUEST_TIMEOUT = 180
 HISTORY_WORKER_SOURCE_LIMIT = 8000
 TRAINING_INSPECTION_HISTORY_LIMIT = 4
 TRAINING_ANALYSIS_FRAME_LIMIT = 32
+INSPECTION_CACHE_FRAMES = 256
+INSPECTION_CACHE_FRAME_BYTES = 32 * 1024
 TRAINING_ANALYSIS_FUEL_PER_FRAME = 65536
 TRAINING_ANALYSIS_RESULT_BYTES = 12_288
 WORKER_ROLE_LIMIT = 60
@@ -421,8 +424,12 @@ def policy_capabilities():
     }
 
 
+def frame_bytes(view, *, sort_keys=False):
+    return json.dumps(view, sort_keys=sort_keys, separators=(",", ":")).encode()
+
+
 def fingerprint(view):
-    return sha256(json.dumps(view, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return sha256(frame_bytes(view, sort_keys=True)).hexdigest()
 
 
 def recolor_view(frame, palette):
@@ -910,6 +917,7 @@ def decision_after_clear(trial, path):
 class Player:
     def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0, fuel=PLAY_FUEL, *, game_jobs=1):
         self.worlds = worlds
+        self.frame_bytes = SDKWorlds.frame_bytes if type(worlds) is SDKWorlds else frame_bytes
         self.frame_fingerprint = SDKWorlds.frame_fingerprint if type(worlds) is SDKWorlds else fingerprint
         self.steps = steps
         self.worker = worker
@@ -1213,6 +1221,8 @@ class Trainer:
         self.policy_effects = Counter()
         self.evolution_effects = Counter()
         self.inspection_sdk = Counter()
+        self.inspection_frames = OrderedDict()
+        self.inspection_cache_hits = 0
         self.palette_sdk = Counter()
         self.color_check_steps = min(player.steps, color_check_steps)
         self.color_check_sdk = Counter()
@@ -1834,26 +1844,51 @@ class Trainer:
         trace = trial["trace"]
         if not all(0 <= action <= len(trace) for action in actions):
             raise ValueError(f"Action number must be between 0 and {len(trace)} for this training replay.")
-        views = {}
-        requested_actions = set(actions)
-
-        def observe(action, frame):
-            if action in requested_actions:
-                views[action] = frame if analyzer is not None else compact_view(frame)
-
-        state = self.player.replay_session(task, trial["game_id"], trial["initial"], trace[:max(actions)], observe, usage)
-        if state is None:
-            raise ValueError("The recorded training observations could not be reproduced.")
+        views = self.inspection_views(task, trial, actions, usage)
         samples = [{
             "revision": trial["revision"], "task": trial["task"], "action_number": action,
             "move": trace[action - 1]["move"] if action else None,
             "next_move": trace[action]["move"] if action < len(trace) else None,
-            "view": views[action], **clear_info,
+            "view": views[action] if analyzer is not None else compact_view(views[action]), **clear_info,
         } for action in actions]
         if analyzer is None:
             return samples
         result = analyze_samples(analyzer, samples)
         return [{"revision": trial["revision"], "task": trial["task"], "action_numbers": actions, **clear_info, **result}]
+
+    def inspection_views(self, task, trial, actions, usage):
+        """Read previously verified public frames or reproduce the missing prefix in the SDK."""
+        trace = trial["trace"]
+        path = (task, trial["game_id"], trial["initial"], fingerprint([[e["move"], e["frame"]] for e in trace]))
+        views = {}
+        for action in actions:
+            key = path, action
+            if key in self.inspection_frames:
+                views[action] = json.loads(zlib.decompress(self.inspection_frames[key]))
+                self.inspection_frames.move_to_end(key)
+        self.inspection_cache_hits += len(views)
+        missing = set(actions) - views.keys()
+        if not missing:
+            return views
+
+        pending = deque(maxlen=INSPECTION_CACHE_FRAMES)
+
+        def observe(action, frame):
+            raw = self.player.frame_bytes(frame)
+            if action in missing:
+                views[action] = json.loads(raw)
+            packed = zlib.compress(raw, 1)
+            if len(packed) <= INSPECTION_CACHE_FRAME_BYTES:
+                pending.append(((path, action), packed))
+
+        if self.player.replay_session(task, trial["game_id"], trial["initial"], trace[:max(missing)], observe, usage) is None:
+            raise ValueError("The recorded training observations could not be reproduced.")
+        for key, packed in pending:
+            self.inspection_frames[key] = packed
+            self.inspection_frames.move_to_end(key)
+            if len(self.inspection_frames) > INSPECTION_CACHE_FRAMES:
+                self.inspection_frames.popitem(last=False)
+        return views
 
     def run_probe_program(self, form, identity, trace, usage, branches, discoveries, limit):
         caps = capabilities() | {"try-move": lambda parent, move: need("try-move", parent, move),
@@ -2304,6 +2339,8 @@ class Trainer:
             previous = active.id
             stopped = None
             before_inspection = self.inspection_sdk.copy()
+            self.inspection_frames.clear()
+            self.inspection_cache_hits = 0
             before_probe_progress = self.probe_progress_sdk.copy()
             before_restart = self.restart_sdk.copy()
             self.finish_checks.clear()
@@ -2325,6 +2362,8 @@ class Trainer:
                 active = self.space.active(ROUTE, POLICY)
             report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
             report["inspection_sdk"] = dict(self.inspection_sdk - before_inspection)
+            if self.inspection_cache_hits:
+                report["inspection_cached_frames"] = self.inspection_cache_hits
             report["probe_progress_sdk_calls"] = dict(self.probe_progress_sdk - before_probe_progress)
             report["policy_restart_sdk_calls"] = dict(self.restart_sdk - before_restart)
             report["palette_sdk_calls"] = dict(self.palette_sdk - before_palette)
