@@ -390,6 +390,14 @@ def training_evidence(rows, inspection_task=None):
                                             "quality", "progress_steps", "probe_steps")}
         entry.update(fuel=row.get("fuel"), instructions_to_progress=row.get("instructions_to_progress"),
                      worker_count=len(row["workers"]), recent_moves=[event["move"] for event in row["trace"][-24:]])
+        worker_tokens = Counter()
+        for worker in row["workers"]:
+            usage = worker.get("usage") or {}
+            for side in ("input_tokens", "output_tokens"):
+                if type(usage.get(side)) is int:
+                    worker_tokens[side] += usage[side]
+        if worker_tokens:
+            entry["reported_worker_tokens"] = dict(worker_tokens)
         entry["workers"] = [{"role": item["role"], "error": item.get("error")} for item in row["workers"][-4:]]
         if detailed:
             entry["observations"] = training_observations(row["observations"])
@@ -1181,8 +1189,12 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
                            + previous["source"])
             else:
                 prompt += "\nProvide a concise proposal for this round."
-        prompt += (f"\n\nThis round has {remaining['input']['tokens-left']} input and "
-                   f"{remaining['output']['tokens-left']} output tokens left for evolution and delegated work.")
+        usage = budget.usage_by_actor()
+        prompt += ("\n\nModel usage so far this round: " + json.dumps(usage, separators=(",", ":"))
+                   + f"\nThis round has {remaining['input']['tokens-left']} input and "
+                   f"{remaining['output']['tokens-left']} output tokens left for evolution and delegated work. "
+                   "Each baseline game lists its reported worker tokens where available. Allow for fresh "
+                   "confirmation of the incumbent and challenger when planning the next experiment.")
         call = budget.call(journal, prompt, "arc-trainer", POLICY)
         if "error" in call:
             raise RuntimeError(call["error"])

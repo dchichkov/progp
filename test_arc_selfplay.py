@@ -121,10 +121,13 @@ class ArcSelfPlayTests(TestCase):
             trainer = Trainer(db, Player(worlds, 4), [("first", 0), ("second", 0)], [], None)
             good = trainer.space.commit(ADAPTIVE)
             trials = trainer.evaluate(good, trainer.training, "training")
+            trials[0]["workers"] = [{"role": "one", "usage": {"input_tokens": 300, "output_tokens": 20}},
+                                    {"role": "two", "usage": {}, "paired_reply": True}]
             full = training_evidence(trials)
             focused = training_evidence(trials, ["second", 0])
             self.assertEqual(focused[1], full[1])
             self.assertNotIn("observations", focused[0])
+            self.assertEqual(focused[0]["reported_worker_tokens"], {"input_tokens": 300, "output_tokens": 20})
             for key in ("task", "quality", "progress_steps", "worker_count", "recent_moves"):
                 self.assertEqual(focused[0][key], full[0][key])
 

@@ -45,7 +45,7 @@ Use `validate --revision ID` to replay a saved harness. Repeat `--revision` or `
 
 ## Read the run reports
 
-Training and validation JSON reports include `model_usage` by actor. `calls` counts model requests admitted to the provider. Reused worker replies consume no new call. Token fields give the provider's reported input, output, and cached input. If a receipt omits a token count, the reservation charged for that side appears under `estimated_input_tokens` or `estimated_output_tokens`. `calls_with_cache_usage` counts calls reporting valid cache data.
+Training and validation JSON reports include `model_usage` by actor. `calls` counts model requests admitted to the provider. Reused worker replies consume no new call. Token fields give the provider's reported input, output, and cached input. If a receipt omits a token count, the reservation charged for that side appears under `estimated_input_tokens` or `estimated_output_tokens`. `calls_with_cache_usage` counts calls reporting valid cache data. The trainer sees its current round totals and the reported worker tokens for each baseline game when planning a fresh confirmation.
 
 Each trial's `sdk_calls` counts resets and steps for live play, probe paths and their replayed prefixes, and independent verification. `trial_sdk_calls` sums these across the report or round. Diagnostic training inspections are accounted for separately under `inspection_sdk`.
 
