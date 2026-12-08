@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 6b09b8f800b9e5766f29291e06119d2f34842319c8d3d2fd3bae9834e63b551c
+;; Stored revision 95ea275e8026cd48d6c42b659968af92ed7e233719372b7411b6d635533acfd1
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -238,7 +238,7 @@
                                             b (+ y (// j 5))
                                             c (at a b)]
                                         (if (contains [0 1 3] c) True
-                                          (if (if (contains [4 11] c) (<= (get (box (points g 12)) 1) b) False)
+                                          (if (if (contains [4 11] c) (<= sy b) False)
                                             True
                                             (if token False
                                               (if (contains [5 9] c)
