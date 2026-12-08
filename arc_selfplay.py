@@ -7,6 +7,7 @@ from contextlib import closing, redirect_stdout
 from contextvars import copy_context
 from functools import cache, lru_cache
 from hashlib import sha256
+from itertools import zip_longest
 import json
 import operator
 from pathlib import Path
@@ -383,6 +384,11 @@ def fingerprint(view):
     return sha256(json.dumps(view, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def recolor_view(frame, palette):
+    frames = [[[palette[color] for color in row] for row in grid] for grid in frame["frames"]]
+    return frame | {"frames": frames, "grid": frames[-1] if frames else []}
+
+
 class PaletteSession:
     """Present a consistent color permutation of the official public frames."""
     def __init__(self, session, palette, game_id, expected_initial):
@@ -394,8 +400,7 @@ class PaletteSession:
         self.expected_initial = expected_initial
 
     def view(self, frame):
-        frames = [[[self.palette[color] for color in row] for row in grid] for grid in frame["frames"]]
-        return frame | {"frames": frames, "grid": frames[-1] if frames else []}
+        return recolor_view(frame, self.palette)
 
     def reset(self):
         frame = self.session.reset()
@@ -794,6 +799,14 @@ def recorded_worker_replies(trial):
             reply = {"source": worker["source"]} if "source" in worker else {"error": worker["error"]}
             replies[worker["request_sha256"], worker["request_index"]] = {"result": reply, "error": None}
     return replies
+
+
+def first_color_choice(original, swapped):
+    if original["verified"] and swapped["verified"]:
+        for number, (left, right) in enumerate(zip_longest(original["trace"], swapped["trace"], fillvalue={}), 1):
+            if left.get("move") != right.get("move"):
+                return {"move_number": number, "original": left.get("move"), "swapped": right.get("move")}
+    return None
 
 
 def trace_difference(incumbent, challenger):
@@ -1344,8 +1357,8 @@ class Trainer:
             summary[label] = diagnostic_score(trial)
         return [summary], (palette, *trials)
 
-    def practice_color_check(self, trial):
-        if not trial["verified"]:
+    def practice_color_case(self, trial):
+        if not trial["verified"] or not self.color_check_steps:
             return None
         populations = Counter()
         initial = trial["observations"]["initial"]
@@ -1358,12 +1371,26 @@ class Trainer:
         colors = sorted(populations, key=lambda color: (-populations[color], color))[:2]
         if len(colors) < 2:
             return None
-        moves = self.color_check_steps
         case_id = fingerprint(["common-color-swap/v1", self.suite, trial["revision"], trial["task"],
-                               trial["game_id"], trial["initial"], moves, colors])
+                               trial["game_id"], trial["initial"], self.color_check_steps, colors])
+        return case_id, colors
+
+    def practice_color_check(self, trial):
+        case = self.practice_color_case(trial)
+        if case is None:
+            return None
+        case_id, colors = case
         cached = self.db.execute("SELECT summary FROM arc_color_checks WHERE case_id=?", (case_id,)).fetchone()
         if cached:
-            return json.loads(cached[0])
+            summary = json.loads(cached[0])
+            if "first_changed_move" not in summary:
+                pair = self.db.execute("SELECT control,recolored FROM arc_color_checks WHERE case_id=?", (case_id,)).fetchone()
+                summary["first_changed_move"] = first_color_choice(*map(json.loads, pair))
+                with self.db:
+                    self.db.execute("UPDATE arc_color_checks SET summary=? WHERE case_id=?",
+                                    (json.dumps(summary, separators=(",", ":")), case_id))
+            return summary
+        moves = self.color_check_steps
         palette = list(range(16))
         a, b = colors
         palette[a], palette[b] = b, a
@@ -1376,11 +1403,47 @@ class Trainer:
             summary[label] = ({"levels": outcome["levels"], "moves": outcome["steps"],
                                "last_clear": max(outcome["progress_steps"].values(), default=None)}
                               if outcome["verified"] else {"unavailable": outcome["error"] or "Replay failed"})
+        summary["first_changed_move"] = first_color_choice(control, recolored)
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO arc_color_checks VALUES (?,?,?,?,?)",
                             (case_id, trial["revision"], *(json.dumps(value, separators=(",", ":"))
                                                          for value in (summary, control, recolored))))
         return summary
+
+    def inspect_color_choice(self, trial, measurement, usage):
+        case = self.practice_color_case(trial)
+        row = None
+        if case:
+            row = self.db.execute("SELECT control,recolored FROM arc_color_checks WHERE case_id=?", (case[0],)).fetchone()
+        if row is None:
+            raise ValueError("No stored practice color comparison for this policy and layout.")
+        original, swapped = map(json.loads, row)
+        choice = first_color_choice(original, swapped)
+        if choice is None:
+            raise ValueError("The verified color comparison has no differing move to inspect.")
+        stop = choice["move_number"] - 1
+        palette = list(range(16))
+        a, b = case[1]
+        palette[a], palette[b] = b, a
+        analyzer = training_analyzer(measurement, 2) if measurement is not None else None
+        samples = []
+
+        def observe(index, frame):
+            recolored = recolor_view(frame, palette)
+            expected = swapped["trace"][index - 1]["frame"] if index else swapped["initial"]
+            if fingerprint(recolored) != expected:
+                raise ValueError("The recolored practice observation could not be reproduced.")
+            if index == stop:
+                for label, view in (("original", frame), ("swapped", recolored)):
+                    samples.append({"case": label, "move_number": stop + 1, "next_move": choice[label],
+                                    "view": view if analyzer is not None else compact_view(view)})
+
+        frame = self.player.replay(tuple(trial["task"]), original["game_id"], original["initial"],
+                                   original["trace"][:stop], observe, usage)
+        if frame is None:
+            raise ValueError("The original practice observation could not be reproduced.")
+        result = analyze_samples(analyzer, samples) if analyzer is not None else {"samples": samples}
+        return [{"revision": trial["revision"], "task": trial["task"], "first_changed_move": choice, **result}]
 
     def is_active_policy(self, revision):
         return self.db.execute(
@@ -1640,6 +1703,8 @@ class Trainer:
                                  + discovery["inspect"])
             raise ValueError("No matching training episode in the current proposal context.")
         usage = Counter() if usage is None else usage
+        if not probing and requested == String("color-choice"):
+            return self.inspect_color_choice(trial, form[5] if len(form) == 6 else None, usage)
         if not probing and isinstance(requested, Expression) and requested and requested[0] == Symbol("decisions"):
             return self.inspect_decisions(trial, requested, form[5] if len(form) == 6 else None, usage)
         clear_info = {}
@@ -2309,7 +2374,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'use the same rules, layout and explicit per-episode move and worker limits. Zero workers isolates '
             'local policy logic. Both runs share the round model allowance. Their results are diagnostic. '
             'practice_color_check compares a worker-free original with a swap of its two most common nonzero '
-            'initial colors at the same move limit. When clears fall, test a rule using shape, relative color '
+            'initial colors at the same move limit. first_changed_move reports where their actions first differ. '
+            'Inspect "color-choice" in place of the action number to compare both verified views immediately before '
+            'that decision and their next_move. A measurement receives two samples labeled original and swapped. '
+            'When clears fall, test a rule using shape, relative color '
             'or response to an action. Compare with_workers and original for the effect of allowing delegation '
             'on this draw at the same move limit and original colors. Count hires after the last clear when '
             'deciding what your next worker should investigate. These matched practice trials are separate from promotion. '

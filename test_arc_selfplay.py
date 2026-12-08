@@ -422,6 +422,7 @@ class ArcSelfPlayTests(TestCase):
             check = training_evidence(evidence)[0]["practice_color_check"]
             self.assertEqual((check["swapped_colors"], check["move_limit"], check["worker_limit"]), ([9, 1], 4, 0))
             self.assertEqual((check["original"]["levels"], check["swapped"]["levels"]), (1, 0))
+            self.assertEqual(check["first_changed_move"], {"move_number": 1, "original": [6, 0, 0], "swapped": [6, 2, 0]})
             self.assertEqual(check["with_workers"], {"levels": 1, "moves": 1, "last_clear": 1,
                                                      "worker_count": 1, "hired_after_last_clear": 0})
             # The control has a four-move allowance. Ignore later clears and hires in a longer baseline.
@@ -448,6 +449,24 @@ class ArcSelfPlayTests(TestCase):
                     self.assertTrue(all(r["verified"] and not r["workers"] and r["task"] == ["seen", 0]
                                         for r in map(json.loads, receipts)))
                     self.assertEqual(len(calls), i + 1)
+                    trial = json.loads(db.execute("SELECT receipt FROM arc_trials WHERE stage='training' ORDER BY id DESC").fetchone()[0])
+                    usage = Counter()
+                    measure = ('(defprog compare [ss] (map (fn [s] [(get s "case") (get s "next_move") '
+                               '(get (get (get s "view") "grid") 0)]) ss))')
+                    request = read_form(f'(inspect-training "incumbent" "seen" 0 "color-choice" {measure})')
+                    evidence = {("incumbent", ("seen", 0)): trial}
+                    compared, = trainer.inspect_training(request, evidence, usage)
+                    self.assertEqual(compared["result"], [["original", [6, 0, 0], [9, 9, 1, 0]],
+                                                          ["swapped", [6, 2, 0], [1, 1, 9, 0]]])
+                    self.assertEqual(usage, {"resets": 1})
+                    if i == 0:
+                        with db:
+                            db.execute("UPDATE arc_color_checks SET summary=json_remove(summary,'$.first_changed_move')")
+                    else:
+                        with db:
+                            db.execute("UPDATE arc_color_checks SET recolored=json_set(recolored,'$.initial','different')")
+                        with self.assertRaisesRegex(ValueError, "recolored practice observation"):
+                            trainer.inspect_training(request, evidence)
 
     def test_color_comparisons_are_verified_training_only_and_cannot_promote(self):
         palette = "[0 9 2 3 4 5 6 7 8 1 10 11 12 13 14 15]"

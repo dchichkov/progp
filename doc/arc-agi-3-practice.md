@@ -93,6 +93,8 @@ The harness can call `(try-worker worker view memory)` to receive `None` on a de
 
 The training CLI also measures each incumbent on a pair of worker-free practice episodes. One uses the original colors and one swaps the two most frequent nonzero colors in the initial frame. Ties use the smaller color ID first. The layout, game rules and move limit match. The default limit is the smaller of 128 and the training episode limit. Set `train --color-check-steps 0` to disable these comparisons. The trainer stores both receipts, reuses them for the same policy and layout, and reports new SDK work under `color_check_sdk_calls`. The learner sees the paired results in `practice_color_check`. Official training and confirmation still determine promotion.
 
+The paired color check reports `first_changed_move` when the two worker-free harnesses choose different actions. Use `(inspect-training "incumbent" "ft09" 0 "color-choice")` to see the public views immediately before that choice and the move each harness selected. A checked measurement can compare the two samples using `case`, `view`, `move_number` and `next_move`. The inspection replays the shared action prefix once and verifies both sets of frame hashes.
+
 ## Planning on a graph
 
 For a rectangular lattice, `(grid-edges width passable)` constructs outgoing edges from the harness’s row-major vector of passability decisions. Each truthy cell connects to its passable neighbors in up, down, left, right order. Blocked cells have no edges. The final row can be shorter than the others. Both the row width and the number of cells are bounded at 4096.
