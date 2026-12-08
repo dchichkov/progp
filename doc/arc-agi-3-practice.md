@@ -23,6 +23,10 @@ A training probe returns a `from` pair for each unfinished branch below the epis
 
 Training notes include the matching positions saved by that experiment. Use `(inspect-training "incumbent" "ar25" 0 "positions")` to recall the six most recent sets for that task. Each set gives a proposal number and pairs of branch number and path length. For example, if proposal 410 lists `[3,33]`, use `[410 3]` to resume at move 33.
 
+When an experiment reaches a level beyond the deployed policy, training evidence reports the level, move number and source proposal. The trainer independently replays the shortest discovered path to each level and checks every public frame hash. This includes terminal moves and progress observed before a training analysis failed. It also recovers discoveries from older saved branches. Reports count this verification separately under `probe_progress_sdk_calls`.
+
+For example, `(inspect-training "incumbent" "ar25" 0 (clear 3 [98 99 100 101]))` returns four observations on a verified path to the third clear. An optional measurement program can compare their grids. Use `(probe-training "incumbent" "ar25" 0 (clear 3 100) [[[1]] [[2]]])` to test two choices from the same position. A discovery contributes to a deployed score only when the policy reproduces it in the usual evaluation.
+
 Use `(inspect-training 508)` to read the source and recorded error for a previous practice inspection or probe. At the start of a round, each task can identify a recent failed experiment by proposal number. Source retrieval uses zero SDK calls.
 
 An Articoder experiment can choose which branch to extend after observing its siblings. Pass a checked program in place of the fixed paths. Node 0 is the starting position. Each `try-move` returns a node number and its public view. For example, this experiment compares the visible effects of two available actions and repeats the action that changed more pixels.

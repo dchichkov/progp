@@ -574,6 +574,8 @@ def training_evidence(rows, inspection_task=None):
             entry["earlier_experiment_error"] = row["earlier_experiment_error"]
         if "practice_color_check" in row:
             entry["practice_color_check"] = row["practice_color_check"]
+        if "verified_probe_clear" in row:
+            entry["verified_probe_clear"] = row["verified_probe_clear"]
         worker_tokens = Counter()
         for worker in row["workers"]:
             usage = worker.get("usage") or {}
@@ -1002,6 +1004,7 @@ class Trainer:
         self.color_check_sdk = Counter()
         self.color_checks = {}
         self.worker_limit_sdk = Counter()
+        self.probe_progress_sdk = Counter()
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
         self.suite = "arc-train/" + sha256(config.encode()).hexdigest()
@@ -1052,6 +1055,11 @@ class Trainer:
                 "CREATE TABLE IF NOT EXISTS arc_color_checks (case_id TEXT PRIMARY KEY, revision TEXT NOT NULL, "
                 "summary TEXT NOT NULL, control TEXT NOT NULL, recolored TEXT NOT NULL)"
             )
+            db.execute("CREATE TABLE IF NOT EXISTS arc_scored_probe_paths (proposal INTEGER, branch INTEGER, "
+                       "PRIMARY KEY(proposal,branch))")
+            db.execute("CREATE TABLE IF NOT EXISTS arc_probe_clears (game TEXT, seed INTEGER, game_id TEXT, "
+                       "initial TEXT, level INTEGER, steps INTEGER, proposal INTEGER, branch INTEGER, "
+                       "revision TEXT, trace TEXT NOT NULL, PRIMARY KEY(game,seed,game_id,initial,level))")
 
     def _prior_training_levels(self, incumbent_id):
         """Latest verified practice score for matching layouts in each earlier deployment."""
@@ -1284,7 +1292,82 @@ class Trainer:
             groups[proposal]["branches"].append([branch, depth])
         return list(groups.values())
 
-    def inspect_training(self, form, recordings, usage=None, branches=None):
+    def store_probe_clear(self, identity, level, trace, proposal, branch):
+        revision, game, seed, game_id, initial = identity
+        self.db.execute(
+            "INSERT INTO arc_probe_clears VALUES (?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(game,seed,game_id,initial,level) DO UPDATE SET steps=excluded.steps,proposal=excluded.proposal,"
+            "branch=excluded.branch,revision=excluded.revision,trace=excluded.trace WHERE excluded.steps<arc_probe_clears.steps",
+            (game, seed, game_id, initial, level, len(trace), proposal, branch, revision,
+             json.dumps(trace, separators=(",", ":"))),
+        )
+
+    def score_saved_probe_paths(self, trial):
+        """Recover clear events from historical practice paths after independently replaying their frame hashes."""
+        case = (*trial["task"], trial["game_id"], trial["initial"])
+        scored = []
+        clears = {}
+        known = {}
+        for proposal, branch, revision, raw in self.db.execute(
+            "SELECT b.proposal,b.branch,b.revision,b.trace FROM arc_training_branches b "
+            "LEFT JOIN arc_scored_probe_paths s USING(proposal,branch) WHERE s.proposal IS NULL AND "
+            "game=? AND seed=? AND game_id=? AND initial=? ORDER BY b.proposal,b.branch", case,
+        ):
+            trace = json.loads(raw)
+            key = sha256(raw.encode()).digest()
+            if key not in known:
+                hits = {}
+                previous_level = None
+
+                def observe(step, frame):
+                    nonlocal previous_level
+                    level = frame["levels"]
+                    if previous_level is not None and level > previous_level:
+                        hits.setdefault(level, step)
+                    previous_level = level
+
+                state = self.player.replay_session(tuple(trial["task"]), trial["game_id"], trial["initial"],
+                                                   trace, observe, self.probe_progress_sdk)
+                known[key] = hits if state is not None else None
+            if known[key] is None:
+                continue
+            scored.append((proposal, branch))
+            for level, step in known[key].items():
+                if level not in clears or step < len(clears[level][0]):
+                    clears[level] = (trace[:step], revision, proposal, branch)
+        with self.db:
+            for level, (trace, revision, proposal, branch) in clears.items():
+                self.store_probe_clear((revision, *case), level, trace, proposal, branch)
+            self.db.executemany("INSERT OR IGNORE INTO arc_scored_probe_paths VALUES (?,?)", scored)
+
+    def better_probe_clear(self, trial):
+        row = self.db.execute(
+            "SELECT level,steps,proposal,branch,revision FROM arc_probe_clears "
+            "WHERE game=? AND seed=? AND game_id=? AND initial=? AND level>? ORDER BY level DESC LIMIT 1",
+            (*trial["task"], trial["game_id"], trial["initial"], trial["levels"]),
+        ).fetchone()
+        if row:
+            return dict(zip(("level", "action_number", "proposal", "branch", "source_revision"), row))
+
+    def verify_probe_clears(self, discoveries):
+        shortest = {}
+        for branch, identity, level, route in discoveries:
+            key = identity, level
+            if key not in shortest or len(route) < len(shortest[key][1]):
+                shortest[key] = branch, route
+        verified = []
+        for (identity, level), (branch, route) in shortest.items():
+            _, game, seed, game_id, initial = identity
+            best = self.db.execute("SELECT steps FROM arc_probe_clears WHERE game=? AND seed=? AND "
+                                   "game_id=? AND initial=? AND level=?", (*identity[1:], level)).fetchone()
+            if best and best[0] <= len(route):
+                continue
+            frame = self.player.replay((game, seed), game_id, initial, route, usage=self.probe_progress_sdk)
+            if frame is not None and frame["levels"] == level:
+                verified.append((branch, identity, level, route))
+        return verified
+
+    def inspect_training(self, form, recordings, usage=None, branches=None, discoveries=None):
         probing = bool(form) and form[0] == Symbol("probe-training")
         arities = (6, 7) if probing else (5, 6)
         if len(form) not in arities or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
@@ -1295,8 +1378,24 @@ class Trainer:
         if trial is None:
             raise ValueError("No matching training episode in the current proposal context.")
         usage = Counter() if usage is None else usage
+        clear = None
+        if isinstance(requested, Expression) and requested and requested[0] == Symbol("clear"):
+            if len(requested) != 3 or not isinstance(requested[1], Integer) or not 0 < requested[1] < 2**63:
+                raise ValueError("Use (clear level action-number) or (clear level [action-numbers]).")
+            clear, requested = int(requested[1]), requested[2]
+            if not isinstance(requested, Integer) and (probing or not isinstance(requested, List)):
+                raise ValueError("Choose an action number on the verified clear path.")
+            row = self.db.execute("SELECT trace FROM arc_probe_clears WHERE game=? AND seed=? AND game_id=? "
+                                  "AND initial=? AND level=?", (*task, trial["game_id"], trial["initial"], clear)).fetchone()
+            if row is None:
+                raise ValueError("No verified practice probe path to that level on this layout.")
+            trial = trial | {"trace": json.loads(row[0])}
         if probing:
-            return self.probe_training(trial, requested, form[5], form[6] if len(form) == 7 else None, usage, branches)
+            results = self.probe_training(trial, requested, form[5], form[6] if len(form) == 7 else None,
+                                          usage, branches, discoveries)
+            if clear is not None:
+                results[0]["clear_path"] = clear
+            return results
         if len(form) == 5 and requested == String("positions"):
             return [{"revision": trial["revision"], "task": trial["task"], "positions": self.training_positions(trial)}]
         limit = TRAINING_ANALYSIS_FRAME_LIMIT if len(form) == 6 else TRAINING_INSPECTION_HISTORY_LIMIT
@@ -1322,12 +1421,17 @@ class Trainer:
             "revision": trial["revision"], "task": trial["task"], "action_number": action,
             "move": trace[action - 1]["move"] if action else None, "view": views[action],
         } for action in actions]
+        if clear is not None:
+            for sample in samples:
+                sample["clear_path"] = clear
         if analyzer is None:
             return samples
-        return [{"revision": trial["revision"], "task": trial["task"], "action_numbers": actions,
-                 **analyze_samples(analyzer, samples)}]
+        result = analyze_samples(analyzer, samples)
+        if clear is not None:
+            result["clear_path"] = clear
+        return [{"revision": trial["revision"], "task": trial["task"], "action_numbers": actions, **result}]
 
-    def run_probe_program(self, form, identity, trace, usage, branches, limit):
+    def run_probe_program(self, form, identity, trace, usage, branches, discoveries, limit):
         caps = capabilities() | {"try-move": lambda parent, move: need("try-move", parent, move),
                                  "map-checked": policy_capabilities()["map-checked"]}
         experiment = compile_prog(form, caps, fuel=TRAINING_ANALYSIS_FUEL_PER_FRAME * (1 + limit))
@@ -1361,9 +1465,12 @@ class Trainer:
                 raise ValueError("The training probe starts in a terminal state.")
             move = check_move(action, frame)
             usage["branch_steps"] += 1
+            previous_level = frame["levels"]
             frame = session.step(move)
             current = len(routes)
             routes.append([*routes[parent], {"move": move, "frame": self.player.frame_fingerprint(frame)}])
+            if discoveries is not None and frame["levels"] > previous_level:
+                discoveries.append((current, identity, frame["levels"], routes[current]))
             leaves.discard(parent)
             if frame["state"] == "NOT_FINISHED" and len(routes[current]) < self.player.steps:
                 leaves.add(current)
@@ -1378,7 +1485,7 @@ class Trainer:
             branches.extend((node, identity, routes[node]) for node in sorted(leaves))
         return result
 
-    def probe_training(self, trial, prefix, paths, measurement, usage, branches=None):
+    def probe_training(self, trial, prefix, paths, measurement, usage, branches=None, discoveries=None):
         identity = (trial["revision"], *trial["task"], trial["game_id"], trial["initial"])
         source_revision = trial["revision"]
         if isinstance(prefix, Integer) and 0 <= prefix <= len(trial["trace"]):
@@ -1403,7 +1510,7 @@ class Trainer:
         if isinstance(paths, Expression) and paths and paths[0] == Symbol("defprog"):
             if measurement is not None:
                 raise ValueError("Return the measurement directly from the training probe program.")
-            return [info | self.run_probe_program(paths, identity, trace, usage, branches, limit)]
+            return [info | self.run_probe_program(paths, identity, trace, usage, branches, discoveries, limit)]
         if not isinstance(paths, List) or not 1 <= len(paths) <= 8:
             raise ValueError("Supply one to eight nonempty training probe paths.")
         plans = [training_probe_path(path) for path in paths]
@@ -1415,6 +1522,7 @@ class Trainer:
         outcomes = []
         if isinstance(prefix, List) and len(trace) + max(count for count, _ in plans) > self.player.steps:
             raise ValueError("The continued path would exceed the episode move limit.")
+        prefix_route = [{"move": event["move"], "frame": event["frame"]} for event in trace]
         for branch, (count, path) in enumerate(plans):
             state = self.player.replay_session(tuple(trial["task"]), trial["game_id"], trial["initial"],
                                                trace, usage=usage)
@@ -1444,16 +1552,18 @@ class Trainer:
                 usage["branch_steps"] += 1
                 previous = frame
                 frame = session.step(move)
-                if branches is not None:
+                if branches is not None or discoveries is not None:
                     suffix.append({"move": move, "frame": self.player.frame_fingerprint(frame)})
+                if (discoveries is not None and frame["levels"] > previous["levels"]
+                        and len(trace) + step <= self.player.steps):
+                    discoveries.append((branch, identity, frame["levels"], prefix_route + suffix))
                 event = {"branch": branch, "step": step, "move": move}
                 if analyzer is None:
                     outcomes.append(event | {"state": frame["state"], "levels": frame["levels"], **view_delta(previous, frame)})
                 else:
                     samples.append(event | {"view": frame})
-            if suffix and frame["state"] == "NOT_FINISHED" and len(trace) + len(suffix) < self.player.steps:
-                route = [{"move": event["move"], "frame": event["frame"]} for event in trace] + suffix
-                branches.append((branch, identity, route))
+            if branches is not None and suffix and frame["state"] == "NOT_FINISHED" and len(trace) + len(suffix) < self.player.steps:
+                branches.append((branch, identity, prefix_route + suffix))
         result = {"result": outcomes} if analyzer is None else analyze_samples(analyzer, samples)
         return [info | result]
 
@@ -1528,6 +1638,7 @@ class Trainer:
         finished = False
         requested = []
         branches = []
+        discoveries = []
         palette_trials = None
         worker_trial = None
         show_challenger = None
@@ -1564,6 +1675,11 @@ class Trainer:
             proposal_evidence = []
             for trial in evidence:
                 task = tuple(trial["task"])
+                if not previous:
+                    self.score_saved_probe_paths(trial)
+                discovery = self.better_probe_clear(trial)
+                if discovery:
+                    trial = trial | {"verified_probe_clear": discovery}
                 identity = (task, trial["game_id"], trial["initial"])
                 levels = [scores.get(identity) for scores in past]
                 if any(value is not None for value in levels):
@@ -1613,7 +1729,7 @@ class Trainer:
                     else:
                         raise ValueError("Choose a listed training challenger to inspect.")
                 elif isinstance(form, Expression) and form and form[0] in (Symbol("inspect-training"), Symbol("probe-training")):
-                    requested = self.inspect_training(form, recordings, usage, branches)
+                    requested = self.inspect_training(form, recordings, usage, branches, discoveries)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-workers"):
                     requested, worker_trial = self.compare_workers(form, recordings)
                 elif isinstance(form, Expression) and form and form[0] == Symbol("test-palette"):
@@ -1635,6 +1751,7 @@ class Trainer:
         if evaluated is not None and revision in evaluated and not self.better(evaluated[revision], evidence):
             error = f"Revision {revision} already failed the verified training comparison this round."
             candidate = None
+        verified_clears = self.verify_probe_clears(discoveries)
         with self.db:
             proposal = self.db.execute(
                 "INSERT INTO arc_proposals(incumbent,revision,source,error) VALUES (?,?,?,?)",
@@ -1652,8 +1769,11 @@ class Trainer:
                     handle = [proposal.lastrowid, branch]
                     self.db.execute("INSERT INTO arc_training_branches VALUES (?,?,?,?,?,?,?,?)",
                                     (*handle, *identity, json.dumps(trace, separators=(",", ":"))))
+                    self.db.execute("INSERT INTO arc_scored_probe_paths VALUES (?,?)", handle)
                     continuations.append({"from": handle, "action_number": len(trace)})
                 requested[0]["continuations"] = continuations
+            for branch, identity, level, route in verified_clears:
+                self.store_probe_clear(identity, level, route, proposal.lastrowid, branch)
             if worker_trial is not None:
                 baseline_trace, alternate = worker_trial
                 self.db.execute("INSERT INTO arc_worker_limit_trials VALUES (?,?,?)",
@@ -1695,6 +1815,7 @@ class Trainer:
             previous = active.id
             stopped = None
             before_inspection = self.inspection_sdk.copy()
+            before_probe_progress = self.probe_progress_sdk.copy()
             before_palette = self.palette_sdk.copy()
             before_color_check = self.color_check_sdk.copy()
             self.color_checks = {}
@@ -1713,6 +1834,7 @@ class Trainer:
                 active = self.space.active(ROUTE, POLICY)
             report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
             report["inspection_sdk"] = dict(self.inspection_sdk - before_inspection)
+            report["probe_progress_sdk_calls"] = dict(self.probe_progress_sdk - before_probe_progress)
             report["palette_sdk_calls"] = dict(self.palette_sdk - before_palette)
             if self.color_check_steps:
                 report["color_check_sdk_calls"] = dict(self.color_check_sdk - before_color_check)
@@ -1833,6 +1955,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'task, use (inspect-training "incumbent" "game" seed "positions"). '
             'Use (inspect-training proposal-number) to retrieve your own earlier inspection or probe source and '
             'its recorded error. A round’s first training evidence identifies recent failed experiments by number. '
+            'verified_probe_clear is a public training experiment that independently reproduced a level beyond '
+            'the policy baseline. Inspect it by using (clear level [action-numbers]) in place of action-number; '
+            'probe alternatives from (clear level action-number). Infer the decisions from visible changes and '
+            'test a reusable rule in the policy. '
             'For adaptive branching in one request, replace paths with (defprog experiment [root] ...). '
             'The root has node 0 and a public view. (try-move parent-node move) returns a fresh node and view. '
             'Compare siblings, then extend the most promising node using what you observed. Use map-checked '

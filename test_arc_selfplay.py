@@ -51,6 +51,72 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_legacy_probe_paths_reveal_only_verified_progress_on_the_same_layout(self):
+        class Corridor:
+            def __init__(self, task):
+                self.game_id = task[0]
+                self.position = 0
+            def reset(self):
+                return observation("NOT_FINISHED", int(self.position >= 2), 2, [1, 2], [[[self.position]]])
+            def step(self, move):
+                self.position += int(move == [1])
+                return self.reset()
+
+        task = ("seen", 0)
+        with closing(open_store(":memory:")) as db:
+            player = Player(Corridor, 4, probe_limit=3)
+            trainer = Trainer(db, player, [task], [], None)
+            parent = trainer.bootstrap()
+            active = trainer.space.commit('(defprog arc-policy [view memory] [[2] memory])', parent)
+            trainer.space.authorize(ROUTE, active.program, trainer.suite, lambda _: True)
+            trainer.space.activate(ROUTE, active, parent.id)
+            trial, = trainer.evaluate(active, [task], "training")
+            recorded = {("incumbent", task): trial}
+            path = '(probe-training "incumbent" "seen" 0 '
+            branches = []
+            trainer.inspect_training(read_form(path + '0 [[[1] [1] [2]]])'), recorded, branches=branches)
+            branch, identity, trace = branches[0]
+            with db:
+                for proposal, events in ((9, trace), (10, trace), (11, trace[:1] + [trace[-1]])):
+                    db.execute("INSERT INTO arc_proposals(id,incumbent) VALUES (?,?)", (proposal, active.id))
+                    db.execute("INSERT INTO arc_training_branches VALUES (?,?,?,?,?,?,?,?)",
+                               (proposal, branch, *identity, json.dumps(events)))
+            captured = []
+            def propose(incumbent, evidence, history, previous):
+                captured.append(training_evidence(evidence)[0]["verified_probe_clear"])
+                return "(finish-round)"
+            restarted = Trainer(db, player, [task], [], propose)
+            report = restarted.run(1)
+            self.assertEqual(report["active_revision"], active.id)
+            self.assertEqual(captured, [{"level": 1, "action_number": 2, "proposal": 9, "branch": 0,
+                                         "source_revision": active.id}])
+            self.assertEqual(report["rounds"][0]["probe_progress_sdk_calls"], {"resets": 2, "replay_steps": 5})
+            self.assertEqual(db.execute("SELECT count(*) FROM arc_scored_probe_paths").fetchone(), (2,))
+            samples = restarted.inspect_training(read_form('(inspect-training "incumbent" "seen" 0 (clear 1 [1 2]))'), recorded)
+            self.assertEqual([(r["action_number"], r["move"], r["clear_path"]) for r in samples], [(1, [1], 1), (2, [1], 1)])
+            alternative, = restarted.inspect_training(read_form(path + '(clear 1 1) [[[2]]])'), recorded)
+            self.assertEqual(alternative["result"][0]["levels"], 0)
+            for changed in ({"game_id": "other"}, {"initial": "other"}, {"task": ("seen", 1)}, {"levels": 1}):
+                self.assertIsNone(restarted.better_probe_clear(trial | changed))
+            self.assertTrue(all(json.loads(raw)["levels"] == 0 for raw, in db.execute("SELECT receipt FROM arc_trials")))
+
+    def test_terminal_probe_discovery_survives_failed_analysis_and_restart(self):
+        task = ("seen", 0)
+        for experiment in ('[[[6 1 0]]] (defprog broken [samples] (get [] 99))',
+                           '(defprog branch [root] (let [child (try-move 0 [6 1 0])] (get [] 99)))'):
+            with self.subTest(experiment=experiment), closing(open_store(":memory:")) as db:
+                requests = iter(['(probe-training "incumbent" "seen" 0 0 ' + experiment + ')', '(finish-round)'])
+                trainer = Trainer(db, Player(worlds, 1, probe_limit=1), [task], [], lambda *_: next(requests))
+                trainer.run(1)
+                self.assertTrue(db.execute("SELECT error FROM arc_proposals ORDER BY id LIMIT 1").fetchone()[0])
+                self.assertEqual(db.execute("SELECT count(*) FROM arc_training_branches").fetchone(), (0,))
+                self.assertEqual(db.execute("SELECT level,steps FROM arc_probe_clears").fetchall(), [(1, 1)])
+                trial = json.loads(db.execute("SELECT receipt FROM arc_trials LIMIT 1").fetchone()[0])
+                restarted = Trainer(db, Player(worlds, 1, probe_limit=1), [task], [], None)
+                result, = restarted.inspect_training(read_form('(inspect-training "incumbent" "seen" 0 (clear 1 1))'),
+                                                     {("incumbent", task): trial})
+                self.assertEqual(result["view"]["state"], "WIN")
+
     def test_extended_inspections_can_recover_exact_incumbent_bindings_and_full_source(self):
         padding = "x" * 9000
         policy = f'(defprog arc-policy [view memory] (let [padding "{padding}" action [6 1 0]] [action memory]))'
