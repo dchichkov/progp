@@ -540,6 +540,20 @@ def read_training_action(source):
         raise
 
 
+def training_probe_path(path):
+    if isinstance(path, List) and path:
+        if any(not isinstance(move, List) or not move or not all(isinstance(n, Integer) for n in move) for move in path):
+            raise ValueError("Each fixed training probe move must be an integer vector.")
+        return len(path), [list(map(int, move)) for move in path]
+    if (isinstance(path, Expression) and len(path) == 3 and path[0] == Symbol("rollout")
+            and isinstance(path[1], Integer) and path[1] > 0):
+        driver = compile_prog(path[2], capabilities(), fuel=TRAINING_ANALYSIS_FUEL_PER_FRAME)
+        if len(driver.form[2]) != 2:
+            raise ValueError("A training rollout program takes a public view and a memory map.")
+        return int(path[1]), driver
+    raise ValueError("Supply a nonempty fixed move path or (rollout max-moves (defprog driver [view memory] ...)).")
+
+
 def training_analyzer(form, samples):
     analyzer = compile_prog(form, capabilities(), fuel=TRAINING_ANALYSIS_FUEL_PER_FRAME * samples)
     if len(analyzer.form[2]) != 1:
@@ -1065,23 +1079,19 @@ class Trainer:
             trace = json.loads(row[0])
         else:
             raise ValueError("Start a training probe at a recorded action number or a [proposal branch] continuation.")
-        if not isinstance(paths, List) or not 1 <= len(paths) <= 8 or any(
-            not isinstance(path, List) or not path for path in paths
-        ):
+        if not isinstance(paths, List) or not 1 <= len(paths) <= 8:
             raise ValueError("Supply one to eight nonempty training probe paths.")
-        steps = sum(map(len, paths))
+        plans = [training_probe_path(path) for path in paths]
+        steps = sum(count for count, _ in plans)
         limit = min(self.player.probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)
         if steps > limit:
             raise ValueError(f"Training probe paths may contain at most {limit} moves in total.")
-        if any(not isinstance(move, List) or not move or not all(isinstance(n, Integer) for n in move)
-               for path in paths for move in path):
-            raise ValueError("Each training probe move must be an integer vector.")
         analyzer = training_analyzer(measurement, 1 + steps) if measurement is not None else None
         samples = []
         outcomes = []
-        if isinstance(prefix, List) and len(trace) + max(map(len, paths)) > self.player.steps:
+        if isinstance(prefix, List) and len(trace) + max(count for count, _ in plans) > self.player.steps:
             raise ValueError("The continued path would exceed the episode move limit.")
-        for branch, path in enumerate(paths):
+        for branch, (count, path) in enumerate(plans):
             state = self.player.replay_session(tuple(trial["task"]), trial["game_id"], trial["initial"],
                                                trace, usage=usage)
             if state is None:
@@ -1092,10 +1102,21 @@ class Trainer:
             if analyzer is not None and not samples:
                 samples.append({"branch": None, "step": 0, "move": None, "view": frame})
             suffix = []
-            for step, move in enumerate(path, 1):
+            memory = {}
+            for step in range(1, count + 1):
                 if frame["state"] != "NOT_FINISHED":
                     break
-                move = check_move(list(map(int, move)), frame)
+                if callable(path):
+                    try:
+                        decision = path(frame, memory)
+                        if decision is None:
+                            break
+                        move = check_decision(decision, frame)
+                        memory = decision[1]
+                    except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as error:
+                        raise ValueError(f"Training rollout {branch}, step {step}: {error}") from error
+                else:
+                    move = check_move(path[step - 1], frame)
                 usage["branch_steps"] += 1
                 previous = frame
                 frame = session.step(move)
@@ -1106,7 +1127,7 @@ class Trainer:
                     outcomes.append(event | {"state": frame["state"], "levels": frame["levels"], **view_delta(previous, frame)})
                 else:
                     samples.append(event | {"view": frame})
-            if branches is not None and frame["state"] == "NOT_FINISHED" and len(trace) + len(suffix) < self.player.steps:
+            if suffix and frame["state"] == "NOT_FINISHED" and len(trace) + len(suffix) < self.player.steps:
                 route = [{"move": event["move"], "frame": event["frame"]} for event in trace] + suffix
                 branches.append((branch, identity, route))
         result = {"result": outcomes} if analyzer is None else analyze_samples(analyzer, samples)
@@ -1416,7 +1437,10 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'seed action-number paths), e.g. paths [[[1]] [[2] [1]]]. '
             f'Use up to eight paths and {min(probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)} moves total. Each path starts from the same verified '
             'position in a fresh SDK session and stops on terminal state. Read branch (zero-based), step, move, '
-            'state, levels, and pixel changes in the result, or append a pure (defprog measure [samples] ...) '
+            'state, levels, and pixel changes in the result. A path can also be (rollout max-moves '
+            '(defprog driver [view memory] ...)). This pure checked driver observes each successor and returns '
+            '[move new-memory] or None to stop; memory starts empty per branch. Its move limit counts toward '
+            'the same total. Append a pure (defprog measure [samples] ...) '
             'to examine full views. Its first sample is the common start with branch None and step 0; subsequent '
             'samples identify the branch, step and move. Each unfinished path can return a continuation. '
             'Pass its from pair [proposal branch] in place of action-number on the same revision, game and seed '

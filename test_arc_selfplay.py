@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from itertools import count
@@ -619,6 +620,44 @@ class ArcSelfPlayTests(TestCase):
         self.assertFalse(better([more_workers, second], incumbent))
         self.assertFalse(better([more_workers, more_levels | {"verified": False}], incumbent))
         self.assertFalse(better([first | {"quality": [0, 0, 0, 0, 0]}, more_levels], incumbent))
+
+    def test_rollouts_choose_from_successor_views_with_private_branch_memory(self):
+        class CounterWorld:
+            def __init__(self, task):
+                self.game_id = task[0]
+            def view(self):
+                return observation("NOT_FINISHED", 0, 1, [1, 2], [[[self.position]]])
+            def reset(self):
+                self.position = 0
+                return self.view()
+            def step(self, move):
+                self.position += move[0]
+                return self.view()
+
+        driver = """(rollout 3 (defprog walk [v m]
+          (let [n (lookup m "steps" 0) x (get (get (get v "grid") 0) 0)]
+            (if (= n 2) None [[(if (= (% x 3) 0) 2 1)] (put m "steps" (+ n 1))]))))"""
+        request = '(probe-training "incumbent" "seen" 0 0 '
+        with closing(open_store(":memory:")) as db:
+            player = Player(CounterWorld, 6, probe_limit=6)
+            trainer = Trainer(db, player, [("seen", 0)], [], None)
+            policy = trainer.space.commit('(defprog arc-policy [v m] [[1] m])')
+            trial = player.trial(policy, ("seen", 0))
+            recorded = {("incumbent", ("seen", 0)): trial}
+            usage = Counter()
+            result, = trainer.inspect_training(read_form(request + f'[{driver} {driver}])'), recorded, usage)
+            self.assertEqual([(r["branch"], r["move"]) for r in result["result"]],
+                             [(0, [2]), (0, [1]), (1, [2]), (1, [1])])
+            self.assertEqual(usage, {"resets": 2, "branch_steps": 4})
+            fixed, = trainer.inspect_training(read_form(request + '[[[2] [1]] [[2] [1]]])'), recorded)
+            self.assertEqual(result, fixed)
+            for form, error in (('[(rollout 7 (defprog f [v m] None))]', "at most"),
+                                ('[(rollout 1 (defprog f [v] None))]', "public view"),
+                                ('[(rollout 1 (defprog f [v m] (delegate [])))]', "Unbound name"),
+                                ('[(rollout 1 (defprog f [v m] [[7] m]))]', "not available"),
+                                ('[(rollout 1 (defprog spin [v m] (spin v m)))]', "fuel exhausted")):
+                with self.subTest(form=form), self.assertRaisesRegex(ValueError, error):
+                    trainer.inspect_training(read_form(request + form + ')'), recorded)
 
     def test_training_branch_continuations_replay_their_exact_public_path(self):
         class Corridor:
