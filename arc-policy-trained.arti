@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 3eed6cffd0856fd019ac072207aa760eb5470514789eb7cd5967aa383825a143
+;; Stored revision ca092e6ace36057588b2abca4a4f787f2ca2333a251d5c2cc0534eb6e96c768b
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -45,25 +45,19 @@
               (if
                 (all [(>= x 10) (>= y 10) (< (+ x 10) w) (< (+ y 10) h)])
                 (let [c (at x y)]
-                  (if
-                    (all
-                      [(contains [8 12] c)
-                       (= (at (+ x 1) y) c)
-                       (= (at x (+ y 1)) c)
-                       (= (at (+ x 1) (+ y 1)) c)
-                       (contains [0 2] (at (- x 1) y))
-                       (contains [0 2] (at (+ x 2) y))
-                       (contains [0 2] (at x (- y 1)))
-                       (= (at (- x 4) y) 4)
-                       (= (at (+ x 4) y) 4)
-                       (= (at x (- y 4)) 4)
-                       (= (at x (+ y 4)) 4)])
-                    (all
-                      (fn
-                        [q]
-                        (all
-                          [(contains [0 2] (key p q)) (contains [8 9 12] (color (site p q)))]))
-                      offsets)
+                  (if (contains [0 2] (at (- x 1) y))
+                    (if (contains [0 2] (at x (- y 1)))
+                      (if (= (at (- x 4) y) 4)
+                        (if (all [(contains [8 12] c) (= (at (+ x 1) y) c) (= (at x (+ y 1)) c) (= (at (+ x 1) (+ y 1)) c) (contains [0 2] (at (+ x 2) y)) (= (at (+ x 4) y) 4) (= (at x (- y 4)) 4) (= (at x (+ y 4)) 4)])
+                          (all
+                            (fn
+                              [q]
+                              (all
+                                [(contains [0 2] (key p q)) (contains [8 9 12] (color (site p q)))]))
+                            offsets)
+                          False)
+                        False)
+                      False)
                     False))
                 False)))
         findpanels
