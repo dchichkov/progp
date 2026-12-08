@@ -151,6 +151,17 @@ def points(grid, color):
     return [[x, y] for y, row in enumerate(grid) for x, pixel in enumerate(row) if pixel == color]
 
 
+def bounds(points):
+    if not isinstance(points, list) or len(points) > 4096:
+        raise ValueError("bounds accepts a vector of up to 4096 coordinate pairs")
+    if not points:
+        return []
+    xs, ys = zip(*points, strict=True)
+    if not all(type(value) is int for axis in (xs, ys) for value in axis):
+        raise ValueError("bounds requires integer coordinates")
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
 def pixel_changes(before, after):
     check_grid(before)
     check_grid(after)
@@ -177,7 +188,7 @@ def capabilities():
         "put": put, "len": len, "contains": operator.contains,
         "map?": lambda value: type(value) is dict, "vector?": lambda value: type(value) is list,
         "append": lambda items, value: [*items, value],
-        "points": points, "pixel-changes": pixel_changes,
+        "points": points, "bounds": bounds, "pixel-changes": pixel_changes,
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],
         "filter": lambda function, values: [x for x in values if function(x)],
         "zip": lambda left, right: list(zip(left, right)), "sort": sorted,
@@ -500,11 +511,13 @@ class Player:
         verified = error is None and self.verify(task, session.game_id, initial, trace)
         levels = max(progress, default=frame["levels"])
         won = frame["state"] == "WIN" and frame["levels"] == frame["total"]
+        clear_step = progress.get(levels)
         return {
             "task": list(task), "game_id": session.game_id, "revision": revision.id,
             "state": frame["state"], "levels": levels, "total": frame["total"],
             "steps": len(trace), "progress_steps": progress, "initial": initial, "trace": trace,
             "verified": verified, "error": error, "workers": worker_calls, "worker_limit": self.worker_limit,
+            "instructions_to_progress": sum(event["fuel"] for event in trace[:clear_step]) if clear_step else None,
             "probe_steps": probe_steps, "probe_sdk_calls": probe_sdk_calls,
             "fuel": {"limit": self.fuel, "remaining_after_last_move": fuel_remaining, "peak_decision": peak_decision},
             "quality": [int(won), levels, -progress.get(levels, 0),
@@ -666,7 +679,8 @@ class Trainer:
                 trial["verified"] and all("source" in worker for worker in trial["workers"]) for trial in trials
             ):
                 evaluated[revision.id] = [
-                    {key: trial[key] for key in ("task", "quality", "verified")} for trial in trials
+                    {key: trial[key] for key in ("task", "quality", "verified", "instructions_to_progress")}
+                    for trial in trials
                 ]
             return pending.resume(trials)
         if request.name == "promote":
@@ -710,6 +724,8 @@ class Trainer:
                     summary["trace_difference"] = trace_difference(baseline["trace"], trial["trace"])
             if "fuel" in trial:
                 summary["fuel"] = trial["fuel"]
+            if "instructions_to_progress" in trial:
+                summary["instructions_to_progress"] = trial["instructions_to_progress"]
             if trial["error"]:
                 summary["recent_moves"] = [event["move"] for event in trial["trace"][-8:]]
             worker = next((item for item in reversed(trial["workers"]) if item.get("error")), None)
@@ -817,7 +833,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
              "recent_moves": [event["move"] for event in row["trace"][-24:]],
              "workers": [{"role": item["role"], "source": item.get("source", "")[:2500], "error": item.get("error")}
                          for item in row["workers"][-4:]],
-             "probe_steps": row["probe_steps"], "fuel": row.get("fuel")} for row in rows]
+             "probe_steps": row["probe_steps"], "fuel": row.get("fuel"),
+             "instructions_to_progress": row.get("instructions_to_progress")} for row in rows]
         prompt = (
             "You are Articoder. Evolve yourself into a specialized ARC-AGI-3 harness, using only your "
             "training episodes for development and selection. An independent evaluator will run your saved "
@@ -856,7 +873,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
             "from checked code. For effectful callbacks use (map-checked callback items). Ordinary "
             "map and filter only support pure callbacks. "
             "The Python primitives (points grid color) return coordinates [x y], and (pixel-changes old-grid "
-            "new-grid) returns [x y old new] records. "
+            "new-grid) returns [x y old new] records. (bounds coordinates) returns [left top right bottom], "
+            "or [] for an empty collection. "
             "Use only defprog, let, if, fn, do, vector literals and the listed calls. In a let, each binding "
             "can reference earlier bindings. Use nested if for short-circuit conditions. "
             f"{POLICY_DATA_CONTRACT} "
@@ -877,7 +895,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
             "and the other data operations. It returns one small plain-data result under its chosen program name. "
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
             "Use public features and per-episode memory to adapt. Improve level completion first and then "
-            "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "
+            "reduce actions to the same progress, then reduce probe SDK actions and worker calls. On an otherwise "
+            "tied game, fewer checked instructions through the move that attained that progress is an improvement. "
+            "Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
             "Available functions: " + ", ".join(capabilities()) + ".\n\nIncumbent:\n" + incumbent.source
             + "\n\nTraining evidence (grid_rows spans are [first_y,last_y,row]. An integer row indexes that "
@@ -925,6 +945,7 @@ def live_worker(budget):
             "and `memory` arguments are your only data bindings. The runtime view includes grid, frames, "
             "grid_rows, actions, levels, state, width, height, total, workers_left, and probe_steps_left. "
             "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
+            "(bounds coordinates) returns [left top right bottom], or [] for no points. "
             "(fuel-left) reads the episode's remaining checked instruction allowance. "
             "(try-worker worker view memory) runs a delegated worker and returns None on a worker runtime error. "
             f"Delegation, probes and skills share the parent episode's budget. {DELEGATION_LIMITS}Call them directly or use "

@@ -15,13 +15,19 @@
                 False)))
           progress-gain (fn [pair]
             (> (progress (get pair 0)) (progress (get pair 1))))
-          efficiency-safe (fn [pair]
-            (>= (get (get pair 0) "quality") (get (get pair 1) "quality")))
-          efficiency-gain (fn [pair]
-            (> (get (get pair 0) "quality") (get (get pair 1) "quality")))]
+          efficiency-change (fn [pair]
+            (let [new (get pair 0) old (get pair 1)
+                  a (get new "quality") b (get old "quality")]
+              (if (= a b)
+                (let [new-cost (lookup new "instructions_to_progress" None)
+                      old-cost (lookup old "instructions_to_progress" None)]
+                  (if (all [(!= new-cost None) (!= old-cost None)]) (- old-cost new-cost) 0))
+                (if (> a b) 1 -1))))]
       (if (all (map safe pairs))
         (if (any (map progress-gain pairs))
           True
-          (if (all (map efficiency-safe pairs)) (any (map efficiency-gain pairs)) False))
+          (let [changes (map efficiency-change pairs)]
+            (if (all (fn [change] (>= change 0)) changes)
+              (any (fn [change] (> change 0)) changes) False)))
         False))
     False))

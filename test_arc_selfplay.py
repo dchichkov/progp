@@ -308,6 +308,33 @@ class ArcSelfPlayTests(TestCase):
         self.assertFalse(better([more_workers, more_levels | {"verified": False}], incumbent))
         self.assertFalse(better([first | {"quality": [0, 0, 0, 0, 0]}, more_levels], incumbent))
 
+    def test_cheaper_checked_decisions_can_promote_on_identical_wins(self):
+        slow = '''(defprog arc-policy [view memory]
+          (let [ps (points (get view "grid") 9)
+                xs (map (fn [p] (get p 0)) ps) ys (map (fn [p] (get p 1)) ps)
+                b [(min xs) (min ys) (max xs) (max ys)]]
+            [[6 (get b 0) (get b 1)] memory]))'''
+        fast = '''(defprog arc-policy [view memory]
+          (let [b (bounds (points (get view "grid") 9))]
+            [[6 (get b 0) (get b 1)] memory]))'''
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("seen", 0)], [("seen", 1)], lambda *args: fast)
+            root = trainer.bootstrap()
+            base = trainer.space.commit(slow, root)
+            trainer.space.authorize(ROUTE, base.program, "fixture", lambda revision: True)
+            trainer.space.activate(ROUTE, base, root.id)
+            active = trainer.run(1)["active_revision"]
+            self.assertEqual(trainer.space.load(active).form, read_prog(fast))
+            receipts = [json.loads(data) for data, in db.execute(
+                "SELECT receipt FROM arc_trials WHERE stage='confirmation' ORDER BY id"
+            )]
+            old, new = receipts
+            self.assertEqual(new["quality"], old["quality"])
+            self.assertEqual(new["trace"][0]["frame"], old["trace"][0]["frame"])
+            self.assertLess(new["instructions_to_progress"], old["instructions_to_progress"])
+            del old["instructions_to_progress"]
+            self.assertFalse(trainer.better([new], [old]))
+
     def test_training_pairs_equal_worker_requests_and_confirmation_draws_fresh_replies(self):
         calls = count(1)
 
