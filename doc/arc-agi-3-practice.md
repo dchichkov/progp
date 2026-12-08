@@ -31,6 +31,10 @@ Each discovery includes an executable `inspect` form for the first divergent dec
 
 Use `(inspect-training 508)` to read the source and recorded error for a previous practice inspection or probe. At the start of a round, each task can identify a recent failed experiment by proposal number. Source retrieval uses zero SDK calls.
 
+To see what a saved policy does from a verified public position, use `(probe-training "incumbent" "ar25" 0 (clear 3 99) (policy 2))`. The harness starts with empty memory, has up to two live moves, and can use its normal lookahead. It gets zero workers by default. `(policy 2 1)` permits one fresh Articoder worker within the round’s existing token allowance. A move number or a saved branch handle can also identify the starting position. Every SDK reset, including those for lookahead and independent verification, reproduces the recorded prefix first.
+
+For each newly discovered clear beyond the incumbent, `policy_finishes` checks the incumbent one move from the goal, then two, four, and so on within the probe allowance, stopping at the first failed finish. It reports the policy’s moves alongside the successful path’s moves. The worker-free results survive restarts. The training report counts this work under `policy_restart_sdk_calls`. The normal training, confirmation and held-out scores start from a new game.
+
 Use `(run-starts values)` to find consecutive bands in a row or changes in a sequence of measurements. It returns pairs of zero-based index and value. To compare exact pixels over many observations, pass their grids to `grid-bands`. For example, this measurement reads the same rectangle in every selected observation and shares identical rows across time.
 
 ```lisp

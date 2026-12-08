@@ -385,6 +385,24 @@ class PaletteSession:
         return self.view(self.session.step(move))
 
 
+class PracticePosition:
+    """Start every SDK session, including probes and verification, at a reproduced public position."""
+    def __init__(self, player, task, game_id, initial, prefix, usage):
+        self.player, self.task, self.game_id = player, task, game_id
+        self.initial, self.prefix, self.usage = initial, prefix, usage
+
+    def reset(self):
+        state = self.player.replay_session(self.task, self.game_id, self.initial, self.prefix, usage=self.usage)
+        if state is None:
+            raise ValueError("The practice position could not be reproduced.")
+        self.session, frame = state
+        return frame
+
+    def step(self, move):
+        self.usage["steps_after_restart"] += 1
+        return self.session.step(move)
+
+
 def memory_size(value, budget=32768, depth=16):
     if budget <= 0 or depth < 0:
         raise ValueError("Policy memory exceeds its data allowance")
@@ -1067,6 +1085,8 @@ class Trainer:
         self.color_checks = {}
         self.worker_limit_sdk = Counter()
         self.probe_progress_sdk = Counter()
+        self.restart_sdk = Counter()
+        self.finish_checks = {}
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
         self.suite = "arc-train/" + sha256(config.encode()).hexdigest()
@@ -1122,6 +1142,8 @@ class Trainer:
             db.execute("CREATE TABLE IF NOT EXISTS arc_probe_clears (game TEXT, seed INTEGER, game_id TEXT, "
                        "initial TEXT, level INTEGER, steps INTEGER, proposal INTEGER, branch INTEGER, "
                        "revision TEXT, trace TEXT NOT NULL, PRIMARY KEY(game,seed,game_id,initial,level))")
+            db.execute("CREATE TABLE IF NOT EXISTS arc_restart_trials (id INTEGER PRIMARY KEY, cache_key TEXT UNIQUE, "
+                       "revision TEXT, summary TEXT NOT NULL, receipt TEXT NOT NULL)")
 
     def _prior_training_levels(self, incumbent_id):
         """Latest verified practice score for matching layouts in each earlier deployment."""
@@ -1446,6 +1468,68 @@ class Trainer:
                 verified.append((branch, identity, level, route))
         return verified
 
+    def restart_policy(self, trial, prefix, moves, workers=0):
+        limit = min(self.player.probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT, self.player.steps - len(prefix))
+        if type(moves) is not int or not 1 <= moves <= limit:
+            raise ValueError("Choose a positive restart length within the probe and remaining episode move allowances.")
+        if type(workers) is not int or not 0 <= workers <= self.player.worker_limit:
+            raise ValueError("Choose a worker count within the episode allowance.")
+        if workers and self.player.worker is None:
+            raise ValueError("This training run has no model worker provider.")
+        task, game_id, initial = tuple(trial["task"]), trial["game_id"], trial["initial"]
+        moves_and_frames = [[e["move"], e["frame"]] for e in prefix]
+        case_id = fingerprint(["policy-restart/v1", self.suite, trial["revision"], task, game_id, initial,
+                               moves_and_frames, moves, workers])
+        if not workers:
+            cached = self.db.execute("SELECT summary FROM arc_restart_trials WHERE cache_key=?", (case_id,)).fetchone()
+            if cached:
+                return json.loads(cached[0])
+
+        def worlds(task):
+            return PracticePosition(self.player, task, game_id, initial, prefix, self.restart_sdk)
+
+        player = Player(worlds, moves, self.player.worker if workers else None, workers,
+                        self.player.probe_limit, self.player.fuel)
+        policy = self.recent_revision(trial["revision"])
+        before = self.restart_sdk.copy()
+        outcome = player.trial(policy, task)
+        summary = {"start": len(prefix), "move_limit": moves, "worker_limit": workers, "memory": "empty",
+                   "initial_levels": outcome["observations"]["initial"]["levels"], "levels": outcome["levels"],
+                   "verified": outcome["verified"], "moves": [e["move"] for e in outcome["trace"]],
+                   "worker_count": len(outcome["workers"])}
+        if outcome["error"]:
+            summary["error"] = outcome["error"]
+        receipt = outcome | {"original_initial": initial, "prefix_sha256": fingerprint(moves_and_frames),
+                             "restart_sdk_calls": dict(self.restart_sdk - before)}
+        cache_key = case_id if not workers and outcome["verified"] else None
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO arc_restart_trials(cache_key,revision,summary,receipt) VALUES (?,?,?,?)",
+                            (cache_key, trial["revision"], json.dumps(summary, separators=(",", ":")),
+                             json.dumps(receipt, separators=(",", ":"))))
+        return summary
+
+    def check_clear_finish(self, trial, clear):
+        limit = min(self.player.probe_limit, clear["action_number"], TRAINING_ANALYSIS_FRAME_LIMIT)
+        if not limit:
+            return []
+        row = self.db.execute("SELECT trace FROM arc_probe_clears WHERE game=? AND seed=? AND game_id=? "
+                              "AND initial=? AND level=?", (*trial["task"], trial["game_id"], trial["initial"],
+                                                            clear["level"])).fetchone()
+        path = json.loads(row[0])
+        tests = []
+        depth = 1
+        while depth <= limit:
+            try:
+                result = self.restart_policy(trial, path[:-depth], depth)
+            except (ValueError, RuntimeError, IndexError) as error:
+                tests.append({"start": len(path) - depth, "unavailable": str(error)})
+                break
+            tests.append(result | {"path_moves": [e["move"] for e in path[-depth:]]})
+            if not result["verified"] or result["levels"] < clear["level"]:
+                break
+            depth *= 2
+        return tests
+
     def inspect_training(self, form, recordings, usage=None, branches=None, discoveries=None):
         probing = bool(form) and form[0] == Symbol("probe-training")
         arities = (6, 7) if probing else (5, 6)
@@ -1481,6 +1565,9 @@ class Trainer:
             if row[0] != trial["revision"]:
                 clear_info["position_source_revision"] = row[0]
             trial = trial | {"trace": json.loads(row[1])}
+            if (by_source and probing and isinstance(form[5], Expression) and form[5]
+                    and form[5][0] == Symbol("policy")):
+                trial = trial | {"revision": str(revision)}
         if probing:
             results = self.probe_training(trial, requested, form[5], form[6] if len(form) == 7 else None,
                                           usage, branches, discoveries)
@@ -1594,6 +1681,12 @@ class Trainer:
         if source_revision != trial["revision"]:
             info["position_source_revision"] = source_revision
         limit = min(self.player.probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)
+        if isinstance(paths, Expression) and paths and paths[0] == Symbol("policy"):
+            if (measurement is not None or len(paths) not in (2, 3)
+                    or not all(isinstance(n, Integer) for n in paths[1:])):
+                raise ValueError("Use (policy moves) or (policy moves workers) to run the listed policy from this position.")
+            restarted = self.restart_policy(trial, trace, *map(int, paths[1:]))
+            return [info | {"policy_restart": restarted}]
         if isinstance(paths, Expression) and paths and paths[0] == Symbol("defprog"):
             if measurement is not None:
                 raise ValueError("Return the measurement directly from the training probe program.")
@@ -1766,6 +1859,11 @@ class Trainer:
                     self.score_saved_probe_paths(trial)
                 discovery = self.better_probe_clear(trial)
                 if discovery:
+                    key = (trial["revision"], task, trial["game_id"], trial["initial"], discovery["proposal"],
+                           discovery["branch"], discovery["level"])
+                    if key not in self.finish_checks:
+                        self.finish_checks[key] = self.check_clear_finish(trial, discovery)
+                    discovery["policy_finishes"] = self.finish_checks[key]
                     trial = trial | {"verified_probe_clear": discovery}
                 identity = (task, trial["game_id"], trial["initial"])
                 levels = [scores.get(identity) for scores in past]
@@ -1901,6 +1999,8 @@ class Trainer:
             stopped = None
             before_inspection = self.inspection_sdk.copy()
             before_probe_progress = self.probe_progress_sdk.copy()
+            before_restart = self.restart_sdk.copy()
+            self.finish_checks.clear()
             before_palette = self.palette_sdk.copy()
             before_color_check = self.color_check_sdk.copy()
             self.color_checks = {}
@@ -1920,6 +2020,7 @@ class Trainer:
             report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
             report["inspection_sdk"] = dict(self.inspection_sdk - before_inspection)
             report["probe_progress_sdk_calls"] = dict(self.probe_progress_sdk - before_probe_progress)
+            report["policy_restart_sdk_calls"] = dict(self.restart_sdk - before_restart)
             report["palette_sdk_calls"] = dict(self.palette_sdk - before_palette)
             if self.color_check_steps:
                 report["color_check_sdk_calls"] = dict(self.color_check_sdk - before_color_check)
@@ -2048,6 +2149,11 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'and next_move chosen from it, or None at the end of the path. Use (clear level [action-numbers]) in place of action-number; '
             'probe alternatives from (clear level action-number). Infer the decisions from visible changes and '
             'test a reusable rule in the policy. '
+            'policy_finishes runs your incumbent with fresh memory and zero workers from verified positions just '
+            'before the clear. It starts one move back and doubles the distance until the first failed finish. '
+            'Compare its moves with path_moves. To test any listed policy from a recorded position, pass '
+            '(policy moves) or (policy moves workers) instead of paths in probe-training. Set workers only when '
+            'you need live delegation; the same round token allowance applies. '
             'For adaptive branching in one request, replace paths with (defprog experiment [root] ...). '
             'The root has node 0 and a public view. (try-move parent-node move) returns a fresh node and view. '
             'Compare siblings, then extend the most promising node using what you observed. Use map-checked '

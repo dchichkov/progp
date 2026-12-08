@@ -51,6 +51,38 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_policy_restart_uses_fresh_requested_workers_and_caches_verified_worker_free_runs(self):
+        calls = []
+        def worker(view, role, objective, evidence):
+            calls.append(role)
+            return {"source": ADAPTIVE.replace("arc-policy", "arc-worker")}
+        with closing(open_store(":memory:")) as db:
+            player = Player(worlds, 4, worker, 2, 2)
+            trainer = Trainer(db, player, [("seen", 0)], [], None)
+            base = trainer.bootstrap()
+            policy = trainer.space.commit('''(defprog arc-policy [view memory]
+                (let [w (get (delegate [["choice" "read the mark" []]]) 0)]
+                  (if w (try-worker w view memory) [[6 0 0] memory])))''', base)
+            trial, = trainer.evaluate(base, [("seen", 0)], "training")
+            trial = trial | {"revision": policy.id}
+            recorded = {(policy.id, ("seen", 0)): trial}
+            def restart(plan):
+                action = read_form(f'(probe-training "{policy.id}" "seen" 0 0 {plan})')
+                return trainer.inspect_training(action, recorded)[0]["policy_restart"]
+            self.assertEqual(restart('(policy 1)')["levels"], 0)
+            used = trainer.restart_sdk.copy()
+            self.assertEqual(restart('(policy 1 0)')["levels"], 0)
+            self.assertEqual(used, trainer.restart_sdk)
+            calls.clear()
+            for _ in range(2):
+                live = restart('(policy 1 1)')
+                self.assertEqual((live["levels"], live["worker_count"], live["verified"]), (1, 1, True))
+            self.assertEqual(calls, ["choice", "choice"])
+            self.assertEqual(db.execute("SELECT count(*),count(cache_key) FROM arc_restart_trials").fetchone(), (3, 1))
+            for plan in ('(policy 3)', '(policy 1 3)', '(policy 1 -1)'):
+                with self.assertRaises(ValueError):
+                    restart(plan)
+
     def test_multiple_grid_measurements_preserve_every_clipped_pixel(self):
         first = [[0, 3], [1, 10, 15], [2, 10, 15], [2], [1, 15]]
         second = [[], [4, 15], [6, 10, 15]]
@@ -117,6 +149,10 @@ class ArcSelfPlayTests(TestCase):
             restarted = Trainer(db, player, [task], [], propose)
             report = restarted.run(1)
             self.assertEqual(report["active_revision"], active.id)
+            finishes = captured[0].pop("policy_finishes")
+            self.assertEqual(finishes, [{"start": 1, "move_limit": 1, "worker_limit": 0, "memory": "empty",
+                                         "initial_levels": 0, "levels": 0, "verified": True, "moves": [[2]],
+                                         "worker_count": 0, "path_moves": [[1]]}])
             self.assertEqual(captured, [{"level": 1, "action_number": 2, "proposal": 9, "branch": 0,
                                          "source_revision": active.id, "inspect": '(inspect-training "incumbent" "seen" 0 (clear 1 [0 1 2]))',
                                          "first_difference": {
@@ -135,6 +171,12 @@ class ArcSelfPlayTests(TestCase):
                 restarted.inspect_training(read_form(captured[0]["inspect"].replace("incumbent", "unrelated")), recorded)
             alternative, = restarted.inspect_training(read_form(path + '(clear 1 1) [[[2]]])'), recorded)
             self.assertEqual(alternative["result"][0]["levels"], 0)
+            first_usage = restarted.restart_sdk.copy()
+            rerun, = restarted.inspect_training(read_form(path + '(clear 1 1) (policy 1))'), recorded)
+            self.assertEqual(rerun["policy_restart"]["moves"], [[2]])
+            self.assertEqual(restarted.restart_sdk, first_usage)
+            self.assertEqual(report["rounds"][0]["policy_restart_sdk_calls"], {"resets": 2, "replay_steps": 2,
+                                                                                "steps_after_restart": 2})
             for changed in ({"game_id": "other"}, {"initial": "other"}, {"task": ("seen", 1)}, {"levels": 1}):
                 self.assertIsNone(restarted.better_probe_clear(trial | changed))
             self.assertTrue(all(json.loads(raw)["levels"] == 0 for raw, in db.execute("SELECT receipt FROM arc_trials")))
