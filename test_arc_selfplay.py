@@ -120,7 +120,8 @@ class ArcSelfPlayTests(TestCase):
 
     def test_extended_inspections_can_recover_exact_incumbent_bindings_and_full_source(self):
         padding = "x" * 9000
-        policy = f'(defprog arc-policy [view memory] (let [padding "{padding}" action [6 1 0]] [action memory]))'
+        bindings = " ".join(f"b{i} {i}" for i in range(10))
+        policy = f'(defprog arc-policy [view memory] (let [{bindings} padding "{padding}" action [6 1 0]] [action memory]))'
         with closing(open_store(":memory:")) as db:
             calls = count()
             def propose(incumbent, evidence, history, previous):
@@ -132,9 +133,14 @@ class ArcSelfPlayTests(TestCase):
                     case 2:
                         self.assertIn("padding action", context)
                         self.assertNotIn(padding, context)
-                        return '(inspect-training "incumbent" ["action"])'
+                        selected = ["action", *(f"b{i}" for i in range(10)), "action", "missing"]
+                        return '(inspect-training "incumbent" [' + ' '.join(map(json.dumps, selected)) + '])'
                     case 3:
                         self.assertIn("action [6 1 0]", context)
+                        self.assertEqual(context.count("\naction [6 1 0]"), 1)
+                        for i in range(10):
+                            self.assertIn(f"\nb{i} {i}", context)
+                        self.assertIn('Unknown outer binding names: ["missing"]', context)
                         self.assertNotIn(padding, context)
                         return f'(inspect-training "{incumbent.id}")'
                     case _:

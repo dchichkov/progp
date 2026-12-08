@@ -524,15 +524,23 @@ def incumbent_context(incumbent, previous):
         return full
     bindings = outer_policy_bindings(incumbent)
     if not bindings:
+        if selected:
+            return full + "\nUnknown outer binding names: " + json.dumps(selected, ensure_ascii=False)
         return full
     names = " ".join(name for name, _ in bindings)
     index = (f"Incumbent {incumbent.id} outer let bindings in source order:\n{names}\n"
              'Read the complete source with (inspect-training "incumbent") or request exact binding '
              'expressions with (inspect-training "incumbent" ["name" ...]).')
     if selected:
+        known = {name for name, _ in bindings}
+        missing = [name for name in selected if name not in known]
+        requested = set(selected)
         for name, value in bindings:
-            if name in selected:
+            if name in requested:
                 index += "\n" + name + " " + hy.repr(value).removeprefix("'")
+        if missing:
+            message = "\nUnknown outer binding names: " + json.dumps(missing, ensure_ascii=False)
+            return min((index, full), key=len) + message
     return index if len(index) < len(full) else full
 
 
@@ -1719,10 +1727,8 @@ class Trainer:
                     incumbent_bindings = []
                     if len(form) == 3:
                         chosen = form[2]
-                        names = {name for name, _ in outer_policy_bindings(incumbent)}
-                        if (not isinstance(chosen, List) or not 1 <= len(chosen) <= 8
-                                or not all(isinstance(name, String) and str(name) in names for name in chosen)):
-                            raise ValueError("Choose one to eight listed incumbent binding names.")
+                        if not isinstance(chosen, List) or not chosen or not all(isinstance(name, String) for name in chosen):
+                            raise ValueError("Supply a nonempty vector of incumbent binding names as strings.")
                         incumbent_bindings = list(dict.fromkeys(map(str, chosen)))
                 elif isinstance(form, Expression) and len(form) == 2 and form[0] == Symbol("inspect-training"):
                     if isinstance(form[1], Integer) and 0 < form[1] < 2**63:
