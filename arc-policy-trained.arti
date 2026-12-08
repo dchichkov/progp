@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 06d64e16da9d2fc394f215a78f3385c3fb97859e93f08d0a8ec39098ee809246
+;; Stored revision f7c96590696ecac5298ec1901db32ac3007059d5d99cbde6b6fab8101b852562
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -687,13 +687,7 @@
                                                              (<= (len marks) 256)
                                                              (<= (len ink2) 160)])
                                                           (let [solid
-                                                                  (fn
-								    [x y c]
-                                                                    (all
-								      [(= (at x y) c)
-								       (= (at (+ x 1) y) c)
-								       (= (at x (+ y 1)) c)
-								       (= (at (+ x 1) (+ y 1)) c)]))
+                                                                  (fn [x y c] (= (region g x y 2 2) [c c c c]))
                                                                 tiles
 								  (map
 								    (fn [p] [(get p 0) (+ (get p 1) 2)])
