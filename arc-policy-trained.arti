@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 023e633368bc866c8f7b11c251dddc8c874b4591934a02dd09c680568a69a505
+;; Stored revision 16c9c6f2face7bef47de25df5f91f8fc400a96469e197c5659f7028cbb08d821
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -229,7 +229,7 @@
                                                                          (fn
                                                                            [i]
                                                                            (let [x (tx i)
-                                                                                 y (ty i)]
+									         y (ty i)]
                                                                              (if
                                                                                (= i start)
                                                                                True
@@ -243,27 +243,27 @@
 											 (let [c (get tile j)]
 											   (if (contains [0 1 3] c) True
 								                             (let [b (+ y (// j 5))]
-                                                                                               (if (contains [4 11] c) (<= sy b)
+											       (if (contains [4 11] c) (<= sy b)
 												 (if (contains [5 9] c)
 												   (let [a (+ x (% j 5))]
 												     (all [(>= a (- ex 2)) (<= a (+ ex 6)) (>= b (- ey 2)) (<= b (+ ey 6))]))
 												   False)))))) (range 25)))))
                                                                                  False))))
                                                                          ids) ns (map
-                                                                                         (fn
-                                                                                           [i]
-                                                                                           (if
-                                                                                             (get open i)
-                                                                                             (filter
-                                                                                               (fn
+											 (fn
+											   [i]
+											   (if
+											     (get open i)
+											     (filter
+											       (fn
 												 [j]
 												 (if
 												   (all [(>= j 0) (< j (len ids))])
 												   (if (<= (abs (- (% i nx) (% j nx))) 1) (get open j) False)
 												   False))
-                                                                                               [(- i nx) (+ i nx) (- i 1) (+ i 1)])
-                                                                                             []))
-                                                                                         ids)
+											       [(- i nx) (+ i nx) (- i 1) (+ i 1)])
+											     []))
+											 ids)
                       ds (map (fn [d] (if (< d 0) 999 (if (> d 24) 999 d))) (distances-to ns [end]))]
                   (if (contains ids start) (if (< (get ds start) 999) [ox oy nx ds] []) []))
                 []))
@@ -400,28 +400,54 @@
                                   (if (= xdelta 0) [] (if (> (abs xdelta) (* 2 (abs xgap))) [] side))
                                   side)
                                 []))]
-                        (if (= (extent u) (extent v))
-                          (if run run
-                            (let [choices (filter (fn [m] (contains acts (get m 0))) [[5] [7] [1] [2] [3] [4]])
-                                  metric (fn [q] (+ (abs (xm q)) (* 2 (abs (ym q)))))
-                                  base (metric u)
-                                  tests (if (if fresh False (if (= idle 0) (>= budget (len choices)) False))
-                                          (sort (map-checked
-                                            (fn [i]
-                                              (let [r (probe [(get choices i)])]
-                                                (if r
-                                                  (let [nv (get r 0)]
-                                                    (if (advanced nv) [-100 i]
-                                                      (if (= (get nv "state") "GAME_OVER") [999 i]
-                                                        (let [ps (piece (get nv "grid") 4)]
-                                                          (if (>= (len ps) 18)
-                                                            (let [q (box ps)] (if (= (extent q) (extent v)) [(metric q) i] [999 i]))
-                                                            [999 i])))))
-                                                  [999 i])))
-                                            (range (len choices))))
-                                          [])]
-                              (if tests (let [best-test (get tests 0)] (if (< (get best-test 0) base) (get choices (get best-test 1)) [])) [])))
-                          []))
+			(let [linked (piece g 5)
+			      linked-box (if linked (box linked) [])
+			      coupled (if linked-box
+					(all [(>= (len linked) 18) (= (get linked-box 1) (get u 1)) (= (get linked-box 3) (get u 3))])
+					False)
+			      holes (if coupled
+				      (in-region (points g 0) (get linked-box 0) (get linked-box 1) (+ 1 (- (get linked-box 2) (get linked-box 0))) (+ 1 (extent linked-box)))
+				      [])
+			      rail-hole (if coupled (= (at (+ 1 (get rail 0)) 1) 0) False)]
+			  (if (if coupled (all [(> ygap 0) (<= (abs xgap) 2) (< idle 2)]) False)
+			    (if holes [2] (if rail-hole [5] (if (= (extent u) (extent v)) (if run run (let [choices (filter (fn [m] (contains acts (get m 0))) [[5] [7] [1] [2] [3] [4]])
+													    metric (fn [q] (+ (abs (xm q)) (* 2 (abs (ym q)))))
+													    base (metric u)
+													    tests (if (if fresh False (if (= idle 0) (>= budget (len choices)) False))
+														    (sort (map-checked
+														      (fn [i]
+															(let [r (probe [(get choices i)])]
+															  (if r
+															    (let [nv (get r 0)]
+															      (if (advanced nv) [-100 i]
+																(if (= (get nv "state") "GAME_OVER") [999 i]
+																  (let [ps (piece (get nv "grid") 4)]
+																    (if (>= (len ps) 18)
+																      (let [q (box ps)] (if (= (extent q) (extent v)) [(metric q) i] [999 i]))
+																      [999 i])))))
+															    [999 i])))
+														      (range (len choices))))
+														    [])]
+													(if tests (let [best-test (get tests 0)] (if (< (get best-test 0) base) (get choices (get best-test 1)) [])) []))) [])))
+			    (if (= (extent u) (extent v)) (if run run (let [choices (filter (fn [m] (contains acts (get m 0))) [[5] [7] [1] [2] [3] [4]])
+									    metric (fn [q] (+ (abs (xm q)) (* 2 (abs (ym q)))))
+									    base (metric u)
+									    tests (if (if fresh False (if (= idle 0) (>= budget (len choices)) False))
+										    (sort (map-checked
+										      (fn [i]
+											(let [r (probe [(get choices i)])]
+											  (if r
+											    (let [nv (get r 0)]
+											      (if (advanced nv) [-100 i]
+												(if (= (get nv "state") "GAME_OVER") [999 i]
+												  (let [ps (piece (get nv "grid") 4)]
+												    (if (>= (len ps) 18)
+												      (let [q (box ps)] (if (= (extent q) (extent v)) [(metric q) i] [999 i]))
+												      [999 i])))))
+											    [999 i])))
+										      (range (len choices))))
+										    [])]
+									(if tests (let [best-test (get tests 0)] (if (< (get best-test 0) base) (get choices (get best-test 1)) [])) []))) []))))
                       []))
                   [])]
             (if steer steer
