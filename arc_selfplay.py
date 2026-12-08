@@ -563,6 +563,8 @@ class Trainer:
         self.confirmation = confirmation
         self.propose = propose
         self.space = Space(db, policy_capabilities())
+        # Retries frequently inspect the same recent, immutable challenger revisions.
+        self.recent_revision = lru_cache(maxsize=4)(self.space.load)
         self.better = program("arc-better")
         draft = program("arc-propose", {"need": need, "better?": self.better})
         self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft}, fuel=EVOLVE_FUEL)
@@ -715,7 +717,7 @@ class Trainer:
         ):
             trial = json.loads(receipt)
             if revision not in history:
-                source = self.space.load(revision).source
+                source = self.recent_revision(revision).source
                 source = source[:12000] if history else source
                 proposal = self.db.execute(
                     "SELECT source FROM arc_proposals WHERE incumbent=? AND revision=? "
@@ -1017,13 +1019,11 @@ def evaluate_saved(path, player, revisions, seeds):
         if any(revision not in lineage for revision in selected):
             raise ValueError("Validation accepts revisions from the active player's lineage")
         games = [(game, seed) for game in VALIDATION for seed in seeds]
-        return {
-            "validation_games": list(VALIDATION),
-            "revisions": [{
-                "revision": revision,
-                "trials": [player.trial(space.load(revision), task) for task in games],
-            } for revision in selected],
-        }
+        reports = []
+        for revision in selected:
+            pinned = space.load(revision)
+            reports.append({"revision": revision, "trials": [player.trial(pinned, task) for task in games]})
+        return {"validation_games": list(VALIDATION), "revisions": reports}
 
 
 def argument_parser():
