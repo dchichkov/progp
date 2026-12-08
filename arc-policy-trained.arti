@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 95ea275e8026cd48d6c42b659968af92ed7e233719372b7411b6d635533acfd1
+;; Stored revision 3eed6cffd0856fd019ac072207aa760eb5470514789eb7cd5967aa383825a143
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -1278,13 +1278,9 @@
         best (if order (get order 0) [100 0 0])
         instant (< (get best 0) 0)
         wm
-          (put
-            (put
-              (put (put (put memory "last_move" last) "idle" idle) "trials" trials)
-              "live_changes"
-              (brief prev g))
-            "grid"
-            prev)
+          (if (if need (if instant False (if fresh True ask)) False)
+            (put (put (put (put (put memory "last_move" last) "idle" idle) "trials" trials) "live_changes" (brief prev g)) "grid" prev)
+            memory)
         cached
           (if
             (all [fresh need (not instant) (not edge) (> (fuel-left) 550000)])
