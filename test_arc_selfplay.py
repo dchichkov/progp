@@ -222,6 +222,9 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(report["model_budget"]["input"]["tokens-charged"], 26000)
             self.assertEqual(report["model_budget"]["output"]["tokens-charged"], 2500)
             self.assertEqual(report["model_usage"]["arc-trainer"]["calls"], 1)
+            self.assertGreater(report["elapsed_seconds"], 0)
+            self.assertGreaterEqual(report["evolution_effects"]["propose"], 1)
+            self.assertEqual(report["policy_effects"]["step"], report["trial_sdk_calls"]["live_steps"])
 
     def test_proposal_timeout_consumes_an_attempt_and_retries_in_the_same_round(self):
         budget = ArcModelBudget(100_000, 12_000)
@@ -799,6 +802,8 @@ class ArcSelfPlayTests(TestCase):
                                  {"live_resets": 1, "live_steps": 1, "probe_resets": 1, "probe_replay_steps": 0,
                                   "probe_steps": 1, "verification_resets": 1, "verification_steps": 1})
                 self.assertEqual(len(sessions), 3)
+                self.assertEqual(receipt["policy_effects"], {"delegate": 2, "remember-skill": 1,
+                                                           "skill": 1, "probe": 1, "step": 1})
                 self.assertCountEqual([assignment[1:] for assignment in assignments], [
                     ("marker", "Read the marker", []), ("backup", long_task, []),
                     ("pixel", "Locate the exact pixel", []),

@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 import sys
 from threading import Lock
+from time import monotonic
 
 import hy
 from hy.models import Expression, Integer, Keyword, List, String, Symbol
@@ -468,6 +469,7 @@ class Player:
         probe_sdk_calls = 0
         probe_resets = 0
         live_steps = 0
+        effects = Counter()
         skills = {}
 
         def policy_view():
@@ -590,6 +592,7 @@ class Player:
         def advance(pending):
             nonlocal frame, fuel_remaining, peak_decision, live_steps
             request = pending.request
+            effects[request.name] += 1
             if request.name == "delegate":
                 return pending.resume(delegate(*request.args))
             if request.name == "try-worker":
@@ -634,6 +637,7 @@ class Player:
             "state": frame["state"], "levels": levels, "total": frame["total"],
             "steps": len(trace), "progress_steps": progress, "initial": initial, "trace": trace,
             "verified": verified, "error": error, "workers": worker_calls, "worker_limit": self.worker_limit,
+            "policy_effects": dict(effects),
             "instructions_to_progress": sum(event["fuel"] for event in trace[:clear_step]) if clear_step else None,
             "probe_steps": probe_steps, "probe_sdk_calls": probe_sdk_calls,
             "sdk_calls": {"live_resets": 1, "live_steps": live_steps, "probe_resets": probe_resets,
@@ -690,6 +694,8 @@ class Trainer:
         self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft}, fuel=EVOLVE_FUEL)
         self.trials = 0
         self.trial_sdk_calls = Counter()
+        self.policy_effects = Counter()
+        self.evolution_effects = Counter()
         self.inspection_sdk = Counter()
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
@@ -733,6 +739,7 @@ class Trainer:
                 )
             self.trials += 1
             self.trial_sdk_calls.update(trial["sdk_calls"])
+            self.policy_effects.update(trial["policy_effects"])
             trials.append(trial)
         return trials
 
@@ -872,6 +879,7 @@ class Trainer:
 
     def effect(self, pending, comparison=None, evaluated=None):
         request = pending.request
+        self.evolution_effects[request.name] += 1
         if request.name == "evaluate":
             revision, tasks, stage = request.args
             trials = self.evaluate(revision, tasks, stage, comparison)
@@ -1034,6 +1042,9 @@ class Trainer:
             stopped = None
             before_inspection = self.inspection_sdk.copy()
             before_trials = self.trial_sdk_calls.copy()
+            before_policy = self.policy_effects.copy()
+            before_evolution = self.evolution_effects.copy()
+            started = monotonic()
             try:
                 comparison = {}
                 evaluated = {}
@@ -1045,6 +1056,9 @@ class Trainer:
             report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
             report["inspection_sdk"] = dict(self.inspection_sdk - before_inspection)
             report["trial_sdk_calls"] = dict(self.trial_sdk_calls - before_trials)
+            report["policy_effects"] = dict(self.policy_effects - before_policy)
+            report["evolution_effects"] = dict(self.evolution_effects - before_evolution)
+            report["elapsed_seconds"] = monotonic() - started
             if budget is not None:
                 report["model_budget"] = budget.report()
                 report["model_usage"] = budget.usage_by_actor()
@@ -1212,6 +1226,7 @@ def live_worker(budget):
 
 
 def evaluate_saved(path, player, revisions, seeds):
+    started = monotonic()
     uri = (path / STORE).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         space = Space(db, policy_capabilities())
@@ -1225,13 +1240,16 @@ def evaluate_saved(path, player, revisions, seeds):
         games = [(game, seed) for game in VALIDATION for seed in seeds]
         reports = []
         sdk_calls = Counter()
+        effects = Counter()
         for revision in selected:
             pinned = space.load(revision)
             trials = [player.trial(pinned, task) for task in games]
             for trial in trials:
                 sdk_calls.update(trial["sdk_calls"])
+                effects.update(trial["policy_effects"])
             reports.append({"revision": revision, "trials": trials})
-        return {"validation_games": list(VALIDATION), "revisions": reports, "trial_sdk_calls": dict(sdk_calls)}
+        return {"validation_games": list(VALIDATION), "revisions": reports, "trial_sdk_calls": dict(sdk_calls),
+                "policy_effects": dict(effects), "elapsed_seconds": monotonic() - started}
 
 
 def argument_parser():
