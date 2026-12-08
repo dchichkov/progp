@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision fbf8f9831876716d936be0a14ce14572c0e285dd3bb5a3c616ef3a12716a7deb
+;; Stored revision 59e6be664a8b93148081ec97437b7090ddd3392cf000b719b89fa82985a9e383
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -352,7 +352,7 @@
                 steer
                 (if (all [axes click (contains acts 5) (>= w 12) (>= h 12) (> (fuel-left) 160000)])
                   (let [rail (filter (fn [x] (all [(= (at x 0) 10) (= (at x 2) 10) (= (at x (- h 2)) 10)])) (range 1 (- w 1)))
-                        piece (fn [gg c] (let [ps (points gg c)] (if (<= (len ps) (+ 180 h)) (filter (fn [p] (all [(< (get p 0) (- w 1)) (< (get p 1) (- h 1))])) ps) [])))
+                        piece (fn [gg c] (let [ps (points gg c)] (if (<= (len ps) (+ 180 h)) (in-region ps 0 0 (- w 1) (- h 1)) [])))
                         a (if (>= (len rail) 2) (piece g 4) [])
                         b (if (>= (len a) 18) (piece g 11) [])]
                     (if (all [(>= (len b) 18) (<= (len b) 180)])
@@ -433,7 +433,7 @@
                     rail (if (>= (len band) (// w 2))
                            (let [bb (box band)] (all [(>= (- (get bb 2) (get bb 0)) (// w 2)) (<= (- (get bb 3) (get bb 1)) 5)]))
                            False)
-                    piece (fn [gg c] (let [ps (points gg c)] (if (<= (len ps) 350) (filter (fn [p] (all [(< (get p 0) (- w 1)) (< (get p 1) (- h 1))])) ps) [])))
+                    piece (fn [gg c] (let [ps (points gg c)] (if (<= (len ps) 350) (in-region ps 0 0 (- w 1) (- h 1)) [])))
                     src (if rail (piece g 4) [])
                     ink (if rail (piece g 11) [])
                     slide (if (all [(>= (len src) 18) (>= (len ink) (len src))])
