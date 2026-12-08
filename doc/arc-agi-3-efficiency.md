@@ -1,8 +1,8 @@
 # ARC efficiency experiment
 
-## Results through training round 35
+## Results through training round 37
 
-Articoder promoted seventeen revisions. The latest, `fbf8f983`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 36 held-out game trials passed independent replay.
+Articoder promoted nineteen revisions. The latest, `b1dd6c8e`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 40 held-out game trials passed independent replay.
 
 In round 11, Articoder revised the maze tile classifier. On `ls20` it reached the same confirmed level on move 13 using 390,710 instructions, down from 433,397. In round 12 it used `in-region` to detect changes in the playfield. Its five confirmation games used 5,307,620 instructions in total through their respective last clears, compared with 5,314,278 for the parent.
 
@@ -32,9 +32,17 @@ On 110 historical practice and confirmation worker requests, sharing repeated gr
 
 In round 35 the trainer tried three times to retrieve a prior six-outcome probe saved with a training note. Only measured notes retained the result at that point. Replaying its exact request in an isolated store took four SDK resets, 396 prefix steps and six branch steps, and reproduced the original trainer-visible outcomes. New notes keep these raw outcomes too. Reading them back used zero SDK or model calls.
 
+Round 36 was the first to receive actual binding-level fuel costs. Articoder replaced two per-pixel Lisp filters in the `ar25` alignment calculation with the existing `in-region` operation. It confirmed the second clear in 30 moves using 248,553 instructions, down 49.6% from 492,843. Across six alternating replays per policy, median CPU through that clear fell from 0.244 to 0.177 seconds. On the full 256-move confirmation episode, the new policy spent 4,113,965 checked instructions and the parent spent 6,874,313. Neither hired a worker.
+
+Round 37 combined selected policy source with a practice experiment in eleven requests. Its confirmed `ft09` edit rejected nonmatching clue pixels earlier inside `direct`. It won all six levels in 75 moves using 3,378,331 instructions, down 4.9% from 3,551,899. Median CPU over six alternating replays per policy fell from 0.968 to 0.919 seconds. The other four confirmation games retained their levels, move costs and instruction counts.
+
+An offline trial shortened the `ar25` practice probe’s 101-move route to the third clear to 79 moves by removing groups of actions and verifying that the level still cleared. The first 31 moves were fixed. This took 249 SDK resets, 8,079 prefix and verification steps and 12,680 trial steps. It establishes a shorter public route. The deployed policy still cleared two levels.
+
+Replaying the round 8 `vc33` edit from four practice positions and the round 25 `ar25` edit from four more showed how a local policy-edit trial can distinguish candidates. Within twelve moves, the edited harness reached one more level than its parent at seven of those eight positions. All runs started with empty memory and zero workers. Submitting the exact `vc33` child from its saved local trial then reproduced its five-game training and confirmation promotion in an isolated store. All 20 official-SDK trials verified.
+
 ### Training costs by round
 
-Through round 35, training charged 26,747,968 input tokens and 482,037 output tokens across 668 trainer calls and 440 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
+Through round 37, training charged 28,693,579 input tokens and 515,219 output tokens across 726 trainer calls and 465 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
 
 | Round | Trainer calls | Worker calls | Input tokens | Output tokens | Trials | Trial SDK steps | Promoted levels in confirmation |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -73,10 +81,12 @@ Through round 35, training charged 26,747,968 input tokens and 482,037 output to
 | 33 | 30 | 13 | 989,223 | 14,476 | 25 | 6,777 | 12/37 |
 | 34 | 29 | 14 | 964,018 | 13,392 | 25 | 7,208 | 12/37 |
 | 35 | 33 | 8 | 907,167 | 10,322 | 5 | 1,521 | — |
+| 36 | 29 | 11 | 991,663 | 15,060 | 20 | 5,412 | 12/37 |
+| 37 | 29 | 14 | 953,948 | 18,122 | 25 | 6,777 | 12/37 |
 
 Trial SDK steps include live moves, probe moves, replayed prefixes and independent verification. For rounds 1–7 the total combines recorded moves and probes with the replay lengths of verified episodes. From round 8 the runner counts the SDK operations directly. Training diagnostics and held-out evaluations have separate receipts. A dash indicates that the round retained its incumbent.
 
-The 1,108 model calls averaged 4.75 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
+The 1,191 model calls averaged 4.77 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
 
 Round 29 stopped when an external replay study held a database read lock during a trainer write. Its row comes from the model journal and five committed trial receipts. The trainer journal retained the final response, but the corresponding proposal and inspection did not commit. Training resumed from `c5d7ee82` with write-ahead logging.
 
