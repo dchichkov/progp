@@ -541,6 +541,8 @@ def training_evidence(rows, inspection_task=None):
             entry["prior_deployed_levels"] = row["prior_deployed_levels"]
         if "earlier_experiment_error" in row:
             entry["earlier_experiment_error"] = row["earlier_experiment_error"]
+        if "practice_color_check" in row:
+            entry["practice_color_check"] = row["practice_color_check"]
         worker_tokens = Counter()
         for worker in row["workers"]:
             usage = worker.get("usage") or {}
@@ -944,7 +946,9 @@ class Player:
 
 
 class Trainer:
-    def __init__(self, db, player, training, confirmation, propose):
+    def __init__(self, db, player, training, confirmation, propose, *, color_check_steps=0):
+        if type(color_check_steps) is not int or color_check_steps < 0:
+            raise ValueError("Practice color check steps must be a nonnegative integer")
         self.db = db
         self.player = player
         self.training = training
@@ -963,6 +967,9 @@ class Trainer:
         self.evolution_effects = Counter()
         self.inspection_sdk = Counter()
         self.palette_sdk = Counter()
+        self.color_check_steps = min(player.steps, color_check_steps)
+        self.color_check_sdk = Counter()
+        self.color_checks = {}
         self.worker_limit_sdk = Counter()
         config = json.dumps({"training": training, "confirmation": confirmation, "steps": player.steps,
                              "workers": player.worker_limit, "probe_steps": player.probe_limit, "fuel": player.fuel})
@@ -1009,6 +1016,10 @@ class Trainer:
                 "CREATE TABLE IF NOT EXISTS arc_palette_trials ("
                 "proposal INTEGER PRIMARY KEY REFERENCES arc_proposals(id), "
                 "palette TEXT NOT NULL, control TEXT NOT NULL, recolored TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS arc_color_checks (case_id TEXT PRIMARY KEY, revision TEXT NOT NULL, "
+                "summary TEXT NOT NULL, control TEXT NOT NULL, recolored TEXT NOT NULL)"
             )
 
     def _prior_training_levels(self, incumbent_id):
@@ -1141,6 +1152,10 @@ class Trainer:
         if not isinstance(workers, Integer) or not 0 <= workers <= self.player.worker_limit:
             raise ValueError(f"Choose zero to {self.player.worker_limit} workers per color comparison episode.")
         palette = list(map(int, colors))
+        return self.play_palette(recorded, palette, int(moves), int(workers), self.palette_sdk)
+
+    def play_palette(self, recorded, palette, moves, workers, usage):
+        task = tuple(recorded["task"])
         policy = self.recent_revision(recorded["revision"])
         replies = {}
         trials = []
@@ -1150,12 +1165,50 @@ class Trainer:
             player = Player(worlds, int(moves), self.player.worker, int(workers), self.player.probe_limit, self.player.fuel)
             trial = player.trial(policy, task, replies)
             trials.append(trial)
-            self.palette_sdk.update(trial["sdk_calls"])
+            usage.update(trial["sdk_calls"])
         summary = {"task": list(task), "revision": policy.id, "palette": palette,
                    "step_limit": int(moves), "worker_limit": int(workers)}
         for label, trial in zip(("control", "recolored"), trials):
             summary[label] = diagnostic_score(trial)
         return [summary], (palette, *trials)
+
+    def practice_color_check(self, trial):
+        if not trial["verified"]:
+            return None
+        populations = Counter()
+        initial = trial["observations"]["initial"]
+        for first, last, row in initial["grid_rows"]:
+            if len(row) != initial["width"] or any(digit not in "0123456789abcdef" for digit in row):
+                return None
+            for digit, pixels in Counter(row).items():
+                if digit != "0":
+                    populations[int(digit, 16)] += (last - first + 1) * pixels
+        colors = sorted(populations, key=lambda color: (-populations[color], color))[:2]
+        if len(colors) < 2:
+            return None
+        moves = self.color_check_steps
+        case_id = fingerprint(["common-color-swap/v1", self.suite, trial["revision"], trial["task"],
+                               trial["game_id"], trial["initial"], moves, colors])
+        cached = self.db.execute("SELECT summary FROM arc_color_checks WHERE case_id=?", (case_id,)).fetchone()
+        if cached:
+            return json.loads(cached[0])
+        palette = list(range(16))
+        a, b = colors
+        palette[a], palette[b] = b, a
+        summary = {"swapped_colors": colors, "move_limit": moves, "worker_limit": 0}
+        try:
+            _, (_, control, recolored) = self.play_palette(trial, palette, moves, 0, self.color_check_sdk)
+        except (RuntimeError, ValueError, IndexError) as error:
+            return summary | {"unavailable": str(error)}
+        for label, outcome in (("original", control), ("swapped", recolored)):
+            summary[label] = ({"levels": outcome["levels"], "moves": outcome["steps"],
+                               "last_clear": max(outcome["progress_steps"].values(), default=None)}
+                              if outcome["verified"] else {"unavailable": outcome["error"] or "Replay failed"})
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO arc_color_checks VALUES (?,?,?,?,?)",
+                            (case_id, trial["revision"], *(json.dumps(value, separators=(",", ":"))
+                                                         for value in (summary, control, recolored))))
+        return summary
 
     def is_active_policy(self, revision):
         return self.db.execute(
@@ -1473,14 +1526,20 @@ class Trainer:
                 context = (previous or {"source": None, "revision": None, "error": None}) | {"training_notes": findings}
             past = self.prior_training_levels(incumbent.id)
             earlier_errors = {} if previous else self.earlier_experiment_errors(baseline_by_task)
+            if not previous and self.color_check_steps:
+                self.color_checks = {task: check for task, trial in baseline_by_task.items()
+                                     if (check := self.practice_color_check(trial)) is not None}
             proposal_evidence = []
             for trial in evidence:
-                identity = (tuple(trial["task"]), trial["game_id"], trial["initial"])
+                task = tuple(trial["task"])
+                identity = (task, trial["game_id"], trial["initial"])
                 levels = [scores.get(identity) for scores in past]
                 if any(value is not None for value in levels):
                     trial = trial | {"prior_deployed_levels": levels}
-                if tuple(trial["task"]) in earlier_errors:
-                    trial = trial | {"earlier_experiment_error": earlier_errors[tuple(trial["task"])]}
+                if task in earlier_errors:
+                    trial = trial | {"earlier_experiment_error": earlier_errors[task]}
+                if task in self.color_checks:
+                    trial = trial | {"practice_color_check": self.color_checks[task]}
                 proposal_evidence.append(trial)
             source = self.propose(incumbent, proposal_evidence, list(history.values()), context)
         except SubscriptionTimeout as exc:
@@ -1592,6 +1651,8 @@ class Trainer:
             stopped = None
             before_inspection = self.inspection_sdk.copy()
             before_palette = self.palette_sdk.copy()
+            before_color_check = self.color_check_sdk.copy()
+            self.color_checks = {}
             before_worker_limit = self.worker_limit_sdk.copy()
             before_trials = self.trial_sdk_calls.copy()
             before_policy = self.policy_effects.copy()
@@ -1608,6 +1669,9 @@ class Trainer:
             report = {"round": index + 1, "initial_revision": previous, "active_revision": active.id, "stopped": stopped}
             report["inspection_sdk"] = dict(self.inspection_sdk - before_inspection)
             report["palette_sdk_calls"] = dict(self.palette_sdk - before_palette)
+            if self.color_check_steps:
+                report["color_check_sdk_calls"] = dict(self.color_check_sdk - before_color_check)
+                report["practice_color_checks"] = [{"task": list(task), **check} for task, check in self.color_checks.items()]
             report["worker_limit_sdk_calls"] = dict(self.worker_limit_sdk - before_worker_limit)
             report["trial_sdk_calls"] = dict(self.trial_sdk_calls - before_trials)
             report["policy_effects"] = dict(self.policy_effects - before_policy)
@@ -1736,6 +1800,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             '[16 colors] moves workers). Supply a permutation of 0..15. The original and recolored public frames '
             'use the same rules, layout and explicit per-episode move and worker limits. Zero workers isolates '
             'local policy logic. Both runs share the round model allowance. Their results are diagnostic. '
+            'practice_color_check compares a worker-free original with a swap of its two most common nonzero '
+            'initial colors at the same move limit. When clears fall, test a rule using shape, relative color '
+            'or response to an action. These matched practice trials are separate from promotion. '
             'Wrap any action as (with-training-note "topic" "finding" action) to send your next Articoder '
             'instance a finding, a hypothesis to test, or an experiment already tried. The latest note per topic '
             'survives rounds and restarts. The six most recently updated topics are shown with their incumbent. '
@@ -1857,6 +1924,8 @@ def argument_parser():
     commands = parser.add_subparsers(dest="command", required=True)
     train = commands.add_parser("train")
     train.add_argument("--rounds", type=int, default=1)
+    train.add_argument("--color-check-steps", type=int, default=128,
+                       help="moves per worker-free practice color check (default: 128, zero disables)")
     validate = commands.add_parser("validate")
     validate.add_argument("--revision", action="append", default=[])
     validate.add_argument("--seed", action="append", type=int)
@@ -1882,11 +1951,14 @@ def main():
         if args.command == "train":
             if args.rounds < 0:
                 parser.error("--rounds must be nonnegative")
+            if args.color_check_steps < 0:
+                parser.error("--color-check-steps must be nonnegative")
             args.state.mkdir(parents=True, exist_ok=True)
             propose = live_proposer(args.state / "activity.sqlite3", budget, args.workers, args.probe_steps) if args.rounds else None
             with closing(open_store(args.state / STORE)) as db:
                 trainer = Trainer(
                     db, player, [(game, 0) for game in TRAIN], [(game, 1) for game in TRAIN], propose,
+                    color_check_steps=args.color_check_steps,
                 )
                 result = trainer.run(args.rounds, budget)
         else:

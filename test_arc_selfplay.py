@@ -130,6 +130,45 @@ class ArcSelfPlayTests(TestCase):
             with self.assertRaisesRegex(ValueError, "recorded episode allowance"):
                 trainer.compare_workers(read_form('(test-workers "incumbent" "seen" 0 3)'), saved)
 
+    def test_practice_color_feedback_is_paired_worker_free_and_reused_after_restart(self):
+        class Colors:
+            def __init__(self, task):
+                self.game_id = task[0]
+            def reset(self):
+                return observation("NOT_FINISHED", 0, 1, [6], [[[9, 9, 1, 0]]])
+            def step(self, move):
+                won = move == [6, 0, 0]
+                return observation("WIN" if won else "GAME_OVER", int(won), 1, [], [[[9, 9, 1, 0]]])
+        calls = []
+        def worker(*args):
+            calls.append(args[1])
+            return {"source": "(defprog arc-worker [view memory] [])"}
+        policy = '''(defprog arc-policy [view memory]
+          (let [team (delegate [["check" "Check the mark." []]])
+                p (get (points (get view "grid") 9) 0)] [[6 (get p 0) (get p 1)] memory]))'''
+        def propose(incumbent, evidence, history, previous):
+            check = training_evidence(evidence)[0]["practice_color_check"]
+            self.assertEqual((check["swapped_colors"], check["move_limit"], check["worker_limit"]), ([9, 1], 4, 0))
+            self.assertEqual((check["original"]["levels"], check["swapped"]["levels"]), (1, 0))
+            return "(finish-round)"
+        with TemporaryDirectory() as folder:
+            for i in range(2):
+                with closing(open_store(Path(folder) / STORE)) as db:
+                    trainer = Trainer(db, Player(Colors, 4, worker, 1), [("seen", 0)], [], propose, color_check_steps=128)
+                    if i == 0:
+                        parent = trainer.bootstrap()
+                        deployed = trainer.space.commit(policy, parent)
+                        trainer.space.authorize(ROUTE, deployed.program, trainer.suite, lambda _: True)
+                        trainer.space.activate(ROUTE, deployed, parent.id)
+                    report = trainer.run(1)
+                    self.assertEqual(report["active_revision"], deployed.id)
+                    sdk = report["rounds"][0]["color_check_sdk_calls"]
+                    self.assertEqual(sdk.get("verification_steps", 0), 2 if i == 0 else 0)
+                    receipts, = db.execute("SELECT control,recolored FROM arc_color_checks").fetchall()
+                    self.assertTrue(all(r["verified"] and not r["workers"] and r["task"] == ["seen", 0]
+                                        for r in map(json.loads, receipts)))
+                    self.assertEqual(len(calls), i + 1)
+
     def test_color_comparisons_are_verified_training_only_and_cannot_promote(self):
         palette = "[0 9 2 3 4 5 6 7 8 1 10 11 12 13 14 15]"
         request = f'(test-palette "incumbent" "seen" 0 {palette} 4 0)'
