@@ -2129,6 +2129,27 @@ class Trainer:
         }
 
 
+def confirmation_headroom(remaining, usage, evidence):
+    trainer = usage.get("arc-trainer", {})
+    calls = trainer.get("calls", 0)
+    worker_tokens = Counter()
+    for trial in evidence:
+        worker_tokens.update(trial.get("reported_worker_tokens", {}))
+    estimates = []
+    for side in ("input", "output"):
+        key = side + "_tokens"
+        spent = trainer.get(key, 0) + trainer.get("estimated_" + key, 0)
+        if not calls or not spent:
+            return ""
+        available = max(0, remaining[side]["tokens-left"] - worker_tokens[key])
+        estimates.append(available * calls // spent)
+    return (f" At your average trainer usage so far, the balance covers about {min(estimates)} more trainer "
+            f"requests including this one after allowing for one similar fresh baseline worker draw "
+            f"({worker_tokens['input_tokens']} input and {worker_tokens['output_tokens']} output tokens reported). "
+            "Changed worker requests can cost extra. An edit can enter practice and confirmation immediately. "
+            "A training note can carry unfinished experiments into the next round.")
+
+
 def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
     from subscription import subscription_client
 
@@ -2296,7 +2317,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
                    + f"\nThis round has {remaining['input']['tokens-left']} input and "
                    f"{remaining['output']['tokens-left']} output tokens left for evolution and delegated work. "
                    "Each baseline game lists its reported worker tokens where available. Allow for fresh "
-                   "confirmation of the incumbent and challenger when planning the next experiment.")
+                   "confirmation of the incumbent and challenger when planning the next experiment."
+                   + confirmation_headroom(remaining, usage, evidence))
         call = budget.call(journal, prompt, "arc-trainer", POLICY)
         if "error" in call:
             raise RuntimeError(call["error"])

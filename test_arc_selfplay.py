@@ -53,6 +53,21 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_proposal_headroom_accounts_for_both_token_limits_and_one_baseline_draw(self):
+        from arc_selfplay import confirmation_headroom
+
+        remaining = {"input": {"tokens-left": 160000}, "output": {"tokens-left": 14500}}
+        usage = {"arc-trainer": {"calls": 4, "input_tokens": 80000, "output_tokens": 3200,
+                                 "estimated_output_tokens": 800}}
+        evidence = [{"reported_worker_tokens": {"input_tokens": 25000, "output_tokens": 10500}},
+                    {"reported_worker_tokens": {"input_tokens": 15000, "output_tokens": 1000}}, {}]
+        self.assertIn("about 3 more", confirmation_headroom(remaining, usage, evidence))
+        remaining["input"]["tokens-left"] = 81000
+        self.assertIn("about 2 more", confirmation_headroom(remaining, usage, evidence))
+        remaining["input"]["tokens-left"] = 12000
+        self.assertIn("about 0 more", confirmation_headroom(remaining, usage, evidence))
+        self.assertEqual(confirmation_headroom(remaining, {}, evidence), "")
+
     def test_external_trace_reader_can_keep_its_snapshot_while_training_commits(self):
         from arc_selfplay import main
 
