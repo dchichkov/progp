@@ -44,6 +44,7 @@ TRAINER_REQUEST_TIMEOUT = 180
 HISTORY_WORKER_SOURCE_LIMIT = 8000
 TRAINING_INSPECTION_HISTORY_LIMIT = 4
 TRAINING_ANALYSIS_FRAME_LIMIT = 32
+TRAINING_ANALYSIS_FUEL_PER_FRAME = 65536
 WORKER_ROLE_LIMIT = 60
 WORKER_TASK_LIMIT = 4096
 DELEGATION_LIMITS = (
@@ -275,6 +276,26 @@ def compact_view(view):
         else:
             spans.append([index, index, row])
     return {key: view[key] for key in ("state", "levels", "total", "actions", "width", "height")} | {"grid_rows": spans}
+
+
+def training_observations(observations):
+    """Share identical hexadecimal grid rows across one episode's prompt snapshots."""
+    row_ids = {}
+    encoded = {}
+    for name, sample in observations.items():
+        if not isinstance(sample, dict) or "grid_rows" not in sample:
+            encoded[name] = sample
+            continue
+        spans = [[first, last, row_ids.setdefault(row, len(row_ids))]
+                 for first, last, row in sample["grid_rows"]]
+        encoded[name] = sample | {"grid_rows": spans}
+    if not row_ids:
+        return observations
+    encoded["row_patterns"] = list(row_ids)
+    # An episode with very few repeated rows can be shorter in its original form.
+    if len(json.dumps(encoded, separators=(",", ":"))) >= len(json.dumps(observations, separators=(",", ":"))):
+        return observations
+    return encoded
 
 
 def view_delta(before, after):
@@ -595,17 +616,16 @@ class Trainer:
         if len(form) not in (5, 6) or not all(isinstance(arg, String) for arg in form[1:3]) or not isinstance(form[3], Integer):
             raise ValueError('Expected (inspect-training "revision" "game" seed action-or-vector [program]).')
         _, revision, game, seed, requested = form[:5]
-        analyzer = None
-        limit = TRAINING_INSPECTION_HISTORY_LIMIT
-        if len(form) == 6:
-            analyzer = compile_prog(form[5], capabilities(), fuel=65536)
-            if len(analyzer.form[2]) != 1:
-                raise ValueError("A training analysis program takes one vector of samples.")
-            limit = TRAINING_ANALYSIS_FRAME_LIMIT
+        limit = TRAINING_ANALYSIS_FRAME_LIMIT if len(form) == 6 else TRAINING_INSPECTION_HISTORY_LIMIT
         actions = requested if isinstance(requested, List) else [requested]
         if not 1 <= len(actions) <= limit or not all(isinstance(action, Integer) for action in actions):
             raise ValueError(f"Request one to {limit} training action numbers.")
         actions = list(dict.fromkeys(map(int, actions)))
+        analyzer = None
+        if len(form) == 6:
+            analyzer = compile_prog(form[5], capabilities(), fuel=TRAINING_ANALYSIS_FUEL_PER_FRAME * len(actions))
+            if len(analyzer.form[2]) != 1:
+                raise ValueError("A training analysis program takes one vector of samples.")
         task = (str(game), int(seed))
         trial = recordings.get((str(revision), task))
         if trial is None:
@@ -792,8 +812,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
     def propose(incumbent, rows, history, previous):
         remaining = budget.report()
         evidence = [{
-            key: row[key] for key in ("task", "game_id", "state", "levels", "total", "steps", "observations", "error")
-        } | {"recent_moves": [event["move"] for event in row["trace"][-24:]],
+            key: row[key] for key in ("task", "game_id", "state", "levels", "total", "steps", "error")
+        } | {"observations": training_observations(row["observations"]),
+             "recent_moves": [event["move"] for event in row["trace"][-24:]],
              "workers": [{"role": item["role"], "source": item.get("source", "")[:2500], "error": item.get("error")}
                          for item in row["workers"][-4:]],
              "probe_steps": row["probe_steps"], "fuel": row.get("fuel")} for row in rows]
@@ -803,8 +824,6 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
             "harness revisions on a held-out set of games. Your feedback contains only training evidence. "
             "Policies in the same training comparison share replies for identical worker requests. "
             "Confirmation draws a fresh set of worker replies. "
-            f"This evolution round has {remaining['input']['tokens-left']} input and {remaining['output']['tokens-left']} "
-            "output tokens left for both evolution and delegated work across the training games. "
             f"Each episode may delegate up to {worker_limit} worker calls within the shared token allowance. "
             "Develop a harness that transfers to unfamiliar games through its own observation and adaptation. "
             "Combine efficient Python-backed frame primitives with checked Lisp policy logic and prog/Articoder "
@@ -861,7 +880,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
             "reduce actions to the same progress, then reduce trial steps and worker calls. Use actual observations, "
             "with no fixed action traces. Prefer a concise change in each candidate. "
             "Available functions: " + ", ".join(capabilities()) + ".\n\nIncumbent:\n" + incumbent.source
-            + "\n\nTraining evidence (rows are hexadecimal colors):\n" + json.dumps(evidence, separators=(",", ":"))
+            + "\n\nTraining evidence (grid_rows spans are [first_y,last_y,row]. An integer row indexes that "
+            "episode's row_patterns, a list of hexadecimal pixel strings):\n" + json.dumps(evidence, separators=(",", ":"))
             + "\n\nRecent training challengers:\n" + json.dumps(history, separators=(",", ":"))
         )
         if previous and previous.get("inspections"):
@@ -876,6 +896,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT):
                            + previous["source"])
             else:
                 prompt += "\nProvide a concise proposal for this round."
+        prompt += (f"\n\nThis round has {remaining['input']['tokens-left']} input and "
+                   f"{remaining['output']['tokens-left']} output tokens left for evolution and delegated work.")
         call = budget.call(journal, prompt, "arc-trainer", POLICY)
         if "error" in call:
             raise RuntimeError(call["error"])

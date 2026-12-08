@@ -7,6 +7,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
+from arc_selfplay import training_observations
 from prog_eval import read_prog
 from releases import open_store
 from run_budget import InsufficientTokens
@@ -45,6 +46,21 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_prompt_row_patterns_round_trip_across_snapshots(self):
+        row = "0011" * 16
+        other = "a" * 64
+        initial = {"grid_rows": [[0, 1, row], [2, 3, other]], "levels": 0}
+        final = {"grid_rows": [[0, 2, other], [3, 3, row]], "levels": 1}
+        original = {"initial": initial, "early_actions": [{"move": [1]}], "final": final}
+        encoded = training_observations(original)
+        patterns = encoded["row_patterns"]
+        for key in ("initial", "final"):
+            frame = encoded[key]
+            restored = [[a, b, patterns[i]] for a, b, i in frame["grid_rows"]]
+            self.assertEqual(frame | {"grid_rows": restored}, original[key])
+        self.assertEqual(encoded["early_actions"], original["early_actions"])
+        self.assertEqual(training_observations({"initial": initial}), {"initial": initial})
+
     def test_delimiter_diagnostics_identify_the_mismatch_and_its_opener(self):
         source = '(defprog invalid [view memory]\n  (let [answer [1 2)] answer))'
         with self.assertRaisesRegex(ValueError, r"Mismatched delimiters at line 2, column 20.*line 2, column 16"):
