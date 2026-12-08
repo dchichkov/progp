@@ -15,7 +15,7 @@ from contextlib import closing
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, live_worker, program
 from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, decision_after_clear, distances_to, grid_bands, incumbent_context, pixel_changes, points, read_training_action, region, run_starts, training_analyzer, training_evidence, training_observations, worker_result
-from arc_selfplay import components
+from arc_selfplay import components, render_inspections
 from prog_eval import read_form, read_prog
 from prog_profile import profile_outer_bindings
 from releases import open_store, replace_subtree
@@ -831,6 +831,19 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(frame | {"grid_rows": restored}, original[key])
         self.assertEqual(encoded["early_actions"], original["early_actions"])
         self.assertEqual(training_observations({"initial": initial}), {"initial": initial})
+
+    def test_requested_frames_share_rows_without_rewriting_measured_data(self):
+        rows = ["f0" * 32, "2a" * 32]
+        views = [{"view": {"levels": i, "grid_rows": [[0, 1, rows[i]], [2, 3, rows[1 - i]]]}} for i in range(2)]
+        measured = {"analysis": "arbitrary", "result": {"grid_rows": [[0, 1, "unchanged"]], "row_patterns": [2]}}
+        samples = [*views, measured]
+        encoded = json.loads(render_inspections(samples))
+        self.assertEqual(encoded["observations"][-1], measured)
+        for src, out in zip(views, encoded["observations"]):
+            spans = out["view"]["grid_rows"]
+            out["view"]["grid_rows"] = [[lo, hi, encoded["row_patterns"][row]] for lo, hi, row in spans]
+            self.assertEqual(out, src)
+        self.assertEqual(json.loads(render_inspections([views[0], measured])), [views[0], measured])
 
     def test_fuel_profile_preserves_live_checked_fuel_through_recursive_and_shadowed_lets(self):
         from arc_selfplay import capabilities

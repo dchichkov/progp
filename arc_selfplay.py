@@ -607,6 +607,21 @@ def training_observations(observations):
     return encoded
 
 
+def render_inspections(samples):
+    """Share repeated rows of requested public views while preserving arbitrary measurement results."""
+    original = json.dumps(samples, separators=(",", ":"))
+    views = {i: sample["view"] for i, sample in enumerate(samples)
+             if isinstance(sample.get("view"), dict) and "grid_rows" in sample["view"]}
+    packed = training_observations(views)
+    if "row_patterns" not in packed:
+        return original
+    observations = [sample | {"view": packed[i]} if i in views else sample
+                    for i, sample in enumerate(samples)]
+    shared = json.dumps({"row_patterns": packed["row_patterns"], "observations": observations},
+                        separators=(",", ":"))
+    return shared if len(shared) < len(original) else original
+
+
 def challenger_feedback(incumbent, challenger, submitted_edit, text_limit):
     source = challenger.source[:text_limit]
     if submitted_edit.lstrip().startswith("(template-edit") and len(submitted_edit) < len(source):
@@ -2422,6 +2437,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'Moves start at 1. Each sample has the public view before the move, the chosen move, action_number, '
             'memory_before and memory_after. The stored policy replays its recorded workers with zero new model calls. '
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
+            "When grouped under observations, integer rows in their public views index the shared row_patterns. "
             "After an inspection the baseline includes detailed observations for that training task "
             "and outcomes for every task. You may inspect any listed training episode. "
             'Append (bindings ["name" ...]) to an inspection or probe to receive exact incumbent code '
@@ -2502,7 +2518,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             + "\n\nRecent training challengers:\n" + json.dumps(history, separators=(",", ":"))
         )
         if previous and previous.get("inspections"):
-            prompt += "\n\nRequested training observations:\n" + json.dumps(previous["inspections"], separators=(",", ":"))
+            prompt += "\n\nRequested training observations:\n" + render_inspections(previous["inspections"])
         if previous and previous.get("training_notes"):
             prompt += "\n\nYour earlier training notes:\n" + json.dumps(previous["training_notes"], separators=(",", ":"))
         if previous and previous["error"] is not None:
