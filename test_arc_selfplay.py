@@ -239,6 +239,37 @@ class ArcSelfPlayTests(TestCase):
                 self.assertIsNone(restarted.better_probe_clear(trial | changed))
             self.assertTrue(all(json.loads(raw)["levels"] == 0 for raw, in db.execute("SELECT receipt FROM arc_trials")))
 
+    def test_checked_policy_edits_can_be_tried_from_one_practice_position_before_submission(self):
+        task = ("seen", 0)
+        with closing(open_store(":memory:")) as db:
+            trainer = Trainer(db, Player(worlds, 4, probe_limit=2), [task], [("seen", 1)], None)
+            parent = trainer.bootstrap()
+            policy = trainer.space.commit('(defprog arc-policy [view memory] [[6 0 0] memory])', parent)
+            trainer.space.authorize(ROUTE, policy.program, trainer.suite, lambda _: True)
+            trainer.space.activate(ROUTE, policy, parent.id)
+            trial, = trainer.evaluate(policy, [task], "training")
+            recorded = {("incumbent", task): trial}
+            def try_policy(plan):
+                form = read_form('(probe-training "incumbent" "seen" 0 0 ' + plan + ')')
+                return trainer.inspect_training(form, recorded)[0]
+            baseline = try_policy('(policy 1)')["policy_restart"]
+            edit = '(template-edit [6 0 0] [6 1 0])'
+            result = try_policy(f'(policy 1 {edit})')
+            self.assertEqual((baseline["levels"], result["policy_restart"]["levels"]), (0, 1))
+            self.assertTrue(result["policy_restart"]["verified"])
+            self.assertEqual(result["policy_restart"]["worker_count"], 0)
+            self.assertEqual(trainer.space.active(ROUTE, policy.program).id, policy.id)
+            self.assertEqual(db.execute("SELECT count(*) FROM arc_trials").fetchone()[0],
+                             trainer.trials)
+            self.assertEqual(trainer.trials, 2)  # One bootstrap trial and one ordinary training trial.
+            self.assertEqual(trainer.revise_training(policy, read_form(
+                f'(revise-training "incumbent" {edit})'), {}).id, result["edited_revision"])
+            before = trainer.restart_sdk.copy()
+            self.assertEqual(try_policy(f'(policy 1 0 {edit})'), result)
+            self.assertEqual(trainer.restart_sdk, before)
+            with self.assertRaisesRegex(ValueError, "up to eight"):
+                try_policy('(policy 1 (unknown))')
+
     def test_terminal_probe_discovery_survives_failed_analysis_and_restart(self):
         task = ("seen", 0)
         for experiment in ('[[[6 1 0]]] (defprog broken [samples] (get [] 99))',

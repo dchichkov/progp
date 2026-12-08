@@ -1339,13 +1339,16 @@ class Trainer:
             revision = self.recent_revision(base)
         else:
             raise ValueError("Choose the incumbent or a listed training challenger as the revision to edit.")
+        return self.apply_training_edits(revision, form[2:], incumbent)
+
+    def apply_training_edits(self, revision, edits, parent):
         source = revision.form
-        for index, edit in enumerate(form[2:], 1):
+        for index, edit in enumerate(edits, 1):
             try:
                 source = replace_subtree(source, *lower_template_edit(source, edit))
             except ValueError as error:
                 raise ValueError(f"Training edit {index}: {error}") from error
-        return self.space.commit(source, incumbent)
+        return self.space.commit(source, parent)
 
     def compare_workers(self, form, recordings):
         if (len(form) != 5 or not all(isinstance(arg, String) for arg in form[1:3])
@@ -1892,10 +1895,20 @@ class Trainer:
             info["position_source_revision"] = source_revision
         limit = min(self.player.probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)
         if isinstance(paths, Expression) and paths and paths[0] == Symbol("policy"):
-            if (measurement is not None or len(paths) not in (2, 3)
-                    or not all(isinstance(n, Integer) for n in paths[1:])):
-                raise ValueError("Use (policy moves) or (policy moves workers) to run the listed policy from this position.")
-            restarted = self.restart_policy(trial, trace, *map(int, paths[1:]))
+            if measurement is not None or len(paths) < 2 or not isinstance(paths[1], Integer):
+                raise ValueError("Use (policy moves [workers] [template-edits...]) from this practice position.")
+            has_workers = len(paths) > 2 and isinstance(paths[2], Integer)
+            workers = int(paths[2]) if has_workers else 0
+            edits = paths[3:] if has_workers else paths[2:]
+            if len(edits) > 8 or any(not isinstance(edit, Expression) or not edit
+                                     or edit[0] != Symbol("template-edit") for edit in edits):
+                raise ValueError("A policy restart accepts up to eight (template-edit pattern replacement) forms.")
+            if edits:
+                original = self.recent_revision(trial["revision"])
+                child = self.apply_training_edits(original, edits, original)
+                info["edited_revision"] = child.id
+                trial = trial | {"revision": child.id}
+            restarted = self.restart_policy(trial, trace, int(paths[1]), workers)
             return [info | {"policy_restart": restarted}]
         if isinstance(paths, Expression) and paths and paths[0] == Symbol("defprog"):
             if measurement is not None:
@@ -2425,6 +2438,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'Compare its moves with path_moves. To test any listed policy from a recorded position, pass '
             '(policy moves) or (policy moves workers) instead of paths in probe-training. Set workers only when '
             'you need live delegation; the same round token allowance applies. '
+            'To try a policy change at that position, append up to eight template-edit forms inside (policy ...). '
+            'The edited harness starts with empty memory and runs under the same probe limits. Submit the '
+            'edits in a regular proposal to test the full games and enter fresh confirmation. '
             'For adaptive branching in one request, replace paths with (defprog experiment [root] ...). '
             'The root has node 0 and a public view. (try-move parent-node move) returns a fresh node and view. '
             'Compare siblings, then extend the most promising node using what you observed. Use map-checked '
