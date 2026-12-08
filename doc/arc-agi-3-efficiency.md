@@ -1,8 +1,8 @@
 # ARC efficiency experiment
 
-## Results through training round 33
+## Results through training round 35
 
-Articoder promoted sixteen revisions. The latest, `78b0100f`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 34 held-out game trials passed independent replay.
+Articoder promoted seventeen revisions. The latest, `fbf8f983`, won one of five practice games and cleared 12 of 37 levels in fresh confirmation. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 36 held-out game trials passed independent replay.
 
 In round 11, Articoder revised the maze tile classifier. On `ls20` it reached the same confirmed level on move 13 using 390,710 instructions, down from 433,397. In round 12 it used `in-region` to detect changes in the playfield. Its five confirmation games used 5,307,620 instructions in total through their respective last clears, compared with 5,314,278 for the parent.
 
@@ -20,13 +20,21 @@ In round 26, Articoder moved repeated panel lookups out of an inner loop. The co
 
 Round 29 tested the deployed harness near the third `ar25` clear found by practice probes. With fresh memory and zero workers it cleared the level from one move back. From two moves back it chose `[1], [1]`. The verified finishing moves were `[5], [2]`. The official policy still cleared two levels from the initial position.
 
-A separate replay tested the cost of building a four-neighbor graph from the harness’s own passability mask. An `ls20` measurement written by Articoder in round 29 required 101,299 checked instructions with its original graph construction. Using `grid-edges` produced the same result in 23,123 instructions, within the 65,536-instruction allowance. In a local policy comparison, replacing the adjacency construction preserved all 79 moves and frame hashes. The first clear took 118,457 instructions, down from 139,358. Training and fresh confirmation determine whether Articoder deploys an edit that uses the operation.
+A separate replay tested the cost of building a four-neighbor graph from the harness’s own passability mask. An `ls20` measurement written by Articoder in round 29 required 101,299 checked instructions with its original graph construction. Using `grid-edges` produced the same result in 23,123 instructions, within the 65,536-instruction allowance. In a local policy comparison, replacing the adjacency construction preserved all 79 moves and frame hashes.
 
 Rounds 30–32 used 110 trainer calls to investigate practice games without submitting a candidate. In round 33 the trainer also saw how much of its remaining budget one similar fresh worker draw might consume. It submitted two edits. The second retained the parent's instruction counts on four games and reduced the confirmed 75-move `ft09` win from 3,570,293 to 3,551,899 checked instructions. The edited search stops once it finds a usable edit among the first three panels. Across six alternating replays per policy, median CPU time rounded to 0.969 seconds for both. Every move, public frame hash and instruction count reproduced its corresponding confirmation receipt.
 
+In round 34, Articoder revised its own maze planner to use `grid-edges`. Its first candidate reduced instructions through the first `ls20` clear but added 411 SDK steps for probes during the full episode, so it failed the training comparison. The second candidate preserved the four other confirmation games’ scores and instruction counts. On `ls20` it again cleared the first level on move 13, using 118,457 instructions versus 139,358 for the parent, a 15.0% reduction.
+
+Replaying all five fresh confirmation games through their last clear showed where the evaluated Lisp expressions spent their fuel. On `ft09`, computing the binding `direct` took 3,134,708 of 3,551,899 instructions. Computing `pending`, the search shortened in round 33, took 97,617. On `ar25`, `align` took 359,499 of 492,843 instructions. Forty alternating profiled and ordinary runs reproduced the recorded moves, frames and per-move fuel exactly.
+
+On 110 historical practice and confirmation worker requests, sharing repeated grid rows and compacting JSON reduced the snapshot payload from 377,940 to 287,145 characters. All 110 decoded to the original requests. Four of round 35’s eight live worker requests had exact request-hash matches among recent draws using the older encoding. They used 39,571 billed input tokens in total, down 4.8% from the sum of their historical medians, 41,563. This includes the provider’s input overhead.
+
+In round 35 the trainer tried three times to retrieve a prior six-outcome probe saved with a training note. Only measured notes retained the result at that point. Replaying its exact request in an isolated store took four SDK resets, 396 prefix steps and six branch steps, and reproduced the original trainer-visible outcomes. New notes keep these raw outcomes too. Reading them back used zero SDK or model calls.
+
 ### Training costs by round
 
-Through round 33, training charged 24,876,783 input tokens and 458,323 output tokens across 606 trainer calls and 418 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
+Through round 35, training charged 26,747,968 input tokens and 482,037 output tokens across 668 trainer calls and 440 worker calls. Each round had 1,000,000 input and 100,000 output tokens to share. One timed-out trainer call in round 2 used an estimated charge. Worker calls count fresh model requests with usage receipts. Reused replies and requests denied before calling the model cost no additional tokens.
 
 | Round | Trainer calls | Worker calls | Input tokens | Output tokens | Trials | Trial SDK steps | Promoted levels in confirmation |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -63,10 +71,12 @@ Through round 33, training charged 24,876,783 input tokens and 458,323 output to
 | 31 | 37 | 7 | 991,921 | 11,221 | 5 | 1,357 | — |
 | 32 | 34 | 7 | 986,261 | 10,908 | 5 | 1,353 | — |
 | 33 | 30 | 13 | 989,223 | 14,476 | 25 | 6,777 | 12/37 |
+| 34 | 29 | 14 | 964,018 | 13,392 | 25 | 7,208 | 12/37 |
+| 35 | 33 | 8 | 907,167 | 10,322 | 5 | 1,521 | — |
 
 Trial SDK steps include live moves, probe moves, replayed prefixes and independent verification. For rounds 1–7 the total combines recorded moves and probes with the replay lengths of verified episodes. From round 8 the runner counts the SDK operations directly. Training diagnostics and held-out evaluations have separate receipts. A dash indicates that the round retained its incumbent.
 
-The 1,024 model calls averaged 4.65 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
+The 1,108 model calls averaged 4.75 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
 
 Round 29 stopped when an external replay study held a database read lock during a trainer write. Its row comes from the model journal and five committed trial receipts. The trainer journal retained the final response, but the corresponding proposal and inspection did not commit. Training resumed from `c5d7ee82` with write-ahead logging.
 
