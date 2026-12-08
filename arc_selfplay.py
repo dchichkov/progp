@@ -25,6 +25,7 @@ from coder_context import estimate, usage as provider_usage
 from inference import standard
 from prog_eval import FuelExhausted, compile_prog, fuel_left, read_form, read_prog
 from prog_live import drive_requests, run_requests
+from prog_profile import profile_outer_bindings
 from prog_search import attempt, pmap
 from prog_store import Space
 from releases import form_diff, open_store, replace_subtree
@@ -858,7 +859,7 @@ class Player:
         self.game_jobs = game_jobs
         self.play = program("arc-play", {"need": need, "fuel-left": fuel_left}, fuel=fuel)
 
-    def trials(self, revision, tasks, comparison=None):
+    def trials(self, revision, tasks, comparison=None, *, profile=False):
         """Yield receipts in suite order, sharing paired worker replies per task."""
         tasks = list(tasks)
         keys = [tuple(task) for task in tasks]
@@ -866,11 +867,11 @@ class Player:
         jobs = min(self.game_jobs, len(tasks))
         if jobs < 2 or len(keys) != len(set(keys)):
             for task, cache in zip(tasks, replies):
-                yield self.trial(revision, task, cache)
+                yield self.trial(revision, task, cache, profile=profile)
             return
         # The policy's parallel delegate uses its own bounded worker pool.
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            futures = [pool.submit(copy_context().run, self.trial, revision, task, cache)
+            futures = [pool.submit(copy_context().run, self.trial, revision, task, cache, profile=profile)
                        for task, cache in zip(tasks, replies)]
             try:
                 for future in futures:
@@ -879,7 +880,7 @@ class Player:
                 for future in futures:
                     future.cancel()
 
-    def trial(self, revision, task, worker_replies=None, *, replay_only=False, observe_decision=None):
+    def trial(self, revision, task, worker_replies=None, *, replay_only=False, observe_decision=None, profile=False):
         session = self.worlds(task)
         frame = session.reset()
         initial = self.frame_fingerprint(frame)
@@ -887,6 +888,8 @@ class Player:
         trace = []
         fuel_remaining = self.fuel
         peak_decision = None
+        runner, binding_counts = profile_outer_bindings(revision.runner) if profile else (revision, None)
+        bindings_to_progress = []
         progress = {}
         worker_calls = []
         request_counts = {}
@@ -1060,13 +1063,15 @@ class Player:
                 samples["early_actions"].append({"move": move, **view_delta(previous, frame)})
             level = frame["levels"]
             if level > previous["levels"]:
+                if binding_counts and level > max(progress, default=-1):
+                    bindings_to_progress[:] = [[name, count] for name, count in binding_counts.most_common(5)]
                 progress.setdefault(level, len(trace))
                 samples["last_clear"] = compact_view(frame)
             return pending.resume(policy_view())
 
         error = None
         try:
-            run_requests(self.play, [revision, policy_view(), {}, self.steps], advance)
+            run_requests(self.play, [runner, policy_view(), {}, self.steps], advance)
         except (ValueError, TypeError, RuntimeError, IndexError, KeyError, ArithmeticError) as exc:
             error = str(exc)
         samples["final"] = compact_view(frame)
@@ -1087,7 +1092,8 @@ class Player:
                           "probe_replay_steps": probe_sdk_calls - probe_steps, "probe_steps": probe_steps,
                           "verification_resets": verification["resets"],
                           "verification_steps": verification["replay_steps"]},
-            "fuel": {"limit": self.fuel, "remaining_after_last_move": fuel_remaining, "peak_decision": peak_decision},
+            "fuel": {"limit": self.fuel, "remaining_after_last_move": fuel_remaining, "peak_decision": peak_decision,
+                     **({"bindings_to_progress": bindings_to_progress} if bindings_to_progress and verified else {})},
             "quality": [int(won), levels, -progress.get(levels, 0),
                         -probe_sdk_calls if levels else 0, -len(worker_calls) if levels else 0],
             "observations": samples,
@@ -1232,7 +1238,7 @@ class Trainer:
 
     def evaluate(self, revision, tasks, stage, comparison=None):
         trials = []
-        for trial in self.player.trials(revision, tasks, comparison):
+        for trial in self.player.trials(revision, tasks, comparison, profile=stage == "training"):
             with self.db:
                 self.db.execute(
                     "INSERT INTO arc_trials(stage,revision,receipt) VALUES (?,?,?)",
@@ -2281,6 +2287,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "Return [[id] new-memory] for simple moves or [[6 x y] new-memory] for a click. "
             "Use (fuel-left) to read the remaining checked instruction allowance and limit expensive work. "
             "The fuel receipt shows the peak instructions for a recorded move and the allowance after the last move. "
+            "bindings_to_progress ranks the five outer let bindings that spent the most checked instructions "
+            "through the last level clear, including work they invoked. (body) covers the final let body. "
             "Use those measurements when choosing a fuel margin or a cheaper decision path. "
             "Detailed training worker receipts show when the worker was hired. For try-worker calls, compare "
             "its last returned data to the following live move and check its total instructions and errors. "

@@ -16,6 +16,7 @@ from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, live_worker, program
 from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, decision_after_clear, distances_to, grid_bands, incumbent_context, pixel_changes, points, read_training_action, region, run_starts, training_analyzer, training_evidence, training_observations, worker_result
 from prog_eval import read_form, read_prog
+from prog_profile import profile_outer_bindings
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
 from subscription import SubscriptionTimeout
@@ -721,6 +722,41 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(frame | {"grid_rows": restored}, original[key])
         self.assertEqual(encoded["early_actions"], original["early_actions"])
         self.assertEqual(training_observations({"initial": initial}), {"initial": initial})
+
+    def test_fuel_profile_preserves_live_checked_fuel_through_recursive_and_shadowed_lets(self):
+        from arc_selfplay import capabilities
+        from prog_eval import compile_prog, fuel_left
+
+        caps = capabilities() | {"fuel-left": fuel_left}
+        runner = compile_prog(read_prog("""(defprog walk [n]
+          (let [value (if (> n 1) (let [value 5] value) 2)
+                nested (if (> n 0) (walk (- n 1)) (fuel-left))]
+            nested))"""), caps)
+        measure = compile_prog(read_prog("""(defprog measure [worker]
+          (let [before (fuel-left) result (worker 4) after (fuel-left)] [before result after]))"""), caps)
+        measured, counts = profile_outer_bindings(runner)
+        before, result, after = measure(runner)
+        self.assertEqual(measure(measured), [before, result, after])
+        self.assertEqual(set(counts), {"value", "nested", "(body)"})
+        self.assertGreater(counts["nested"], counts["value"])
+        self.assertIn(before - after - sum(counts.values()), range(1, 12))
+        previous = counts.copy()
+        self.assertEqual(measure(measured), [before, result, after])
+        self.assertEqual(counts, previous + previous)
+
+    def test_parallel_training_profiles_match_uninstrumented_games_and_reach_the_trainer(self):
+        with closing(open_store(":memory:")) as db:
+            player = Player(worlds, 4, game_jobs=2)
+            tasks = [("first", 0), ("second", 1)]
+            trainer = Trainer(db, player, tasks, [], None)
+            policy = trainer.space.commit(ADAPTIVE)
+            recorded = trainer.evaluate(policy, tasks, "training")
+            for normal, measured, evidence in zip(player.trials(policy, tasks), recorded, training_evidence(recorded)):
+                costs = dict(evidence["fuel"]["bindings_to_progress"])
+                self.assertGreater(costs["marks"], costs["row"])
+                self.assertLessEqual(sum(costs.values()), normal["instructions_to_progress"])
+                self.assertEqual(measured["fuel"].pop("bindings_to_progress"), list(map(list, costs.items())))
+                self.assertEqual(measured, normal)
 
     def test_live_worker_receives_lossless_grid_role_task_and_evidence(self):
         budget = ArcModelBudget(100_000, 10_000)
