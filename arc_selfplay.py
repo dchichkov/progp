@@ -919,7 +919,7 @@ class Trainer:
         if not 3 <= len(form) <= 10 or not isinstance(form[1], String):
             raise ValueError('Use (revise-training "base" (template-edit pattern replacement) ...) with one to eight edits.')
         base = str(form[1])
-        if base == "incumbent":
+        if base in ("incumbent", incumbent.id):
             revision = incumbent
         elif base in history:
             revision = self.recent_revision(base)
@@ -1072,7 +1072,7 @@ class Trainer:
         incumbent, evidence, previous = request.args
         history = {}
         baseline_by_task = {tuple(trial["task"]): trial for trial in evidence}
-        recordings = {("incumbent", task): trial for task, trial in baseline_by_task.items()}
+        recordings = {(key, task): trial for task, trial in baseline_by_task.items() for key in ("incumbent", incumbent.id)}
         latest = previous["revision"] if previous else None
         worker_source_left = HISTORY_WORKER_SOURCE_LIMIT
         for revision, stage, receipt in self.db.execute(
@@ -1331,7 +1331,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "A null difference means the recorded moves and frames match. "
             'To see a public observation at a recorded step, return (inspect-training "revision" "game" seed '
             'action-number) and read the result in the next prompt. Use "incumbent" or a listed challenger '
-            'revision, a recorded training seed, and action number 0 for the initial view. '
+            'revision, a recorded training seed, and action number 0 for the initial view. The incumbent also accepts its full revision ID. '
             f"Supply a vector such as [29 30] to compare up to {TRAINING_INSPECTION_HISTORY_LIMIT} steps from one replay. "
             "To measure a trace locally, append (defprog measurement [samples] ...) to inspect-training. "
             f"Select up to {TRAINING_ANALYSIS_FRAME_LIMIT} steps. Each sample has action_number, move and view; "

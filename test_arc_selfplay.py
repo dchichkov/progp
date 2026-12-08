@@ -133,12 +133,15 @@ class ArcSelfPlayTests(TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0], 3)
             self.assertEqual(len(result["lineage"]), 2)
             self.assertTrue(trainer.player.trial(winner, ("fresh", 2))["verified"])
+            edited = trainer.revise_training(winner, read_form(
+                f'(revise-training "{winner.id}" (template-edit [6 (get coords 0) 0] [6 1 0]))'), {})
+            self.assertEqual(edited.parent, winner.id)
             with self.assertRaisesRegex(ValueError, "listed training challenger"):
                 trainer.revise_training(winner, read_form('(revise-training "unlisted" (template-edit 0 1))'), {})
             with self.assertRaisesRegex(ValueError, "Training edit 2"):
                 trainer.revise_training(winner, read_form(
                     '(revise-training "incumbent" (template-edit [view memory] [v m]) (template-edit absent 0))'), {})
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM revisions").fetchone()[0], 4)
 
     def test_region_measurements_clip_flatten_and_preserve_bounded_results(self):
         grid = [[1, 2, 3], [4, 5, 6], [7, 2, 9]]
@@ -221,7 +224,7 @@ class ArcSelfPlayTests(TestCase):
                 match next(calls):
                     case 0:
                         self.assertNotIn("details_on_request", row)
-                        return '(inspect-training "incumbent" "seen" 0 0)'
+                        return f'(inspect-training "{inc.id}" "seen" 0 0)'
                     case 1:
                         self.assertTrue(row["details_on_request"])
                         self.assertEqual(row["trials"][0]["quality"], history[0]["trials"][0]["quality"])
