@@ -326,6 +326,7 @@ class ArcSelfPlayTests(TestCase):
                 case 8:
                     self.assertIn("Training analysis failed", previous["error"])
                     self.assertEqual(previous["inspections"][-1]["analysis"], "scores")
+                    self.assertEqual(previous["inspection_task"], ["seen", 0])
                     source = ADAPTIVE
                 case _:
                     self.fail("Unexpected extra proposal")

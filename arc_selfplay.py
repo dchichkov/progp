@@ -949,11 +949,12 @@ class Trainer:
         reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
         inspections = previous.get("inspections", []) if previous else []
         if requested:
-            reply["inspection_task"] = requested[-1]["task"]
             inspections = [item for item in inspections if item not in requested] + requested
             inspections = inspections[-TRAINING_INSPECTION_HISTORY_LIMIT:]
         if inspections:
             reply["inspections"] = inspections
+            if candidate is None:
+                reply["inspection_task"] = inspections[-1]["task"]
         return pending.resume(reply)
 
     def run(self, rounds, budget=None):
