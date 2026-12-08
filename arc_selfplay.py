@@ -13,7 +13,7 @@ import sys
 from threading import Lock
 
 import hy
-from hy.models import Expression, Integer, List, String, Symbol
+from hy.models import Expression, Integer, Keyword, List, String, Symbol
 from arc_sdk import DEFAULT_CACHE, SDKWorlds
 from audit import Journal, model_call
 from coder_context import estimate
@@ -22,7 +22,7 @@ from prog_eval import FuelExhausted, compile_prog, fuel_left, read_form, read_pr
 from prog_live import drive_requests, run_requests
 from prog_search import attempt, pmap
 from prog_store import Space
-from releases import open_store
+from releases import form_diff, open_store
 from run_budget import InsufficientTokens, RunBudget
 from subscription import SubscriptionTimeout
 
@@ -317,6 +317,41 @@ def training_observations(observations):
     if len(json.dumps(encoded, separators=(",", ":"))) >= len(json.dumps(observations, separators=(",", ":"))):
         return observations
     return encoded
+
+
+def challenger_feedback(incumbent, challenger, submitted_edit, text_limit):
+    source = challenger.source[:text_limit]
+    if submitted_edit.lstrip().startswith("(template-edit") and len(submitted_edit) < len(source):
+        return {"template_edit_against_incumbent": submitted_edit}
+    fallback = {"source" if source == challenger.source else "source_prefix": source}
+    changes = []
+    size = len('{"changes_from_incumbent":[]}')
+    for change in form_diff(incumbent.runner.form, challenger.runner.form):
+        edit = {"path": change[Keyword("path")],
+                "before": hy.repr(change[Keyword("before")]).removeprefix("'"),
+                "after": hy.repr(change[Keyword("after")]).removeprefix("'")}
+        size += 1 + len(json.dumps(edit, separators=(",", ":")))
+        if size >= len(source):
+            return fallback
+        changes.append(edit)
+    return {"changes_from_incumbent": changes}
+
+
+def training_evidence(rows, inspection_task=None):
+    evidence = []
+    for row in rows:
+        detailed = inspection_task is None or row["task"] == inspection_task
+        entry = {key: row[key] for key in ("task", "game_id", "state", "levels", "total", "steps", "error",
+                                            "quality", "progress_steps", "probe_steps")}
+        entry.update(fuel=row.get("fuel"), instructions_to_progress=row.get("instructions_to_progress"),
+                     worker_count=len(row["workers"]), recent_moves=[event["move"] for event in row["trace"][-24:]])
+        entry["workers"] = [{"role": item["role"], "error": item.get("error")} for item in row["workers"][-4:]]
+        if detailed:
+            entry["observations"] = training_observations(row["observations"])
+            for worker, receipt in zip(entry["workers"], row["workers"][-4:]):
+                worker["source"] = receipt.get("source", "")[:2500]
+        evidence.append(entry)
+    return evidence
 
 
 def view_delta(before, after):
@@ -787,16 +822,13 @@ class Trainer:
         ):
             trial = json.loads(receipt)
             if revision not in history:
-                source = self.recent_revision(revision).source
-                source = source[:12000] if history else source
+                challenger = self.recent_revision(revision)
                 proposal = self.db.execute(
                     "SELECT source FROM arc_proposals WHERE incumbent=? AND revision=? "
                     "AND source IS NOT NULL ORDER BY id DESC LIMIT 1", (incumbent.id, revision),
                 ).fetchone()
-                feedback = {"source": source}
-                edit = proposal[0] if proposal else ""
-                if len(edit) < len(source) and edit.lstrip().startswith("(template-edit"):
-                    feedback = {"template_edit_against_incumbent": edit}
+                feedback = challenger_feedback(incumbent, challenger, proposal[0] if proposal else "",
+                                               12000 if history else None)
                 history[revision] = {"revision": revision, **feedback, "trials": []}
             summary = {key: trial[key] for key in ("task", "state", "steps", "quality", "error")} | {"stage": stage}
             if "worker_limit" in trial:
@@ -896,6 +928,7 @@ class Trainer:
         reply = {"revision": candidate, "source": source, "error": error, "finished": finished}
         inspections = previous.get("inspections", []) if previous else []
         if requested:
+            reply["inspection_task"] = requested[-1]["task"]
             inspections = [item for item in inspections if item not in requested] + requested
             inspections = inspections[-TRAINING_INSPECTION_HISTORY_LIMIT:]
         if inspections:
@@ -947,14 +980,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
 
     def propose(incumbent, rows, history, previous):
         remaining = budget.report()
-        evidence = [{
-            key: row[key] for key in ("task", "game_id", "state", "levels", "total", "steps", "error")
-        } | {"observations": training_observations(row["observations"]),
-             "recent_moves": [event["move"] for event in row["trace"][-24:]],
-             "workers": [{"role": item["role"], "source": item.get("source", "")[:2500], "error": item.get("error")}
-                         for item in row["workers"][-4:]],
-             "probe_steps": row["probe_steps"], "fuel": row.get("fuel"),
-             "instructions_to_progress": row.get("instructions_to_progress")} for row in rows]
+        evidence = training_evidence(rows, previous.get("inspection_task") if previous else None)
         prompt = (
             "You are Articoder. Evolve yourself into a specialized ARC-AGI-3 harness, using only your "
             "training episodes for development and selection. An independent evaluator will run your saved "
@@ -999,8 +1025,9 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "can reference earlier bindings. Use nested if for short-circuit conditions. "
             f"{POLICY_DATA_CONTRACT} "
             "Recent challengers may include template_edit_against_incumbent, the exact checked edit "
-            "that produced the challenger from the Incumbent below. Otherwise the latest candidate "
-            "includes its full source. Use its runtime errors and worker receipts to repair that "
+            "that produced the challenger from the Incumbent below. changes_from_incumbent lists exact "
+            "subtree replacements at zero-based paths in Incumbent. Other candidates carry source or "
+            "a labeled source prefix. Use runtime errors and worker receipts to repair a "
             "candidate when it showed useful training progress. "
             "The last challenger's trace_difference gives the first differing action or frame versus the "
             "incumbent on the same training task, with up to four moves per policy starting there. "
@@ -1014,6 +1041,8 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "its view contains the public grid. Your pure checked program can use points, pixel-changes, map "
             "and the other data operations. It returns one small plain-data result under its chosen program name. "
             f"The last {TRAINING_INSPECTION_HISTORY_LIMIT} requested observations carry across retries in the round. "
+            "After an inspection the baseline includes detailed observations for that training task "
+            "and outcomes for every task. You may inspect any listed training episode. "
             'To test alternative moves from a recorded training position, return (probe-training "revision" "game" '
             'seed action-number paths), e.g. paths [[[1]] [[2] [1]]]. '
             f'Use up to eight paths and {min(probe_limit, TRAINING_ANALYSIS_FRAME_LIMIT)} moves total. Each path starts from the same verified '

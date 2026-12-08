@@ -7,9 +7,9 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import training_observations
+from arc_selfplay import challenger_feedback, training_evidence, training_observations
 from prog_eval import read_form, read_prog
-from releases import open_store
+from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
 from subscription import SubscriptionTimeout
 
@@ -46,6 +46,32 @@ def worlds(task):
 
 
 class ArcSelfPlayTests(TestCase):
+    def test_challenger_source_changes_reconstruct_across_branches(self):
+        padding = " ".join(f"(+ {i} x)" for i in range(36))
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [], [], None)
+            root = trainer.space.commit(f'(defprog f [x] (do "zero" {padding} 5))')
+            incumbent = trainer.space.commit(f'(defprog f [x] (do "zero" {padding} 9))', root)
+            sibling = trainer.space.commit(f'(defprog f [x] (do "one" {padding} 5))', root)
+            delta = challenger_feedback(incumbent, sibling, "", None)["changes_from_incumbent"]
+            self.assertEqual(len(delta), 2)
+            form = incumbent.form
+            for change in delta:
+                form = replace_subtree(form, change["path"], read_form(change["before"]), read_form(change["after"]))
+            self.assertEqual(form, sibling.form)
+
+    def test_inspection_followups_keep_every_games_progress_and_focus_frame_detail(self):
+        with TemporaryDirectory() as folder, closing(open_store(Path(folder) / STORE)) as db:
+            trainer = Trainer(db, Player(worlds, 4), [("first", 0), ("second", 0)], [], None)
+            good = trainer.space.commit(ADAPTIVE)
+            trials = trainer.evaluate(good, trainer.training, "training")
+            full = training_evidence(trials)
+            focused = training_evidence(trials, ["second", 0])
+            self.assertEqual(focused[1], full[1])
+            self.assertNotIn("observations", focused[0])
+            for key in ("task", "quality", "progress_steps", "worker_count", "recent_moves"):
+                self.assertEqual(focused[0][key], full[0][key])
+
     def test_prompt_row_patterns_round_trip_across_snapshots(self):
         row = "0011" * 16
         other = "a" * 64
