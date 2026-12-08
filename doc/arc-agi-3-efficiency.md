@@ -1,8 +1,10 @@
 # ARC efficiency experiment
 
-## Results through training round 39
+## Final results
 
 Articoder promoted twenty revisions. The latest, `dbbbce2c`, won one of five practice games and cleared 13 of 37 levels in fresh confirmation. It reached the third level clear on `ar25` on move 71. Every deployed revision and the starting policy cleared 0 of 12 levels on the two held-out games. All 42 held-out game trials passed independent replay.
+
+The first fresh confirmation comparison scored the starting policy at 12/37 and the final policy scored 13/37. Both confirmations won `ft09`. Worker replies are freshly drawn for each confirmation. On a fixed five-game engine workload, the final checkout took a median 5.77 CPU seconds in three runs. The starting engine previously took 14.23 seconds on the same workload. Each final replay reproduced 568 live moves, 535 probe SDK steps, nine recorded worker replies, the checked fuel counts and the public frames.
 
 In round 11, Articoder revised the maze tile classifier. On `ls20` it reached the same confirmed level on move 13 using 390,710 instructions, down from 433,397. In round 12 it used `in-region` to detect changes in the playfield. Its five confirmation games used 5,307,620 instructions in total through their respective last clears, compared with 5,314,278 for the parent.
 
@@ -95,6 +97,12 @@ Through round 39, training charged 30,000,416 input tokens and 565,754 output to
 | 39 | 1 | 26 | 335,945 | 26,440 | 20 | 6,154 | 13/37 |
 
 Trial SDK steps include live moves, probe moves, replayed prefixes and independent verification. For rounds 1–7 the total combines recorded moves and probes with the replay lengths of verified episodes. From round 8 the runner counts the SDK operations directly. Training diagnostics and held-out evaluations have separate receipts. A dash indicates that the round retained its incumbent.
+
+Round 40 stopped before completing a comparison. Its journal retained 24 returned trainer calls, and ten committed training trials accounted for 14 worker calls with usage. These records cover 804,295 input tokens, 17,877 output tokens and 3,542 trial SDK steps. One additional worker assignment lacked a usage receipt. The interrupted round produced no final budget report. Its two five-game practice draws both cleared 13 levels and neither changed the deployment. These partial counts are additional to the table.
+
+The eight-hour window began at 08:26:42 UTC on December 8. Training stopped at 16:37:25 UTC, 10 minutes and 43 seconds after the planned cutoff. The supervisor used a process timeout that did not track the full wall-clock interval across host suspension. The local supervisor now checks the wall clock between short process waits.
+
+The 21 external evaluations used separate allowances totaling 2,630,370 charged input and 250,100 charged output tokens. Their 42 independently replayed games took 5,251 live moves.
 
 The 1,260 journaled trainer calls and worker calls with usage receipts averaged 4.21 per minute of training-process wall time, including model waits. Rounds 9–25 also counted 29,365 checked policy requests such as moves, probes and delegations, averaging 5.05 per second. The trainer made another 315 requests to propose, evaluate or promote in that period.
 
