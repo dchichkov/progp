@@ -1,7 +1,7 @@
 """Train checked Articoder players on ARC and evaluate saved revisions separately."""
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout
 from contextvars import copy_context
@@ -61,6 +61,11 @@ REGION_OPERATIONS = (
     "(region grid x y width height) returns the pixels inside a rectangle as a flat row-major vector, "
     "clipped to the public grid. (in-region records x y width height) keeps the points or pixel changes "
     "inside that rectangle, preserving coordinates and order. (count-of values item) counts equal items in a vector. "
+)
+GRAPH_OPERATIONS = (
+    "(distances-to edges goals) returns the shortest number of directed edges from each node to any goal, "
+    "or -1 when unreachable. Build the graph from your observations. edges[i] lists i's outgoing neighbors; "
+    "nodes are zero-based integers. Up to 4096 nodes and 32768 edges. "
 )
 POLICY_DATA_CONTRACT = (
     'Arithmetic and comparisons take exactly two operands. (put memory "key" value) returns a new '
@@ -254,6 +259,40 @@ def pixel_changes(before, after):
     ]
 
 
+def distances_to(edges, goals):
+    """Multi-source breadth-first search over the reverse of a checked program's graph."""
+    if type(edges) is not list or len(edges) > 4096 or type(goals) is not list or len(goals) > 4096:
+        raise ValueError("distances-to takes adjacency and goal vectors of at most 4096 nodes")
+    size = len(edges)
+    incoming = [[] for _ in edges]
+    edge_count = 0
+    for node, neighbors in enumerate(edges):
+        if type(neighbors) is not list:
+            raise ValueError("Each node must list its outgoing neighbors in a vector")
+        edge_count += len(neighbors)
+        if edge_count > 32768:
+            raise ValueError("distances-to accepts at most 32768 edges")
+        for neighbor in neighbors:
+            if type(neighbor) is not int or not 0 <= neighbor < size:
+                raise ValueError("Neighbors must be integer node indices in the graph")
+            incoming[neighbor].append(node)
+    distances = [-1] * size
+    queue = deque()
+    for goal in goals:
+        if type(goal) is not int or not 0 <= goal < size:
+            raise ValueError("Goals must be integer node indices in the graph")
+        if distances[goal] < 0:
+            distances[goal] = 0
+            queue.append(goal)
+    while queue:
+        node = queue.popleft()
+        for parent in incoming[node]:
+            if distances[parent] < 0:
+                distances[parent] = distances[node] + 1
+                queue.append(parent)
+    return distances
+
+
 def quantify(aggregate):
     def apply(values_or_predicate, values=None):
         if values is None:
@@ -270,7 +309,7 @@ def capabilities():
         "map?": lambda value: type(value) is dict, "vector?": lambda value: type(value) is list,
         "append": lambda items, value: [*items, value],
         "points": points, "region": region, "in-region": in_region, "count-of": list.count,
-        "bounds": bounds, "pixel-changes": pixel_changes,
+        "bounds": bounds, "pixel-changes": pixel_changes, "distances-to": distances_to,
         "range": bounded_range, "map": lambda function, values: [function(x) for x in values],
         "filter": lambda function, values: [x for x in values if function(x)],
         "zip": lambda left, right: list(zip(left, right)), "sort": sorted,
@@ -1601,7 +1640,7 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             "The Python primitives (points grid color) return coordinates [x y], and (pixel-changes old-grid "
             "new-grid) returns [x y old new] records. (bounds coordinates) returns [left top right bottom], "
             "or [] for an empty collection. It also accepts pixel-changes records directly. "
-            f"{REGION_OPERATIONS}"
+            f"{REGION_OPERATIONS}{GRAPH_OPERATIONS}"
             "Use only defprog, let, if, fn, do, vector literals and the listed calls. In a let, each binding "
             "can reference earlier bindings. Use nested if for short-circuit conditions. "
             f"{POLICY_DATA_CONTRACT} "
@@ -1718,7 +1757,7 @@ def live_worker(budget):
             "grid_rows, actions, levels, state, width, height, total, workers_left, and probe_steps_left. "
             "The input snapshot summarizes the grid as [first-row last-row hex-colors] spans in grid_rows. "
             "(bounds coordinates) returns [left top right bottom], or [] for no points. It also accepts pixel-changes records. "
-            f"{REGION_OPERATIONS}"
+            f"{REGION_OPERATIONS}{GRAPH_OPERATIONS}"
             "(fuel-left) reads the episode's remaining checked instruction allowance. "
             "(try-worker worker view memory) runs a delegated worker and returns None on a worker runtime error. "
             f"Delegation, probes and skills share the parent episode's budget. {DELEGATION_LIMITS}Call them directly or use "

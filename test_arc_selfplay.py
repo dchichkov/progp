@@ -12,7 +12,7 @@ from contextlib import closing
 
 from arc_sdk import observation
 from arc_selfplay import ArcModelBudget, Player, REQUEST_OUTPUT_RESERVATION, ROUTE, STORE, TRAIN, Trainer, evaluate_saved, program
-from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, pixel_changes, points, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
+from arc_selfplay import analyze_samples, challenger_context, challenger_feedback, distances_to, pixel_changes, points, read_training_action, region, training_analyzer, training_evidence, training_observations, worker_result
 from prog_eval import read_form, read_prog
 from releases import open_store, replace_subtree
 from run_budget import InsufficientTokens
@@ -241,6 +241,16 @@ class ArcSelfPlayTests(TestCase):
             analyze_samples(lambda _: "x" * 13000, [])
         with self.assertRaisesRegex(ValueError, "plain-data"):
             analyze_samples(lambda _: object(), [])
+
+    def test_directed_distances_follow_edges_to_any_supplied_goal(self):
+        graph = [[1, 2], [0, 3], [2], [], [1], []]
+        self.assertEqual(distances_to(graph, [3, 5, 3]), [2, 1, -1, 0, 2, 0])
+        self.assertEqual(distances_to(graph, []), [-1] * 6)
+        self.assertEqual(distances_to([], []), [])
+        for neighbors, goals in (([[False]], [0]), ([[1]], []), ([[]], [-1]), ([0], []),
+                                 ([[]] * 4097, []), ([[0] * 32769], [])):
+            with self.assertRaises(ValueError):
+                distances_to(neighbors, goals)
 
     def test_in_region_retains_coordinates_and_complete_changes(self):
         run = training_analyzer(read_prog("(defprog select [args] (in-region (get args 0) -1 1 3 2))"), 1)

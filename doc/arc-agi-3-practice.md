@@ -58,6 +58,10 @@ When these measures tie, the trainer compares checked instructions spent reachin
 
 The harness can call `(try-worker worker view memory)` to receive `None` on a delegated worker's runtime error and choose a fallback. It can check returned data with `map?` and `vector?` before consuming it. The worker's instructions and effects still count against the episode allowances. The harness can check `(fuel-left)` before spending instructions on search. Training receipts include the highest instruction cost among completed moves and the fuel remaining after the last move. The harness can return `None` to end an episode while preserving its verified progress.
 
+## Planning on a graph
+
+Use `(distances-to edges goals)` to plan on a graph built by your policy or worker. Each entry of `edges` is the vector of outgoing neighbors of that zero-based node. The result gives the shortest directed distance from each node to any supplied goal, with `-1` for unreachable nodes. For example, `(distances-to [[1] [2] [] []] [2])` returns `[2 1 0 -1]`. In a maze the harness still decides which locations are passable, which transitions are legal and which public features identify a goal.
+
 ## Run
 
 Install Hy and the pinned SDK in one environment, and cache the pinned public versions with the official SDK before running offline. `--cache` accepts the SDK cache directory. The default is `arc_practice_environments` in the active Python environment’s `purelib` directory. Training with `--rounds` greater than zero uses the signed-in Codex CLI to propose checked Articoder source.
