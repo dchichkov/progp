@@ -1,5 +1,5 @@
 ;; Trained Articoder ARC policy
-;; Stored revision 59e6be664a8b93148081ec97437b7090ddd3392cf000b719b89fa82985a9e383
+;; Stored revision b1dd6c8e98f99c75c677b37ba9789b03af4f28fe5758c529c5e41ca731fd843e
 (defprog arc-policy [view memory]
   (let [g (get view "grid")
         w (get view "width")
@@ -509,15 +509,13 @@
                                   (all [(>= x 8) (>= y 8) (< (+ x 9) w) (< (+ y 9) h)])
                                   (let [c (color p)]
                                     (if
-                                      (all
-                                        [(contains [9 8 12] c)
-                                         (= c (at (+ x 1) y))
-                                         (= c (at x (+ y 1)))
-                                         (= c (at (+ x 1) (+ y 1)))
-                                         (= (at (- x 4) y) 4)
-                                         (= (at (+ x 4) y) 4)
-                                         (= (at x (- y 4)) 4)
-                                         (= (at x (+ y 4)) 4)])
+                                      (if (contains [9 8 12] c)
+                                        (if (= (at (- x 4) y) 4)
+                                          (if (= (at (+ x 4) y) 4)
+                                            (all [(= (at x (- y 4)) 4) (= (at x (+ y 4)) 4) (= c (at (+ x 1) y)) (= c (at x (+ y 1))) (= c (at (+ x 1) (+ y 1)))])
+                                            False)
+                                          False)
+                                        False)
                                       (all
                                         (fn
                                           [q]
