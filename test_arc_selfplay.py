@@ -764,11 +764,13 @@ class ArcSelfPlayTests(TestCase):
                 nonlocal handle
                 match next(calls):
                     case 0:
-                        return path + '0 [[[1] [1]]] ' + measure + ')'
+                        return '(with-training-note "corridor" "Two moves reach the corner." ' + path + '0 [[[1] [1]]] ' + measure + '))'
                     case 1:
                         sample = previous["inspections"][-1]
                         self.assertEqual(sample["result"], [0, 1, 2])
                         handle = sample["continuations"][0]["from"]
+                        self.assertEqual(previous["training_notes"][0]["positions"],
+                                         {"task": ["seen", 0], "proposal": handle[0], "branches": [[0, 2]]})
                         return path + f'[{handle[0]} {handle[1]}] [[[2] [1]]] ' + measure + ')'
                     case _:
                         sample = previous["inspections"][-1]
@@ -790,9 +792,21 @@ class ArcSelfPlayTests(TestCase):
             end, = db.execute("SELECT MAX(proposal) FROM arc_training_branches").fetchone()
             with self.assertRaisesRegex(ValueError, "episode move limit"):
                 restarted.inspect_training(read_form(path + f'[{end} 0] [[[1] [1]]])'), recorded)
+            parent = restarted.space.active(ROUTE, "arc-policy")
+            child = restarted.space.commit('(defprog arc-policy [view memory] [[2] memory])', parent)
+            restarted.space.authorize(ROUTE, child.program, restarted.suite, lambda _: True)
+            restarted.space.activate(ROUTE, child, parent.id)
+            current, = restarted.evaluate(child, [("seen", 0)], "training")
+            current_records = {("incumbent", ("seen", 0)): current}
+            catalog = read_form('(inspect-training "incumbent" "seen" 0 "positions")')
+            groups = restarted.inspect_training(catalog, current_records)[0]["positions"]
+            self.assertIn({"proposal": handle[0], "topic": "corridor", "note": "Two moves reach the corner.",
+                           "branches": [[0, 2]]}, groups)
+            resumed, = restarted.inspect_training(form, current_records)
+            self.assertEqual((resumed["position_source_revision"], resumed["result"]), (parent.id, [2, 4]))
             Corridor.altered = True
             with self.assertRaisesRegex(ValueError, "could not be reproduced"):
-                restarted.inspect_training(form, recorded)
+                restarted.inspect_training(form, current_records)
 
     def test_training_probes_branch_from_verified_frames_and_account_for_sdk_work(self):
         class TwoMoves(World):

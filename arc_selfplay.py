@@ -1099,6 +1099,30 @@ class Trainer:
             summary[label] = diagnostic_score(trial)
         return [summary], (palette, *trials)
 
+    def is_active_policy(self, revision):
+        return self.db.execute(
+            "SELECT revision FROM deployments WHERE environment=? AND program=? ORDER BY seq DESC LIMIT 1",
+            (ROUTE, POLICY),
+        ).fetchone() == (revision,)
+
+    def training_positions(self, trial):
+        groups = {}
+        for proposal, branch, depth, topic, note in self.db.execute(
+            "SELECT b.proposal,b.branch,json_array_length(b.trace),n.topic,n.note FROM arc_training_branches b "
+            "LEFT JOIN arc_training_notes n ON n.proposal=b.proposal "
+            "WHERE b.game=? AND b.seed=? AND b.game_id=? AND b.initial=? AND (b.revision=? OR ?) "
+            "ORDER BY b.proposal DESC,b.branch",
+            (*trial["task"], trial["game_id"], trial["initial"], trial["revision"], self.is_active_policy(trial["revision"])),
+        ):
+            if proposal not in groups:
+                if len(groups) == 6:
+                    break
+                groups[proposal] = {"proposal": proposal, "branches": []}
+                if topic is not None:
+                    groups[proposal].update(topic=topic, note=note)
+            groups[proposal]["branches"].append([branch, depth])
+        return list(groups.values())
+
     def inspect_training(self, form, recordings, usage=None, branches=None):
         probing = bool(form) and form[0] == Symbol("probe-training")
         arities = (6, 7) if probing else (5, 6)
@@ -1112,6 +1136,8 @@ class Trainer:
         usage = Counter() if usage is None else usage
         if probing:
             return self.probe_training(trial, requested, form[5], form[6] if len(form) == 7 else None, usage, branches)
+        if len(form) == 5 and requested == String("positions"):
+            return [{"revision": trial["revision"], "task": trial["task"], "positions": self.training_positions(trial)}]
         limit = TRAINING_ANALYSIS_FRAME_LIMIT if len(form) == 6 else TRAINING_INSPECTION_HISTORY_LIMIT
         actions = requested if isinstance(requested, List) else [requested]
         if not 1 <= len(actions) <= limit or not all(isinstance(action, Integer) for action in actions):
@@ -1142,17 +1168,20 @@ class Trainer:
 
     def probe_training(self, trial, prefix, paths, measurement, usage, branches=None):
         identity = (trial["revision"], *trial["task"], trial["game_id"], trial["initial"])
+        source_revision = trial["revision"]
         if isinstance(prefix, Integer) and 0 <= prefix <= len(trial["trace"]):
             trace = trial["trace"][:int(prefix)]
         elif (isinstance(prefix, List) and len(prefix) == 2 and all(isinstance(i, Integer) for i in prefix)
               and 0 < prefix[0] < 2**63 and 0 <= prefix[1] < 8):
             row = self.db.execute(
-                "SELECT trace FROM arc_training_branches WHERE proposal=? AND branch=? AND revision=? "
-                "AND game=? AND seed=? AND game_id=? AND initial=?", (*map(int, prefix), *identity),
+                "SELECT revision,trace FROM arc_training_branches WHERE proposal=? AND branch=? AND (revision=? OR ?) "
+                "AND game=? AND seed=? AND game_id=? AND initial=?",
+                (*map(int, prefix), identity[0], self.is_active_policy(identity[0]), *identity[1:]),
             ).fetchone()
             if row is None:
                 raise ValueError("No matching training continuation for this revision and starting layout.")
-            trace = json.loads(row[0])
+            source_revision, raw = row
+            trace = json.loads(raw)
         else:
             raise ValueError("Start a training probe at a recorded action number or a [proposal branch] continuation.")
         if not isinstance(paths, List) or not 1 <= len(paths) <= 8:
@@ -1207,6 +1236,8 @@ class Trainer:
                 route = [{"move": event["move"], "frame": event["frame"]} for event in trace] + suffix
                 branches.append((branch, identity, route))
         result = {"result": outcomes} if analyzer is None else analyze_samples(analyzer, samples)
+        if source_revision != trial["revision"]:
+            result["position_source_revision"] = source_revision
         return [{"revision": trial["revision"], "task": trial["task"], "probe_from": len(trace), **result}]
 
     def effect(self, pending, comparison=None, evaluated=None):
@@ -1289,15 +1320,24 @@ class Trainer:
         try:
             context = previous
             notes = self.db.execute(
-                "SELECT topic, note, incumbent FROM arc_training_notes n JOIN arc_proposals p ON p.id=n.proposal "
+                "SELECT n.proposal, topic, note, incumbent FROM arc_training_notes n JOIN arc_proposals p ON p.id=n.proposal "
                 "WHERE proposal IN (SELECT MAX(proposal) FROM arc_training_notes GROUP BY topic) "
                 "ORDER BY proposal DESC LIMIT 6"
             ).fetchall()
             if notes:
-                context = (previous or {"source": None, "revision": None, "error": None}) | {
-                    "training_notes": [{"topic": topic, "note": body, "incumbent": revision}
-                                       for topic, body, revision in notes]
-                }
+                findings = []
+                for proposal, topic, body, revision in notes:
+                    finding = {"topic": topic, "note": body, "incumbent": revision}
+                    for branch, game, seed, game_id, initial, depth in self.db.execute(
+                        "SELECT branch,game,seed,game_id,initial,json_array_length(trace) FROM arc_training_branches "
+                        "WHERE proposal=? ORDER BY branch", (proposal,),
+                    ):
+                        baseline = baseline_by_task.get((game, seed))
+                        if baseline and (baseline["game_id"], baseline["initial"]) == (game_id, initial):
+                            position = finding.setdefault("positions", {"task": [game, seed], "proposal": proposal, "branches": []})
+                            position["branches"].append([branch, depth])
+                    findings.append(finding)
+                context = (previous or {"source": None, "revision": None, "error": None}) | {"training_notes": findings}
             past = self.prior_training_levels(incumbent.id)
             proposal_evidence = []
             for trial in evidence:
@@ -1536,8 +1576,11 @@ def live_proposer(path, budget, worker_limit=WORKER_LIMIT, probe_limit=16):
             'the same total. Append a pure (defprog measure [samples] ...) '
             'to examine full views. Its first sample is the common start with branch None and step 0; subsequent '
             'samples identify the branch, step and move. Each unfinished path can return a continuation. '
-            'Pass its from pair [proposal branch] in place of action-number on the same revision, game and seed '
-            'to replay and verify that path before testing new moves, up to the episode move limit. '
+            'Pass its from pair [proposal branch] in place of action-number to replay and verify that path '
+            'before testing new moves, up to the episode move limit. The incumbent can resume earlier policies\' '
+            'public training paths on the same game, seed and starting frame. Your training notes include matching '
+            'positions, with branches listed as [branch, action-number]. To find the six most recent sets for a '
+            'task, use (inspect-training "incumbent" "game" seed "positions"). '
             'Probes are experiments and do not select a policy. '
             'Use (test-workers "revision" "game" seed worker-limit) to compare a recorded training episode '
             'against the same harness with fewer workers. It makes zero new model calls. Exact recorded '
