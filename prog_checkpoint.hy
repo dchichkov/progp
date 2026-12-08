@@ -17,7 +17,6 @@ behavior. Use an integrity-checked store for the payload and simulator state.
 (import json)
 (import hashlib [sha256])
 (import math [isfinite])
-(import types [MappingProxyType])
 (import hy.models [Symbol])
 (import prog_eval [Need Suspension _Closure _as-closure _call-frame])
 
@@ -73,7 +72,7 @@ behavior. Use an integrity-checked store for the payload and simulator state.
   value)
 
 (defn _check-program [program]
-  (when (not (and (is (type program) _Closure) (is-not program.form None)))
+  (when (not (and (is (type program) _Closure) (is-not program.form None) (is-not program._name None)))
     (_fail "expected a compiled program.")))
 
 (defn _profile [program [helper None]]
@@ -138,17 +137,11 @@ behavior. Use an integrity-checked store for the payload and simulator state.
     (_fail "invalid remaining fuel.")))
 
 (defn _locals [program env names]
-  (setv values [])
-  (for [name (reversed names)]
-    (setv [layer env] env)
-    (.append values (get layer name)))
-  (.reverse values)
-  (setv [root parent] env)
-  (when (or (is-not parent program._env)
-            (and (not (in program._name program._params))
-                 (is-not (get root program._name) program)))
+  ;; Named programs start with their capabilities and recursive self binding.
+  (when (or (!= (len env) (+ 2 (len program._params) (len names)))
+            (is-not (get env 0) (get program._env 0)) (is-not (get env 1) program))
     (_fail "root environment does not belong to the supplied program."))
-  (+ (lfor name program._params (get root name)) values))
+  (cut env 2 None))
 
 (defn _list-depth [row depths]
   (setv depth 1)
@@ -407,8 +400,7 @@ behavior. Use an integrity-checked store for the payload and simulator state.
         [code _ env fuel] (_call-frame program (cut values 0 arity))
         caps (get program._env 0)
         hosts (dfor name (.values host-names) name (get caps name)))
-  (for [[name value] (zip names (cut values arity None))]
-    (setv env #((MappingProxyType {name value}) env)))
+  (.extend env (cut values arity None))
   #(#(code pc env fuel)
     (lfor item slots
       (if (revision-ref? item) (read-ref item) (_stack-value item program hosts rows)))))
@@ -557,7 +549,6 @@ behavior. Use an integrity-checked store for the payload and simulator state.
             (json.dumps (get data "args") :ensure_ascii False))
     (_fail "request arguments mismatch."))
   (setv env (get (_call-frame program (cut locals 0 nparams)) 2))
-  (for [[binding value] (zip names (cut locals nparams None))]
-    (setv env #((MappingProxyType {binding value}) env)))
+  (.extend env (cut locals nparams None))
   (Suspension (Need name #* args) [remaining]
               #(#(program._code pc env program._fuel) stack []) (get caps cap)))

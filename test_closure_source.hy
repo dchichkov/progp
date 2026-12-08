@@ -61,6 +61,18 @@
       (else
         (.fail self "closure-source accepted a referenced opaque capture"))))
 
+  (defn test_export_retains_captures_used_only_by_a_grandchild [self]
+    (setv caps {"+" operator.add}
+          make (self.compile-source
+            "(defprog make [x] (let [saved (fn [a] (fn [b] (fn [c] (+ x (+ a (+ b c)))))) x 90] saved))"
+            caps)
+          outer (make 7)
+          restored (self.compile-source (prog_eval.closure-source outer) caps))
+    (for [f [outer restored]]
+      (.assertEqual self (((f 2) 3) 5) 17))
+    (with [(.assertRaisesRegex self ValueError "shadow")]
+      (prog_eval.closure-source outer "+")))
+
   (defn test_nested_closures_distinguish_capabilities_from_shadowing_lets [self]
     (setv caps {"op" operator.add}
           make-pair (self.compile-source

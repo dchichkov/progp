@@ -26,6 +26,13 @@
   (json.loads (json.dumps (freeze waiting program))))
 
 (defclass CheckpointTests [unittest.TestCase]
+  (defn test_portable_root_requires_a_named_program [self]
+    (setv make (checked "(defprog make [offset] (fn [x] (+ offset (need \"score\" x))))" [])
+          closure (make 7)
+          pending (start closure 3))
+    (with [(.assertRaisesRegex self ValueError "compiled program")]
+      (freeze pending closure)))
+
   (defn assert-need [self waiting arg]
     (.assertIsInstance self waiting Suspension)
     (.assertTrue self waiting.pending)

@@ -299,11 +299,50 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (.__init__ (super))
     (setv self.caps caps self.resolve-revision resolve-revision)))
 
+(defclass _Slots [dict]
+  "Lexical names and their positions in the active call frame."
+  (defn __init__ [self [parent None]]
+    (.__init__ (super) (or parent {}))
+    ;; Slot zero holds the program's capability mapping.
+    (setv self.next-slot (if (is parent None) 1 parent.next-slot)))
+
+  (defn bind [self name]
+    (setv (get self name) self.next-slot)
+    (+= self.next-slot 1)))
+
 (defn _compile-body [body scope caps resolve-revision]
   (setv code (_Code caps resolve-revision))
   (_sequence body scope code)
   (_emit code "return")
   (tuple code))
+
+(defn _capture-slots [code limit]
+  "Find enclosing slots read directly or captured by a nested function."
+  (setv captures {})
+  (for [[op operand] code]
+    (for [[name slot] (cond (= op "load") #(operand)
+                            (= op "closure") (get operand 3)
+                            True #())]
+      (when (< slot limit) (setv (get captures name) slot))))
+  (tuple (.items captures)))
+
+(defn _compact-fn [code outer-size]
+  ;; A closure pins only its referenced values. Its new call frame begins
+  ;; with capabilities, these captures, then its arguments and local lets.
+  (setv captures (_capture-slots code outer-size)
+        indices (dfor [i [_ slot]] (enumerate captures 1) slot i)
+        first-local (+ 1 (len captures))
+        result [])
+  (defn translate [binding]
+    (setv [name slot] binding)
+    #(name (if (< slot outer-size) (get indices slot) (+ first-local (- slot outer-size)))))
+  (for [[op operand] code]
+    (cond
+      (= op "load") (setv operand (translate operand))
+      (= op "closure") (setv [params body form nested] operand
+                              operand #(params body form (tuple (map translate nested)))))
+    (.append result #(op operand)))
+  #((tuple result) captures))
 
 (defn _compile-expr [node scope code]
   (setv kind (type node))
@@ -315,7 +354,7 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (setv name (str node))
       (cond
         (in name _literals) (_emit code "constant" (get _literals name))
-        (in name scope) (_emit code "load" name)
+        (in name scope) (_emit code "load" #(name (get scope name)))
         (in name code.caps) (_emit code "capability" #(name (get code.caps name)))
         True (raise (ValueError (+ "Unbound name: " name)))))
 
@@ -359,9 +398,11 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
         (= tag "fn")
         (do
           (when (< (len node) 3) (raise (ValueError "fn needs parameters and a body.")))
-          (setv params (_parameters (get node 1))
-                body (_compile-body (cut node 2 None) (.union scope params) code.caps code.resolve-revision))
-          (_emit code "closure" #(params body node)))
+          (setv params (_parameters (get node 1)) inner (_Slots scope))
+          (for [name params] (.bind inner name))
+          (setv [body captures] (_compact-fn
+            (_compile-body (cut node 2 None) inner code.caps code.resolve-revision) scope.next-slot))
+          (_emit code "closure" #(params body node captures)))
 
         (= tag "let")
         (do
@@ -369,12 +410,12 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
           (setv bindings (get node 1))
           (when (not (and (is (type bindings) List) (= (% (len bindings) 2) 0)))
             (raise (ValueError "let bindings must be a vector of name/value pairs.")))
-          (setv inner (set scope))
+          (setv inner (_Slots scope))
           (for [i (range 0 (len bindings) 2)]
             (setv name (_binding-name (get bindings i)))
             (_compile-expr (get bindings (+ i 1)) inner code)
             (_emit code "bind" name)
-            (.add inner name))
+            (.bind inner name))
           (_sequence (cut node 2 None) inner code)
           (_emit code "unbind" (// (len bindings) 2)))
 
@@ -411,22 +452,14 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
       (return (if (is (type runner) _Closure) runner None))))
   None)
 
-(defn _free-names [code params]
-  (setv names (set))
-  (defn visit [code bound]
-    ;; Each compiled branch balances its lexical bindings, so a linear
-    ;; scan sees the right scope without evaluating either branch.
+(defn _free-bindings [code capture-limit]
+  (setv names (dict (_capture-slots code capture-limit)))
+  (defn visit [code]
     (for [[op operand] code]
       (cond
-        (= op "load") (when (not (in operand bound)) (.add names operand))
-        (= op "capability") (.add names (get operand 0))
-        (= op "bind") (.append bound operand)
-        (= op "unbind") (when operand (setv bound (cut bound 0 (- operand))))
-        (= op "closure")
-        (do
-          (setv [params body _] operand)
-          (visit body (+ bound (list params)))))))
-  (visit code (list params))
+        (= op "capability") (.setdefault names (get operand 0) None)
+        (= op "closure") (visit (get operand 1)))))
+  (visit code)
   names)
 
 (defn _source-form [node]
@@ -455,18 +488,14 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   "
   (when (not (and (is (type closure) _Closure) (is closure._name None)))
     (raise (TypeError "closure-source expects a returned checked fn.")))
-  (setv free (_free-names closure._code closure._params) bindings [])
+  (setv free (_free-bindings closure._code (len closure._env)) bindings [])
   (for [capture (sorted free)]
-    (setv env closure._env)
-    ;; The last frame holds capabilities, not lexical captures.
-    (while (is-not (get env 1) None)
-      (setv [frame env] env)
-      (when (in capture frame)
-        (setv value (get frame capture))
-        (when (not (in (type value) #(int str)))
-          (raise (TypeError (+ "Cannot export lexical capture: " capture))))
-        (.extend bindings [capture (if (is (type value) str) (hy.repr value) (str value))])
-        (break))))
+    (setv slot (get free capture))
+    (when (is-not slot None)
+      (setv value (get closure._env slot))
+      (when (not (in (type value) #(int str)))
+        (raise (TypeError (+ "Cannot export lexical capture: " capture))))
+      (.extend bindings [capture (if (is (type value) str) (hy.repr value) (str value))])))
   (cond
     (is name None)
     (do
@@ -499,16 +528,10 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
   (when (!= (len args) (len closure._params))
     (raise (TypeError (.format "Expected {} arguments, got {}."
                               (len closure._params) (len args)))))
-  (setv bindings (dict (zip closure._params args)))
-  (when (is-not closure._name None)
-    (.setdefault bindings closure._name closure))
-  #(closure._code 0 #((MappingProxyType bindings) closure._env) closure._fuel))
-
-(defn _lookup [env name]
-  (while (is-not env None)
-    (setv [frame env] env)
-    (when (in name frame) (return (get frame name))))
-  (raise (RuntimeError "Checked name missing from lexical environment.")))
+  (setv env (list closure._env))
+  (when (is-not closure._name None) (.append env closure))
+  (.extend env args)
+  #(closure._code 0 env closure._fuel))
 
 (defn _take [stack count]
   (setv start (- (len stack) count) items (cut stack start None))
@@ -530,17 +553,19 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (cond
       (= op "constant") (.append stack operand)
       (= op "capability") (.append stack (get operand 1))
-      (= op "load") (.append stack (_lookup env operand))
+      (= op "load") (.append stack (get env (get operand 1)))
       (= op "drop") (.pop stack)
       (= op "vector") (.append stack (_take stack operand))
       (= op "jump") (setv pc operand)
       (= op "jump-if-false") (when (not (.pop stack)) (setv pc operand))
-      (= op "bind") (setv env #((MappingProxyType {operand (.pop stack)}) env))
-      (= op "unbind") (for [_ (range operand)] (setv env (get env 1)))
+      (= op "bind") (.append env (.pop stack))
+      (= op "unbind") (when operand (del (cut env (- operand) None)))
       (= op "closure")
       (do
-        (setv [params body form] operand)
-        (.append stack (_Closure params body env fuel :form form)))
+        (setv [params body form captures] operand
+              pinned (if captures #((get env 0) #* (gfor [_ slot] captures (get env slot)))
+                                   #((get env 0))))
+        (.append stack (_Closure params body pinned fuel :form form)))
       (= op "apply")
       (do
         (setv arity (get operand 0)
@@ -585,7 +610,8 @@ Fuel counts evaluator instructions, not work performed inside a host callable.
     (when (not (and (is (type key) str) (_binding-spelling key)))
       (raise (ValueError "Each capability key must be a valid string name.")))
     (setv (get values key) value))
-  (setv scope (.union (set params) [name])
-        code (_compile-body body scope values resolve-revision)
-        env #((MappingProxyType values) None))
+  (setv scope (_Slots))
+  (for [binding [name #* params]] (.bind scope binding))
+  (setv code (_compile-body body scope values resolve-revision)
+        env #((MappingProxyType values)))
   (_Closure params code env fuel name form))
