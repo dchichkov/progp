@@ -399,9 +399,18 @@ def capabilities():
     }
 
 
-def program(name, extra=None, fuel=4096):
-    path = ROOT / f"{name}.arti"
-    return compile_prog(read_prog(path.read_text()), capabilities() | (extra or {}), fuel=fuel)
+def program_form(name, language):
+    if language == "python":
+        from pyprogp.syntax import definition
+        path = ROOT / "pyprogp" / "arc_programs" / (name.replace("-", "_") + ".py")
+        return definition(path.read_text())
+    if language != "lisp":
+        raise ValueError(f"Unknown policy language: {language}")
+    return read_prog((ROOT / f"{name}.arti").read_text())
+
+
+def program(name, extra=None, fuel=4096, *, language="lisp"):
+    return compile_prog(program_form(name, language), capabilities() | (extra or {}), fuel=fuel)
 
 
 def need(name, *args):
@@ -411,8 +420,8 @@ def need(name, *args):
 
 
 @cache
-def policy_capabilities():
-    checked_map = program("arc-map-checked")
+def policy_capabilities(language="lisp"):
+    checked_map = program("arc-map-checked", language=language)
     return capabilities() | {
         "map-checked": checked_map,
         "fuel-left": fuel_left,
@@ -915,7 +924,8 @@ def decision_after_clear(trial, path):
 
 
 class Player:
-    def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0, fuel=PLAY_FUEL, *, game_jobs=1):
+    def __init__(self, worlds, steps, worker=None, worker_limit=0, probe_limit=0, fuel=PLAY_FUEL, *, game_jobs=1, language="lisp"):
+        self.language = language
         self.worlds = worlds
         self.frame_bytes = SDKWorlds.frame_bytes if type(worlds) is SDKWorlds else frame_bytes
         self.frame_fingerprint = SDKWorlds.frame_fingerprint if type(worlds) is SDKWorlds else fingerprint
@@ -927,7 +937,7 @@ class Player:
         if type(game_jobs) is not int or game_jobs < 1:
             raise ValueError("game_jobs must be a positive integer")
         self.game_jobs = game_jobs
-        self.play = program("arc-play", {"need": need, "fuel-left": fuel_left}, fuel=fuel)
+        self.play = program("arc-play", {"need": need, "fuel-left": fuel_left}, fuel=fuel, language=language)
 
     def trials(self, revision, tasks, comparison=None, *, profile=False):
         """Yield receipts in suite order, sharing paired worker replies per task."""
@@ -1032,10 +1042,14 @@ class Player:
                     receipt["source"] = reply["source"]
                     if worker_replies is not None and not reused:
                         worker_replies[slot] = {"result": reply, "error": None}
-                    form = read_prog(reply["source"])
-                    if str(form[1]) != "arc-worker" or tuple(map(str, form[2])) != POLICY_SIGNATURE:
-                        raise ValueError("Expected (defprog arc-worker [view memory] ...)")
-                    worker = compile_prog(form, policy_capabilities())
+                    if self.language == "python" and not (replay_only and reply["source"].lstrip().startswith("(")):
+                        from pyprogp.syntax import definition
+                        form = definition(reply["source"])
+                    else:
+                        form = read_prog(reply["source"])
+                    if str(form[0]) != "defprog" or str(form[1]) != "arc-worker" or tuple(map(str, form[2])) != POLICY_SIGNATURE:
+                        raise ValueError("Expected an arc_worker definition with parameters view and memory")
+                    worker = compile_prog(form, policy_capabilities(self.language))
                     worker_receipts[worker] = receipt
                     programs.append(worker)
                 except (ValueError, TypeError, KeyError, SyntaxError) as error:
@@ -1209,13 +1223,13 @@ class Trainer:
         self.training = training
         self.confirmation = confirmation
         self.propose = propose
-        self.space = Space(db, policy_capabilities())
+        self.space = Space(db, policy_capabilities(player.language))
         # Retries frequently inspect the same recent, immutable challenger revisions.
         self.recent_revision = lru_cache(maxsize=4)(self.space.load)
         self.prior_training_levels = lru_cache(maxsize=1)(self._prior_training_levels)
-        self.better = program("arc-better")
-        draft = program("arc-propose", {"need": need, "better?": self.better})
-        self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft}, fuel=EVOLVE_FUEL)
+        self.better = program("arc-better", language=player.language)
+        draft = program("arc-propose", {"need": need, "better?": self.better}, language=player.language)
+        self.evolve = program("arc-evolve", {"need": need, "draft-policy": draft}, fuel=EVOLVE_FUEL, language=player.language)
         self.trials = 0
         self.trial_sdk_calls = Counter()
         self.policy_effects = Counter()
@@ -1332,7 +1346,7 @@ class Trainer:
         incumbent = self.space.active(ROUTE, POLICY)
         if incumbent is not None:
             return incumbent
-        seed = self.space.commit((ROOT / "arc-policy.arti").read_text())
+        seed = self.space.commit(program_form("arc-policy", self.player.language))
         self.space.authorize(
             ROUTE, POLICY, self.suite,
             lambda revision: all(row["verified"] for row in self.evaluate(revision, self.confirmation, "bootstrap")),
@@ -1394,7 +1408,7 @@ class Trainer:
             raise ValueError("Choose a worker limit between zero and the recorded episode allowance.")
         replies = recorded_worker_replies(baseline)
         player = Player(self.player.worlds, self.player.steps, worker_limit=int(limit),
-                        probe_limit=self.player.probe_limit, fuel=self.player.fuel)
+                        probe_limit=self.player.probe_limit, fuel=self.player.fuel, language=self.player.language)
         alternate = player.trial(self.recent_revision(baseline["revision"]), task, replies, replay_only=True)
         self.worker_limit_sdk.update(alternate["sdk_calls"])
         matched = alternate["game_id"] == baseline["game_id"] and alternate["initial"] == baseline["initial"]
@@ -1449,7 +1463,7 @@ class Trainer:
                 session = (PracticePosition(self.player, task, recorded["game_id"], recorded["initial"], prefix, prefix_usage)
                            if prefix else self.player.worlds(task))
                 return PaletteSession(session, mapping, recorded["game_id"], expected)
-            player = Player(worlds, int(moves), self.player.worker, int(workers), self.player.probe_limit, self.player.fuel)
+            player = Player(worlds, int(moves), self.player.worker, int(workers), self.player.probe_limit, self.player.fuel, language=self.player.language)
             try:
                 trial = player.trial(policy, task, replies)
             finally:
@@ -1720,7 +1734,7 @@ class Trainer:
             return PracticePosition(self.player, task, game_id, initial, prefix, self.restart_sdk)
 
         player = Player(worlds, moves, self.player.worker if workers else None, workers,
-                        self.player.probe_limit, self.player.fuel)
+                        self.player.probe_limit, self.player.fuel, language=self.player.language)
         policy = self.recent_revision(trial["revision"])
         before = self.restart_sdk.copy()
         outcome = player.trial(policy, task)
@@ -1793,7 +1807,7 @@ class Trainer:
 
         end = max(actions)
         player = Player(self.player.worlds, end, worker_limit=trial.get("worker_limit", self.player.worker_limit),
-                        probe_limit=self.player.probe_limit, fuel=self.player.fuel)
+                        probe_limit=self.player.probe_limit, fuel=self.player.fuel, language=self.player.language)
         observers = {name: partial(capture, name) for name in names}
         replay = player.trial(self.recent_revision(trial["revision"]), tuple(trial["task"]),
                               recorded_worker_replies(trial), replay_only=True, observe_decision=observe,
@@ -1915,7 +1929,7 @@ class Trainer:
 
     def run_probe_program(self, form, identity, trace, usage, branches, discoveries, limit):
         caps = capabilities() | {"try-move": lambda parent, move: need("try-move", parent, move),
-                                 "map-checked": policy_capabilities()["map-checked"]}
+                                 "map-checked": policy_capabilities(self.player.language)["map-checked"]}
         experiment = compile_prog(form, caps, fuel=TRAINING_ANALYSIS_FUEL_PER_FRAME * (1 + limit))
         if len(experiment.form[2]) != 1:
             raise ValueError("A training probe program takes one starting position with node and view fields.")
@@ -2204,6 +2218,9 @@ class Trainer:
             print(f"Articoder policy proposal timed out: {error}", file=sys.stderr)
         if source:
             try:
+                if self.player.language == "python":
+                    from pyprogp.arc_language import training_source
+                    source = training_source(source)
                 form, source = read_training_action(source)
                 if isinstance(form, Expression) and form and form[0] == Symbol("with-training-note"):
                     if (len(form) != 4 or not all(isinstance(arg, String) for arg in form[1:3])
@@ -2347,7 +2364,9 @@ class Trainer:
                 reply["inspection_task"] = inspections[-1]["task"]
         return pending.resume(reply)
 
-    def run(self, rounds, budget=None):
+    def run(self, rounds, budget=None, *, attempt_limit=None):
+        if attempt_limit is not None and (type(attempt_limit) is not int or attempt_limit < 1):
+            raise ValueError("The proposal limit must be a positive integer")
         if budget is not None:
             budget.begin_round()
         incumbent = self.bootstrap()
@@ -2355,7 +2374,8 @@ class Trainer:
         stopped = None
         round_reports = []
         # Preserve the retry bound for callers without a shared model allowance.
-        attempt_limit = 3 if budget is None else None
+        if budget is None and attempt_limit is None:
+            attempt_limit = 3
         for index in range(rounds):
             if index and budget is not None:
                 budget.begin_round()
@@ -2670,7 +2690,7 @@ def evaluate_saved(path, player, revisions, seeds):
     started = monotonic()
     uri = (path / STORE).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
-        space = Space(db, policy_capabilities())
+        space = Space(db, policy_capabilities(player.language))
         active = space.active(ROUTE, POLICY)
         if active is None:
             raise ValueError("No deployed Articoder player")
@@ -2695,6 +2715,7 @@ def evaluate_saved(path, player, revisions, seeds):
 
 def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--language", choices=("lisp", "python"), default="lisp")
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--steps", type=int, default=128)
@@ -2707,6 +2728,7 @@ def argument_parser():
     commands = parser.add_subparsers(dest="command", required=True)
     train = commands.add_parser("train")
     train.add_argument("--rounds", type=int, default=1)
+    train.add_argument("--max-proposals", type=int, help="maximum trainer turns per round, including diagnostics")
     train.add_argument("--color-check-steps", type=int, default=128,
                        help="moves per worker-free practice color check (default: 128, zero disables)")
     validate = commands.add_parser("validate")
@@ -2728,16 +2750,19 @@ def main():
         parser.error("--game-jobs must be positive")
     jobs = args.game_jobs if args.game_jobs is not None else (len(TRAIN) if args.workers else 1)
     budget = ArcModelBudget(args.input_tokens, args.output_tokens)
+    make_worker, make_proposer = live_worker, live_proposer
+    if args.language == "python":
+        from pyprogp.arc_language import live_worker as make_worker, live_proposer as make_proposer
     with redirect_stdout(sys.stderr):
-        worker = live_worker(budget) if args.workers else None
-        player = Player(SDKWorlds(args.cache), args.steps, worker, args.workers, args.probe_steps, args.fuel, game_jobs=jobs)
+        worker = make_worker(budget) if args.workers else None
+        player = Player(SDKWorlds(args.cache), args.steps, worker, args.workers, args.probe_steps, args.fuel, game_jobs=jobs, language=args.language)
         if args.command == "train":
             if args.rounds < 0:
                 parser.error("--rounds must be nonnegative")
             if args.color_check_steps < 0:
                 parser.error("--color-check-steps must be nonnegative")
             args.state.mkdir(parents=True, exist_ok=True)
-            propose = live_proposer(args.state / "activity.sqlite3", budget, args.workers, args.probe_steps) if args.rounds else None
+            propose = make_proposer(args.state / "activity.sqlite3", budget, args.workers, args.probe_steps) if args.rounds else None
             with closing(open_store(args.state / STORE)) as db:
                 # External trace readers may hold a snapshot throughout a replay.
                 db.execute("PRAGMA journal_mode=WAL").fetchone()
@@ -2745,7 +2770,7 @@ def main():
                     db, player, [(game, 0) for game in TRAIN], [(game, 1) for game in TRAIN], propose,
                     color_check_steps=args.color_check_steps,
                 )
-                result = trainer.run(args.rounds, budget)
+                result = trainer.run(args.rounds, budget, attempt_limit=args.max_proposals)
         else:
             result = evaluate_saved(args.state, player, args.revision, args.seed or [2])
     result["game_jobs"] = jobs

@@ -25,7 +25,7 @@ def codex_events(output):
     return events
 
 
-def subscription_client(*, prompt_limit=4096, request_timeout=None):
+def subscription_client(*, prompt_limit=4096, request_timeout=None, instructions=None):
     from run_budget import time_limit
 
     env = os.environ.copy()
@@ -40,7 +40,8 @@ def subscription_client(*, prompt_limit=4096, request_timeout=None):
     if status.returncode or "logged in using chatgpt" not in (status.stdout + status.stderr).lower():
         raise RuntimeError("Sign in with ChatGPT using 'codex login', then retry --subscription.")
 
-    instructions = Path(__file__).resolve().with_name("proposal-instructions.txt")
+    if instructions is None:
+        instructions = Path(__file__).resolve().with_name("proposal-instructions.txt")
 
     def invoke(policy, prompt):
         if prompt_limit is not None:

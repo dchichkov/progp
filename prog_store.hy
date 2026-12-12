@@ -68,8 +68,11 @@ host capabilities, whose bindings come from the Space compiling them.
 (defclass Space []
   "Commit, pin, and activate checked programs using an owner-thread connection."
 
-  (defn __init__ [self db caps]
+  (defn __init__ [self db caps [fuel 4096]]
+    (when (not (and (is (type fuel) int) (>= fuel 0)))
+      (raise (ValueError "fuel must be a nonnegative integer.")))
     (setv self._db db
+          self._fuel fuel
           self._owner (threading.current-thread)
           self._caps (MappingProxyType (dict caps))
           self._policies {}))
@@ -97,7 +100,7 @@ host capabilities, whose bindings come from the Space compiling them.
     resolve)
 
   (defn _compile [self form [resolve None]]
-    (compile-prog form (dict self._caps) :resolve-revision
+    (compile-prog form (dict self._caps) :fuel self._fuel :resolve-revision
       (if (is resolve None) (self._revision-resolver) resolve)))
 
   (defn _stored [self rev]
