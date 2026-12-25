@@ -1,0 +1,15 @@
+(defprog retrieve [dataset context prompt k]
+  (let [page (request "retrieval.candidates" dataset context prompt k)
+        route (get page "route")]
+    (if (= route "program") (get page "hits")
+      (if (= route "indexed")
+        (let [ranked (rank-page [(get page "rows") False] k True [] [])
+              docs (get page "docs")]
+          (map (fn [id] (get docs (str id))) (get ranked 1)))
+        (let [p (get page "prompt")
+              c (get page "context")
+              m (get page "learned")
+              score (fn [row]
+                      (let [s (+ (+ (* p (get row 1)) (* c (get row 2))) (* m (get row 3)))]
+                        (if (positive? s) s None)))]
+          (map (fn [row] (get row 0)) (top-k (get page "rows") score k)))))))

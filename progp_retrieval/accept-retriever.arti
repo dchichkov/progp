@@ -1,0 +1,6 @@
+(defprog accept-retriever [before after required]
+  ; When lowering an expert, demand agreement on the entire held-out set.
+  ; When replacing a fast policy, win cases and keep all previous successes.
+  (if (nil? required)
+    (if (subset? before after) (< (len before) (len after)) False)
+    (if (positive? required) (= (len after) required) False)))

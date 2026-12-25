@@ -1,0 +1,15 @@
+(defprog rank-page [page limit group? ids seen]
+  ; Each row is [id score group-or-None]. Retain the highest scoring row per group.
+  (let [rows (get page 0)
+        ranked (top-k rows (fn [r] [(get r 1) (get r 0)]) (len rows))
+        take (fn [self rest-rows chosen groups]
+               (if (= (len chosen) limit) ["done" chosen]
+                 (if (= (len rest-rows) 0)
+                   (if (get page 1) ["more" chosen groups] ["done" chosen])
+                   (let [r (get rest-rows 0)
+                         key (if group? (get r 2) None)]
+                     (if (if key (contains? groups key) False)
+                       (self self (rest rest-rows) chosen groups)
+                       (self self (rest rest-rows) (+ chosen [(get r 0)])
+                             (if key (+ groups [key]) groups)))))))]
+    (take take ranked ids seen)))

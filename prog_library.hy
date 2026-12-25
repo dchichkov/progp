@@ -34,6 +34,10 @@
 
 (defn library [name [caps None]]
   "Load a checked strategy shipped with this harness. Callers select additional capabilities."
+  (when (in name ["retrieve" "rank-page" "select-retriever" "accept-retriever"])
+    (import prog_eval [Need])
+    (import progp_retrieval [compile-program])
+    (return (compile-program name (| {"request" Need} (or caps {})))))
   (when (not (in name ["develop" "search" "discover" "evolve-project" "integrate" "recall" "tie-break" "reviewed" "project-review" "usage-review" "study-review" "retry-supervisor" "fallback-supervisor"]))
     (raise (ValueError "Unknown program library entry.")))
   (when (and (= name "usage-review") (in "usage-receipts" (or caps {})))

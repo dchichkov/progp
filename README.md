@@ -41,6 +41,12 @@ See also: [What if a number is misspelled?](doc/experiments.md#what-if-a-number-
 
 ## Articoder — a first glimpse
 
+**A program retrieves evidence.** A caller can use one [retrieval service](doc/retrieval.md) for a collection, an agent with search tools or a faster policy learned from its choices.
+
+```lisp
+(retrieve "manuals" "the server is offline" "find the restart procedure" 3)
+```
+
 **A coder repairs a program.** Give it a repository and a checkable goal. This is the complete Articoder definition for a single goal.
 
 ```lisp

@@ -1,0 +1,3 @@
+(defprog select-retriever [trials]
+  ; The incumbent goes first. On ties retain it. Only train scores select a challenger.
+  (best trials (fn [trial] (get trial "correct"))))
