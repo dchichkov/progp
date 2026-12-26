@@ -1,0 +1,12 @@
+; Carry execution evidence through the existing develop strategy, even on exhaustion.
+(defprog repair [program cases fuel]
+  (let [execute (fn [p left]
+                 (let [rows (each (fn [test] (evaluate p test "execute")) cases)
+                       failure (diagnose rows)
+                       id (trace "development" "judge" (get p 2)
+                            (map (fn [r] (get r 4)) rows) left (if failure (get failure 4) None))]
+                   [p rows failure left id]))]
+    (develop (execute program fuel)
+             (fn [s] (if (positive? (get s 3)) (get s 2) None))
+             (fn [s failure] (execute (revise (get s 0) failure) (dec (get s 3))))
+             fuel)))

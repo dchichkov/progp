@@ -1,0 +1,3 @@
+; A query over actual ProGP episode values. The brackets keep id 1 distinct from 10.
+(defprog inspect [stream id]
+  (last-episode (+ (+ stream "/") (if id (str [id]) ""))))

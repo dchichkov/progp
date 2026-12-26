@@ -1,0 +1,8 @@
+; Join a held evaluation to the candidate that made it and the original observation.
+(defprog lineage [id]
+  (let [row (inspect "development" id)
+        evidence (get row "observation")
+        candidate (get evidence "candidate")
+        physical (get (get evidence "case") 1)]
+    (dict [["evaluation" row] ["candidate" (inspect "development" candidate)]
+           ["physical" (if physical (inspect "physical" physical) None)]])))

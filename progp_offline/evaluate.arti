@@ -1,0 +1,13 @@
+; A case is [scene physical-event-id]. A row points back to its execution.
+(defprog evaluate [p test split]
+  (let [scene (get test 0)
+        evidence (if (nil? (get p 3))
+                   (request "score" (get p 0) scene)
+                   (dict [["error" (get p 3)] ["primitives" []]]))
+        failure (if (nil? (get evidence "error"))
+                  (assess scene (get evidence "effect"))
+                  (get evidence "error"))
+        parent (if (get test 1) (get test 1) (get p 2))
+        id (trace "development" split parent (dict [["case" test] ["candidate" (get p 2)]
+                    ["revision" (get p 1)]]) evidence failure)]
+    [p test evidence failure id]))

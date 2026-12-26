@@ -1,0 +1,10 @@
+; No editor or reviewer sees these rows. Compare observations without their trace IDs.
+(defprog verify-skill [program visible held]
+  (let [seen (map (fn [test] (get test 0)) visible)
+        overlap (filter (fn [test] (contains? seen (get test 0))) held)]
+    (if (if held (= 0 (len overlap)) False)
+      (let [records (each (fn [obs] (evaluate program obs "held")) held)
+            matches (fn [i] (= (get i 0) program))
+            passed (if (= (len (filter matches records)) (len held)) (nil? (diagnose records)) False)]
+        [program passed records])
+      [program False []])))

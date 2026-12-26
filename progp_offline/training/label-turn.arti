@@ -1,0 +1,60 @@
+; Grade a single visible answer, stopping at the next request. Selection and
+; final run success are not evidence about the quality of an earlier edit.
+(defprog label-turn [task role rows]
+  (let [last (fn [kind]
+               (let [matches (filter (fn [r] (= (get r "event") kind)) rows)]
+                 (if matches (get matches -1) None)))
+        child (fn [a b] (if a (if b (= (get b "parent") (get a "id")) False) False))
+        result (fn [r] (get r "outcome"))
+        unknown ["review" "insufficient linked evidence"]
+        candidate (last "candidate")
+        test (last "test")
+        check (last "verify")
+        save (last "proposal")
+        judge (last "judge")
+        finish (last "finish")
+        skill (last "consolidate")
+        module (fn []
+          (if (if test (contains? (result test) "compiled") False)
+            (if (get (result test) "compiled")
+              (if (get (result test) "failures") ["bad" "public tests failed"]
+                (if (child test check)
+                  (if (= (get check "observation") (get test "effect"))
+                    (if (get (result check) "failures") ["bad" "held-out tests failed"]
+                      (if (child check save) ["good" "public and held-out tests passed"] unknown))
+                    unknown)
+                  unknown))
+              ["bad" "module rejected"])
+            unknown))
+        controller (fn []
+          (if (if judge (= (get (result judge) "candidate") (result candidate)) False)
+            (let [failure (get (result judge) "failure")]
+              (if (get (result judge) "offline_passed")
+                (if (child check judge)
+                  (if (get (result check) "sil") ["good" "offline tests and SIL passed"] unknown)
+                  unknown)
+                (if (= (get failure 1) "infrastructure") ["review" "tool unavailable"]
+                  (if (= (get failure 0) "verify")
+                    (if (= (get failure 2) "SIL failure") ["bad" "SIL failed"] unknown)
+                    (if (= (get failure 0) "simulate") ["review" "simulation needs review"]
+                      ["bad" "build or public tests failed"])))))
+            unknown))
+        policy (fn []
+          (if (get (result candidate) 1) ["bad" "scout rejected"]
+            (if (child candidate judge)
+              (if (nil? (result judge))
+                (if (child judge check)
+                  (if (result check)
+                    (if (child check skill)
+                      (if (child skill finish)
+                        (if (= (get finish "observation") (get candidate "id"))
+                          ["good" "scout passed final verification"] unknown)
+                        unknown)
+                      unknown)
+                    ["bad" "held-out scout failure"])
+                  unknown)
+                ["bad" "public scout failure"])
+              unknown)))]
+    (if (= role "review") ["review" "advice only, another model wrote the candidate"]
+      (if (= task "develop") (module)
+        (if candidate (if (= task "controller") (controller) (policy)) unknown)))))

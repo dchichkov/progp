@@ -142,6 +142,7 @@ The fixtures run offline. The first bootstrapping experiment is to express a cod
 | Installation, the clamp task, and live backends | [Getting started](doc/getting-started.md) |
 | Recursive coders, supervisors, standalone forks, and model-submitted plans | [Composing agents](doc/agent-plans.md) |
 | Parallel search, self-editing, and researcher benchmarks | [Experiments](doc/experiments.md) |
+| Develop Arti, C++ and Python, inspect parallel searches and export training traces | [Offline development](doc/offline-development.md) |
 | SQLite history, runtime CI, activation, rollback, and Git branches | [Revisions and releases](doc/revisions.md) |
 | Developing a milestone from project documents and inspecting its context | [Project coder](doc/project-coder.md) |
 | Inspecting working revisions and following a coding job in chat | [Desktop and terminal](doc/desktop.md) |

@@ -1,0 +1,2 @@
+(defprog diagnose [rows]
+  (if rows (get rows 0) None))

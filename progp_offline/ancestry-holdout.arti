@@ -1,0 +1,7 @@
+(defprog ancestry-holdout [path]
+  (let [row (fn [id parent] (dict [["id" id] ["parent" parent]]))
+        cases [[[(row 8 2) (row 2 8)] 8 None]
+               [[(row 2 None) (row 2 1) (row 1 None)] 2 None]
+               [[(row 7 3) (row 3 10) (row 5 7) (row 10 None)] 5 [10 3 7 5]]
+               [[] 7 None]]]
+    (filter (fn [c] (if (= (path (get c 0) (get c 1)) (get c 2)) False True)) cases)))

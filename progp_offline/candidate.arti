@@ -1,0 +1,6 @@
+; Only admitted scouts get a revision. A rejection remains repair evidence.
+(defprog candidate [source base turn]
+  (let [error (request "admit" source)
+        id (if (nil? error) (version (commit (if base (load base) None) source)) None)
+        revision (trace "development" "candidate" turn source base [id error])]
+    [source (if id id base) revision error]))

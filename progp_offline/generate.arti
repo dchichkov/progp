@@ -1,0 +1,12 @@
+(defprog generate [level seed held]
+  (let [a (if held 6 -12)
+        b (if held 12 -6)
+        specs (if (= level "coverage")
+                [["clear" a -1 -1 "level"] ["clear" b -1 -1 "level"]
+                 ["clear" (if held -12 12) -1 -1 "level"]]
+                (if (= level "warnings")
+                  [["near" 0 12 6 "level"] ["closing" 0 2 16 "up"]
+                   [(if held "unknown" "sparse") 0 12 3 "level"]]
+                  [["clear" a 15 10 "level"] ["clear" b 3 8 "level"]
+                   ["clear" a 14 10 "level"] ["clear" b 5 18 "down"]]))]
+    (map (fn [spec] [(scene seed spec) None]) specs)))

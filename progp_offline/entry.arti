@@ -1,0 +1,3 @@
+(defprog entry [work config pins]
+  (let [root (trace "development" "start" None pins "run" config)]
+    (work config root)))

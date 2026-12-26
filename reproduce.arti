@@ -1,0 +1,6 @@
+; Compare the complete execution and judgment, ignoring only the new event ID.
+(defprog reproduce [row]
+  (let [actual (evaluate (get row 0) (get row 1) "replay")
+        same (= [(get row 2) (get row 3)] [(get actual 2) (get actual 3)])
+        id (trace "development" "reproduce" (get row 4) (get actual 4) "compare" same)]
+    (if same id (request "diverged" id))))

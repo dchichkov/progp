@@ -1,0 +1,15 @@
+; Use the native attempt log to observe the actual operators. Field reads point
+; into this view or the accompanying scene rather than copying either per read.
+(defprog probe [scene view calculate]
+  (let [calls []
+        note (fn [op args value]
+               (do (record! calls (dict [["op" op] ["args" args] ["value" value]])) value))
+        binary (fn [op f] (fn [a b] (note op [a b] (f a b))))
+        field (fn [obj key]
+                (note "get" [(if (= obj scene) "scene" "view") key] (get obj key)))
+        start (note "scout" [(get view "bearing") (get view "close")] None)
+        answer (calculate field (binary "+" +) (binary "-" -) (binary "*" *)
+                  (binary "/" /) (binary "=" =) (binary "<" <) (binary "<=" <=)
+                  (binary "min" min) (binary "max" max) (binary "contains?" contains?)
+                  (fn [xs] (note "len" [xs] (len xs))))]
+    [(note "return" [] answer) calls]))

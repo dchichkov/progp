@@ -1,0 +1,22 @@
+; Never mix source revisions or extract on just a summary flag.
+(defprog consolidate [result verification extract]
+  (let [source (get result 0)
+        training (get result 1)
+        checks (get verification 2)
+        bad? (fn [r]
+               (if (= (len r) 5)
+                 (if (= source (get r 0))
+                   (if (nil? (get r 3))
+                     (if (nil? (get (get r 2) "error")) False True)
+                     True)
+                   True)
+                 True))
+        clean? (fn [rows] (if rows (= 0 (len (filter bad? rows))) False))
+        ready (if (nil? (get result 2))
+                (if (= source (get verification 0)) (get verification 1) False)
+                False)]
+    (if (if ready (if (clean? training) (clean? checks) False) False)
+      (let [seen (map (fn [r] (get r 1)) training)
+            overlap (filter (fn [r] (contains? seen (get r 1))) checks)]
+        (if overlap None (extract source training checks)))
+      None)))

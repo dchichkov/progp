@@ -1,0 +1,6 @@
+(defprog ancestry-contract [path]
+  (let [row (fn [id parent] (dict [["id" id] ["parent" parent]]))
+        tree [(row 4 2) (row 1 None) (row 2 1) (row 3 1)]
+        cases [[tree 4 [1 2 4]] [tree 3 [1 3]] [tree 1 [1]]
+               [tree 5 None] [[(row 3 4)] 3 None] [[(row 1 1)] 1 None]]]
+    (filter (fn [c] (if (= (path (get c 0) (get c 1)) (get c 2)) False True)) cases)))

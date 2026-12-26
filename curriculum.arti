@@ -1,0 +1,11 @@
+; Keep earlier tests, stop at the first unsuccessful verification.
+(defprog curriculum [levels seed visible held state trial]
+  (if levels
+    (let [level (get levels 0)
+          train (+ visible (generate level seed False))
+          fresh (+ held (generate level (+ seed 100) True))
+          next (trial state level train fresh)]
+      (if (get next 2)
+        (curriculum (rest levels) seed train fresh next trial)
+        next))
+    state))

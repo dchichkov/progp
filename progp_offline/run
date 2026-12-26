@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+if [[ ${1:-} == --help ]]; then
+  cat <<'USAGE'
+progp_offline/run --replay RUN
+progp_offline/run --audit RUN ...
+progp_offline/run --export NEW_DATASET RUN ...
+progp_offline/run --out NEW [--task study|develop|controller] [--source FILE]
+  [--edits 0..3] [--fixture FILE | --live --budget-cents N]
+  [--branches 2..4] [--branch-fixture FILE ...]
+  study        [--recording MISSION.jsonl] [--prior RUN] [--seed 0..1000]
+  develop      [--goal TEXT] [--suite FILE.arti --holdout FILE.arti] [--prior RUN --from-test ID]
+  controller   [--goal TEXT] [--profile FILE.arti] [--world FILE.usd] [--hil FILE.json]
+See doc/offline-development.md for target contracts and trace queries.
+USAGE
+  exit 0
+fi
+export LOONA_ROOT=${LOONA_ROOT:-$HOME/loona}
+export LOONA_HOST_BUILD=${LOONA_HOST_BUILD:-$LOONA_ROOT/build/standalone/host}
+cache=$here/../.articoder-runs
+mkdir -p "$cache"
+bin=$cache/arti-port
+lib=$LOONA_HOST_BUILD/libprogp-vm.a
+for src in "$here"/{port.cpp,controller/port.inc,training/*.inc} "$lib" "$LOONA_ROOT/src/native_exchange.inc"; do
+  [[ -x $bin && ! $src -nt $bin ]] && continue
+  c++ -std=c++17 -I"$LOONA_ROOT/src" -I"$LOONA_ROOT/build/deps" "$here/port.cpp" "$lib" -ldl -pthread -o "$bin.$$"
+  mv "$bin.$$" "$bin"
+  break
+done
+exec "$bin" "$here" "$@"

@@ -1,0 +1,5 @@
+(defprog diagnose-holdout [select]
+  (let [ok [1 2 (dict [["primitives" []]]) None 9]
+        failed [1 3 (dict [["primitives" [1 2]]]) "" 10]
+        empty [1 4 (dict [["primitives" []]]) False 11]]
+    (if (= (select [ok failed empty ok]) empty) [] ["lost empty trace"])))

@@ -1,0 +1,12 @@
+(defprog infer [role parent instructions evidence]
+  (let [terra (= role "edit")
+        model (if terra "gpt-6.1-terra" "gpt-6.1-sol")
+        tier (if terra "default" "flex")
+        payload (dict [["model" model] ["service_tier" tier] ["store" False]
+                       ["tools" []] ["tool_choice" "none"] ["max_output_tokens" 2048]
+                       ["reasoning" (dict [["effort" "medium"]])]
+                       ["instructions" instructions] ["input" (str evidence)]])
+        turn (trace "development" role parent evidence "responses" payload)
+        answer (request "responses" role turn payload)
+        receipt (trace "development" "response" turn role model answer)]
+    [receipt (get answer "text")]))

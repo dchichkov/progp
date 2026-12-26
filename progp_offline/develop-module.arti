@@ -1,0 +1,35 @@
+; A developer has the same lifecycle as the program it works on. The check
+; capability has no access to this process, provider, store or trace.
+(defprog develop-module [config root]
+  (let [start (get config "source")
+        fuel (get config "edits")
+        base (commit None start)
+        evaluate (fn [source parent left previous]
+                   (let [test (request "check" source "suite")
+                         revision (if (get test "compiled")
+                                    (if (= source start) base (commit previous source))
+                                    previous)
+                         id (trace "development" "test" parent source (version revision) test)]
+                     [source (get test "failures") id left revision]))
+        initial (evaluate start root fuel base)
+        verdict (fn [s] (if (positive? (get s 3)) (if (get s 1) (get s 1) None) None))
+        edit-source (fn [s failure]
+          (let [proposal (infer "develop" (get s 2)
+              "You are improving a pure checked Articoder definition. Return exactly one bare defprog with unchanged name and parameters. Input is [goal current-source test-suite failures]. Use only if, fn, let, simple recursion, get, nil?, positive?, dec, len, rest, cons, contains?, distinct, map, filter, best, =, <, <=, +, -, *, min, max. All arithmetic is binary. Vectors use spaces without commas. Test for empty vectors before using best. First highest wins. Only None means no failure. No tools, Markdown, imports or side effects."
+              [(get config "goal") (get s 0) (get config "suite") failure])]
+            (evaluate (get proposal 1) (get proposal 0) (dec (get s 3)) (get s 4))))
+        winner (develop initial verdict edit-source fuel)
+        verify (fn [s] (if (get s 1) [(get s 2) (get s 1)]
+                         (let [checks (request "check" (get s 0) "holdout")
+                               event (trace "development" "verify" (get s 2)
+                                            (version (get s 4)) "holdout" checks)]
+                           [event (get checks "failures")])))
+        decide (fn [s verified]
+                 (let [failures (get verified 1)
+                       revision (get s 4)
+                       passed (= 0 (len failures))
+                       saved (if passed (request "save" "proposal" (source revision)) None)]
+                   (trace "development" (if passed "proposal" "defer") (get verified 0)
+                          (history revision) (if passed "save" "reject") (if passed saved failures))
+                   (dict [["verified" passed] ["skill" saved] ["revision" (version revision)]])))]
+    (reviewed winner verify decide)))

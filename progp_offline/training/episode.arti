@@ -1,0 +1,7 @@
+; Read inert mail, including the routing metadata that last-episode omits.
+(defprog episode [cursor]
+  (let [rows (board "episodes" cursor 1)]
+    (if rows
+      (let [row (get rows 0) event (get row "event")]
+        [(get row "id") (get row "parent") (get row "sender") event (last-episode event)])
+      None)))

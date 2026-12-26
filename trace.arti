@@ -1,0 +1,6 @@
+; Both streams are ordinary, parent-linked messages in this run's episode store.
+(defprog trace [stream event parent observation effect outcome]
+  (let [row (dict [["stream" stream] ["event" event] ["parent" parent]
+                   ["observation" observation] ["effect" effect] ["outcome" outcome]])
+        id (request "append" row)]
+    (send! (+ (+ stream "/") (str [id])) "episodes" row parent)))

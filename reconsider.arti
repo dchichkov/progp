@@ -1,0 +1,11 @@
+; Try a parked problem only for a new revision. No inference during reconsideration.
+(defprog reconsider [pending p]
+  (let [retry (fn [problem]
+                (let [tried (get problem "tried") id (get p 1)]
+                  (if (contains? tried id) problem
+                    (let [cases (get problem "cases")
+                          rows (each (fn [scene] (evaluate p [scene None] "retry")) cases)
+                          failure (diagnose rows)]
+                      (trace "development" "reconsider" (get p 2) tried id (nil? failure))
+                      (if failure (dict [["cases" cases] ["tried" (cons id tried)]]) None)))))]
+    (filter (fn [problem] problem) (each retry pending))))

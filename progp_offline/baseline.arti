@@ -1,0 +1,2 @@
+(defprog scout [scene view]
+  ["Compare the range" (get view "bearing") "level"])

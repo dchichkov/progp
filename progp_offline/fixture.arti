@@ -1,0 +1,18 @@
+(defprog scout [scene view]
+  (let [b (get view "bearing")
+        e (get scene "exception")]
+    ["Compare view ranges"
+     (if (= e "clear")
+       (+ (+ (if (= (get view "visits") 0) 200 0)
+             (if (= b (get scene "previous")) 0 100))
+          b)
+       (+ (if (get view "close") -100 100) b))
+     (if (= e "clear")
+       (if (= (get scene "previous_gaze") "level")
+         (if (< (+ (get scene "lower") 4) (get scene "upper"))
+           "up"
+           (if (< (+ (get scene "upper") 4) (get scene "lower"))
+             "down"
+             "level"))
+         "level")
+       "level")]))

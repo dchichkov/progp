@@ -1,0 +1,15 @@
+; Only public host checks guide repair. Simulation and held-out failures
+; stay in the episode store and cannot be shown to the model by this loop.
+(defprog factory [config root]
+  (let [goal (get config "goal")
+        fuel (get config "edits")
+        base (develop-controller [(get config "source") root None fuel config] goal)
+        retry (fn [s]
+                (let [error (get s 2)]
+                  (if (positive? (get s 3))
+                    (if error
+                      (if (= (get error 1) "host") error None)
+                      None)
+                    None)))
+        result (develop base retry (fn [s error] (develop-controller s goal)) fuel)]
+    (get result 5)))

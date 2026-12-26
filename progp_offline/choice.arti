@@ -1,0 +1,16 @@
+(defprog choice [ranked]
+  (let [winner (get ranked 0)
+        answer (get winner 0)
+        gaze (fn [a] (if (= (len a) 2) "level" (get a 2)))
+        valid (fn [pair]
+                (let [a (get pair 0) score (get a 1)]
+                  (subset?
+                    [(contains? [2 3] (len a)) (contains? ["up" "level" "down"] (gaze a))
+                     (positive? (len (get a 0))) (<= (len (get a 0)) 160)
+                     (<= -1000000 score) (<= score 1000000)] [True])))
+        rows (get ranked 1)
+        scores (distinct (map (fn [pair] (get (get pair 0) 1)) rows))]
+    (if (if (= 10 (len (filter valid rows))) (< 1 (len scores)) False)
+      (dict [["view" (get winner 1)] ["score" (get answer 1)] ["why" (get answer 0)]
+             ["gaze" (gaze answer)]])
+      None)))

@@ -1,0 +1,17 @@
+; Judge the choice independently of its claimed score.
+(defprog assess [scene choice]
+  (let [view (get choice "view")
+        clear (= (get scene "exception") "clear")
+        upper (get scene "upper")
+        lower (get scene "lower")
+        gaze (if (if clear (= (get scene "previous_gaze") "level") False)
+               (if (< (+ lower 4) upper) "up"
+                 (if (< (+ upper 4) lower) "down" "level"))
+               "level")
+        fresh (fn [v] (if (= (get v "bearing") (get scene "previous")) False
+                        (= (get v "visits") 0)))]
+    (if (if clear False (get view "close"))
+      "warning requires a farther view"
+      (if (if clear (if (fresh view) False (filter fresh (get scene "views"))) False)
+        "choose an unvisited view at a different bearing when available"
+        (if (= (get choice "gaze") gaze) None ["expected gaze" gaze])))))

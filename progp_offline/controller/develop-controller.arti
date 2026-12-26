@@ -1,0 +1,50 @@
+; Each stage consumes the previous receipt. The profile selects the checks.
+(defprog develop-controller [revision goal]
+  (let [candidate (revise revision goal)
+        ref (get candidate 1)
+        config (get revision 4)
+        profile (get config "profile")
+        x3 (if (= (get config "language") "cpp") (get profile "x3") False)
+        build (fn [s platform] (stage s "build" platform [] None))
+        test (fn [s suite]
+               (if (get s 1) s
+                 (let [cases (get profile suite)
+                       checked (stage s "run" "host" (get cases 0) (get cases 1))]
+                   [(trace "development" "test" (get checked 0) ref suite (get checked 1))
+                    (get checked 1) (get checked 2)])))
+        simulate (fn [s engine]
+                   (if (get s 1) s
+                     (stage s "simulate" engine (get (get (get s 2) "values") -1)
+                            (get profile "newton-mm"))))
+        verify (fn [s built suite]
+                 (if (get s 1) s
+                   (let [inputs (get (get profile "sil") 0)
+                         answers (get (get profile "sil") 1)
+                         cpu (stage s "run" "host" inputs answers)
+                         sil (if x3 (stage cpu "run" "x3" inputs answers) cpu)
+                         artifact (get (get built 2) "sha256")
+                         receipt (get config "hil")
+                         hil (if (nil? receipt) "pending"
+                               (if (= receipt (dict [["revision" (get ref "revision")]
+                                                    ["artifact" artifact] ["passed" True]]))
+                                 "reported" "rejected"))
+                         failure (if (get sil 1) "SIL failure"
+                                   (if (= hil "rejected") "invalid HIL receipt" None))
+                         id (trace "development" "verify" (get sil 0) [ref artifact] suite
+                                   (dict [["sil" (nil? (get sil 1))] ["hil" hil]]))]
+                     [id (if failure ["verify" suite failure] None) hil])))
+        judge (fn [s objective]
+                (let [failure (get s 1)
+                      passed (nil? failure)
+                      hil (if passed (get s 2) "unchecked")
+                      result (dict [["offline_passed" passed] ["hil" hil]
+                                    ["verified" (= hil "reported")] ["candidate" ref]
+                                    ["failure" failure]])
+                      id (trace "development" "judge" (get s 0) objective ref result)]
+                  [(get candidate 0) id failure (get candidate 3) config result]))
+        host (build [(get candidate 2) None None] "host")
+        native (test host "native")
+        simulation (if (get profile "newton-mm") (simulate native "newton") native)
+        target (if x3 (build simulation "x3") simulation)
+        checked (verify target (if x3 target host) "sil-hil")]
+    (judge checked goal)))

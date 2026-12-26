@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Network-free regression checks. All decision-making runs through the native VM.
+set -euo pipefail
+cd "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+reject() {
+  if "$@" >"$tmp/rejected" 2>&1; then
+    echo "Unexpected success: $*" >&2
+    exit 1
+  fi
+}
+check() { grep -Fq -- "$2" "$1" || { echo "Missing $2 in $1" >&2; exit 1; }; }
+replay() { ./run --replay "$1" >"$tmp/replay"; }
+reject ./run --out "$tmp/failed" --edits 0
+check "$tmp/failed/trace.jsonl" '"event":"defer"'
+replay "$tmp/failed"
+./run --out "$tmp/retry" --prior "$tmp/failed"
+check "$tmp/retry/trace.jsonl" '"event":"reconsider"'
+check "$tmp/retry/trace.jsonl" '"event":"reproduce"'
+check "$tmp/retry/trace.jsonl" '"op":"get"'
+check "$tmp/retry/summary.json" '"pending": []'
+replay "$tmp/retry"
+reject ./run --out "$tmp/retry"
+reject ./run --replay "$tmp/retry" --live
+./run --task develop --out "$tmp/diagnose"
+replay "$tmp/diagnose"
+args=(--task develop --source ancestry-start.arti --suite ancestry-contract.arti
+      --fixture ancestry.arti --goal "Find the path from the root")
+./run "${args[@]}" --holdout ancestry-holdout.arti --out "$tmp/query"
+./inspect "$tmp/query" path 7 >"$tmp/path"
+check "$tmp/path" '"result":[1,2,3,4,5,6,7]'
+replay "$tmp/query"
+./run --task develop --prior "$tmp/query" --from-test 5 --edits 0 --out "$tmp/resume"
+check "$tmp/resume/inputs.json" '"origin":'
+replay "$tmp/resume"
+reject ./run --task develop --prior "$tmp/query" --from-test 6 --out "$tmp/wrong-event"
+printf '%s\n' '(defprog reject-all [candidate] ["blind failure"])' >"$tmp/blind.arti"
+reject ./run "${args[@]}" --holdout "$tmp/blind.arti" --out "$tmp/defer"
+check "$tmp/defer/trace.jsonl" '"event":"defer"'
+check "$tmp/defer/summary.json" '"skill": null'
+replay "$tmp/defer"
+sed -i '2s/"parent":1/"parent":99/' "$tmp/query/trace.jsonl"
+reject ./run --replay "$tmp/query"
+check "$tmp/rejected" 'Episode mismatch'
+sed 's/-41 -40/-110 -40/' controller/clamp.arti >"$tmp/overlap.arti"
+reject ./run --task controller --profile "$tmp/overlap.arti" --out "$tmp/leak"
+check "$tmp/rejected" 'overlapping test input'
+echo 'Study, repair, replay, rejection, ancestry and profile checks passed.'
+./training/test
+[[ ${1:-} == --controller ]] || exit 0
+
+# Programs under test are disposable targets. No credentials or working tree
+# should be visible to either compiler or controller.
+testprog=(--task controller --profile controller/clamp.arti)
+cat >"$tmp/clamp.cpp" <<'CPP'
+#include <iostream>
+int main() {
+    int x;
+    while (std::cin >> x) std::cout << (x < -40 ? -40 : x > 40 ? 40 : x) << '\n';
+}
+CPP
+./run "${testprog[@]}" --edits 1 --fixture "$tmp/clamp.cpp" --out "$tmp/cpp"
+check "$tmp/cpp/summary.json" '"hil": "pending"'
+check "$tmp/cpp/summary.json" '"verified": false'
+replay "$tmp/cpp"
+printf 'change' >>"$tmp/cpp/revision-8/host"
+reject ./run --replay "$tmp/cpp"
+check "$tmp/rejected" 'Artifact changed'
+cat >"$tmp/target.py" <<'PY'
+import os, sys
+assert not os.getenv("OPENAI_API_KEY")
+assert not os.path.exists("/home")
+for line in sys.stdin:
+    print(min(40, max(-40, int(line))))
+PY
+./run "${testprog[@]}" --source "$tmp/target.py" --out "$tmp/py"
+check "$tmp/py/summary.json" '"offline_passed": true'
+replay "$tmp/py"
+revision=$( { printf 'py\n'; cat "$tmp/target.py"; } | sha256sum)
+artifact=$(sha256sum "$tmp/target.py")
+printf '{"revision":"%s","artifact":"%s","passed":true}\n' "${revision%% *}" "${artifact%% *}" >"$tmp/mock.json"
+./run "${testprog[@]}" --source "$tmp/target.py" --out "$tmp/mock" --hil "$tmp/mock.json" >"$tmp/reported"
+check "$tmp/mock/summary.json" '"hil": "reported"'
+printf '0\n' >"$tmp/py/revision-1/4.stdout"
+reject ./run --replay "$tmp/py"
+check "$tmp/rejected" 'Trace divergence'
+printf '%s\n' '{"revision":"wrong","artifact":"wrong","passed":true}' >"$tmp/invalid.json"
+reject ./run "${testprog[@]}" --source "$tmp/target.py" --out "$tmp/mismatch" --hil "$tmp/invalid.json"
+check "$tmp/mismatch/summary.json" 'invalid HIL receipt'
+sed -i 's/print(min/print(0 if int(line) == 39 else min/' "$tmp/target.py"
+reject ./run "${testprog[@]}" --source "$tmp/target.py" --fixture "$tmp/target.py" --out "$tmp/overfit"
+check "$tmp/overfit/summary.json" 'SIL failure'
+! grep -q '"event":"develop"' "$tmp/overfit/trace.jsonl" || exit 1
+replay "$tmp/overfit"
+printf '%s\n' 'this is invalid C++' >"$tmp/broken.cpp"
+reject ./run "${testprog[@]}" --source "$tmp/broken.cpp" --out "$tmp/broken"
+check "$tmp/broken/trace.jsonl" '"event":"build"'
+! grep -q '"event":"run"' "$tmp/broken/trace.jsonl" || exit 1
+replay "$tmp/broken"
+echo 'Isolated C++ and Python builds, held-out rejection, artifact and HIL checks passed.'

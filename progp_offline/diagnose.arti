@@ -1,0 +1,6 @@
+; Sol Flex proposal from develop-diagnose. Keep False and zero as failures.
+(defprog diagnose [rows]
+  (let [failures (filter (fn [row] (if (nil? (get row 3)) False True)) rows)]
+    (if (= (len failures) 0)
+      None
+      (best failures (fn [row] (- 0 (len (get (get row 2) "primitives"))))))))

@@ -1,0 +1,15 @@
+; Keep physical evidence under its own root. Normalize older, pre-gaze scenes.
+(defprog physical [recording]
+  (let [root (trace "physical" "recording" None (get recording "sha256") "import"
+                    (len (get recording "rows")))]
+    (each (fn [row]
+            (let [s (get row "scene")
+                  choice (get row "choice")
+                  id (trace "physical" (get row "event") root s (get row "line") choice)
+                  defaults [["upper" -1] ["lower" -1] ["waist" 360]
+                            ["fixation" "none"] ["previous_gaze" "level"]]
+                  fields (filter (fn [key] (contains? s key))
+                            ["upper" "lower" "waist" "fixation" "previous_gaze" "cycle"
+                             "center" "exception" "heading" "previous" "nearest" "forward" "views"])]
+              [(dict (+ defaults (map (fn [key] [key (get s key)]) fields))) id]))
+          (get recording "rows"))))

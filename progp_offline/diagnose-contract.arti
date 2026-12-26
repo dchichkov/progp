@@ -1,0 +1,12 @@
+; An editor sees only the smallest reproducible failure. Success is exactly None.
+(defprog diagnose-contract [select]
+  (let [a ["v" "a" (dict [["primitives" [1 2 3]]]) "bad" 2]
+        b ["v" "b" (dict [["primitives" [1]]]) False 3]
+        c ["v" "c" (dict [["primitives" [2]]]) 0 4]
+        ok ["v" "ok" (dict [["primitives" []]]) None 5]
+        cases [[[] None] [[ok] None] [[ok a] a] [[a b ok] b] [[c b] c] [[b c] b]]]
+    (filter (fn [test]
+              (let [trial (attempt select (get test 0))]
+                (if (nil? (get trial "error"))
+                  (if (= (get trial "result") (get test 1)) False True)
+                  True))) cases)))

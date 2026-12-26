@@ -1,0 +1,7 @@
+; Host-only example. Newton and X3 are not required by this contract.
+(defprog profile []
+  (dict [["goal" "For each signed integer, clamp to [-40, 40] and output one integer."]
+         ["native" [[-110 0 13 85] [-40 0 13 40]]]
+         ["sil" [[-41 -40 -39 18 39 40 41] [-40 -40 -39 18 39 40 40]]]
+         ["newton-mm" None]
+         ["x3" False]]))

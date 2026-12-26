@@ -1,0 +1,17 @@
+; One fresh bearing, attractive distractors and a controlled vertical cue.
+(defprog scene [seed spec]
+  (let [warning (get spec 0)
+        fresh (get spec 1)
+        view (fn [b close]
+          (let [new (if (= warning "clear") (= b fresh) False)
+                lure (if (= warning "clear") (= b 0) close)]
+            (dict [["bearing" b] ["close" close] ["visits" (if new 0 2)]
+                   ["range" (if new 0 (+ 410 seed))] ["last" (if new -1 4)]
+                   ["spread" (if new 0 (if lure 95 4))]
+                   ["change" (if new 0 (if lure (+ 310 seed) 2))]])))
+        pair (fn [b] [(view b False) (view b True)])
+        views (+ (+ (pair -12) (pair -6)) (+ (pair 0) (+ (pair 6) (pair 12))))]
+    (dict [["previous" 0] ["cycle" 5] ["heading" 0] ["nearest" 310]
+           ["forward" 230] ["waist" 360] ["fixation" "none"] ["center" 510]
+           ["exception" warning] ["views" views] ["upper" (get spec 2)]
+           ["lower" (get spec 3)] ["previous_gaze" (get spec 4)]])))

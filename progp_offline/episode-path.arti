@@ -1,0 +1,10 @@
+; Page through the native board without exporting full bodies or assuming dense IDs.
+(defprog episode-path [id]
+  (let [links (fn [again cursor]
+                (let [rows (board "episodes" cursor 50)
+                      compact (map (fn [r] (dict [["id" (get r "id")] ["parent" (get r "parent")]])) rows)]
+                  (if rows
+                    (let [last (get (get rows -1) "id")]
+                      (if (< last id) (+ compact (again again last)) compact))
+                    [])))]
+    (ancestry (links links 0) id)))

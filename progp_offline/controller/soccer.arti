@@ -1,0 +1,7 @@
+; The last native output supplies the straight-line speed on the soccer fork.
+(defprog profile []
+  (dict [["goal" "For each input distance in mm, output floor(distance / 4) clamped to [0, 113] mm/s. Aim for at least 150 mm of simulated ball travel."]
+         ["native" [[-5 0 1 8 451 610] [0 0 0 2 112 113]]]
+         ["sil" [[-112 -1 3 4 7 9 111 449 452 453 2000] [0 0 0 1 1 2 27 112 113 113 113]]]
+         ["newton-mm" 150]
+         ["x3" True]]))

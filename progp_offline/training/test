@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Test trace integrity without a network or any model credentials.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+reject() {
+  if "$@" >"$tmp/rejected" 2>&1; then
+    echo "Unexpected success: $*" >&2
+    exit 1
+  fi
+}
+root=$tmp/search
+./run --task develop --branches 3 --edits 1 --branch-fixture diagnose-start.arti \
+  --branch-fixture diagnose.arti --branch-fixture diagnose.arti --out "$root" >"$tmp/result"
+grep -Fq '"ranked":[2,3],"verified":true,"winner":2' "$tmp/result"
+./run --audit "$root" >"$tmp/audit"
+./run --replay "$root" >"$tmp/replay"
+cmp "$tmp/result" "$tmp/replay"
+for branch in "$root"/branch-*; do
+  ./run --replay "$branch" >/dev/null
+  test -f "$branch/integrity.json"
+done
+./run --export "$tmp/data" "$root" >/dev/null
+test ! -s "$tmp/data/rl.jsonl" && test ! -s "$tmp/data/sft.jsonl" || exit 1
+grep -Fq '"status":"failed"' "$tmp/data/searches.jsonl"
+reject ./run --export "$tmp/data" "$root"
+reject ./run --export "$tmp/one" "$root/branch-1"
+reject env OPENAI_API_KEY=disabled ./run --task develop --branches 3 --edits 1 --live --budget-cents 15 --out "$tmp/over"
+grep -Fq 'full edit allowance' "$tmp/rejected"
+mv "$root/branch-1" "$tmp/parked"
+reject ./run --audit "$root"
+reject ./run --replay "$root"
+reject ./run --export "$tmp/incomplete" "$root"
+test ! -e "$tmp/incomplete"
+mv "$tmp/parked" "$root/branch-1"
+cp "$root/branch-2/episodes.sqlite3" "$root/branch-1/episodes.sqlite3"
+reject ./run --audit "$root"
+grep -Fq 'Episode mismatch' "$tmp/rejected"
+reject ./run --task develop --branches 2 --edits 0 --out "$tmp/none"
+grep -Fq '"winner": null' "$tmp/none/summary.json"
+./run --replay "$tmp/none" >/dev/null
+echo 'Branch ties, failure, missing siblings, altered mail, allowance and fixture exclusion passed.'
+
+# Optional private integration case. Supply the absolute path to the original
+# pilot directory. Never replay, send, or execute any archived model answer here.
+[[ -n ${1:-} ]] || exit 0
+cp -r "$1/sol-search" "$tmp/live"
+./run --export "$tmp/pair" "$tmp/live" "$1/arti-diagnose" >"$tmp/summary"
+grep -Fq '"pairs":1' "$tmp/summary"
+[[ $(wc -l <"$tmp/pair/sft.jsonl") == 1 && $(wc -l <"$tmp/pair/rl.jsonl") == 2 ]]
+[[ $(grep -c '"label":"good"' "$tmp/pair/flags.jsonl") == 3 ]]
+[[ $(grep -c '"label":"bad"' "$tmp/pair/flags.jsonl") == 1 ]]
+[[ $(grep -c '"selected":false' "$tmp/pair/flags.jsonl") == 2 ]]
+sed -i '2s/"text":"/"text":"changed/' "$tmp/live"/branch-2/exchanges/*.jsonl
+reject ./run --export "$tmp/corrupt" "$tmp/live"
+grep -Fq 'Visible response mismatch' "$tmp/rejected"
+test ! -e "$tmp/corrupt"
+echo 'Recorded Sol pair, losing positives, deduplication and tampered reply checks passed.'

@@ -1,0 +1,21 @@
+; API effects need independent process owners. Join every branch in slot order
+; before applying the existing population selector. A tie goes to the first slot.
+(defprog race [config root]
+  (let [count (get config "count")
+        work (get config "work")
+        base (if (= (get work "task") "develop")
+               (version (get (fork (commit None (get work "source")) count) 0))
+               (get config "source_sha256"))
+        launch (trace "development" "fork" root base "parallel" count)
+        outcomes (request "branches" count base)
+        joined (trace "development" "join" launch base "branches" outcomes)
+        record (fn [b] (trace "development" "branch" joined (get b "slot") (get b "head") b))
+        ids (each record outcomes)
+        score (fn [b] (if (get b "passed") (- 0 (get b "bytes")) None))
+        ranking (top-k outcomes score count)
+        selected (nominate outcomes score score top-k)
+        winner (if selected (get (get selected 0) "slot") None)
+        result (dict [["verified" (if selected True False)] ["winner" winner]
+                      ["ranked" (map (fn [b] (get b "slot")) ranking)]])]
+    (trace "development" "selection" joined ids "shortest passing source, slot breaks ties" result)
+    result))

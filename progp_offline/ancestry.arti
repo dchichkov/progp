@@ -1,0 +1,11 @@
+; Sol Flex proposal. Follow actual episode IDs, rejecting missing or ambiguous links.
+(defprog ancestry [rows id]
+  (let [walk (fn [self current visited path]
+               (if (contains? visited current) None
+                 (let [matches (filter (fn [row] (= (get row "id") current)) rows)]
+                   (if (= (len matches) 1)
+                     (let [parent (get (get matches 0) "parent")
+                           next-path (cons current path)]
+                       (if (nil? parent) next-path (self self parent (cons current visited) next-path)))
+                     None))))]
+    (walk walk id [] [])))

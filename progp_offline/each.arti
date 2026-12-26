@@ -1,0 +1,3 @@
+; A map callback cannot suspend in the native VM. Walk effectful calls in order.
+(defprog each [f xs]
+  (if xs (cons (f (get xs 0)) (each f (rest xs))) []))

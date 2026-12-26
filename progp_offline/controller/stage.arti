@@ -1,0 +1,12 @@
+; Thread [event failure receipt] through a chain. No effect after failure.
+(defprog stage [state operation target input expected]
+  (if (get state 1) state
+    (let [receipt (request "tool" operation target input)
+          id (trace "development" operation (get state 0) input target receipt)
+          passed (if (get receipt "ok")
+                   (if (= operation "run") (= expected (get receipt "values"))
+                     (if (= operation "simulate") (<= expected (get receipt "travel_mm")) True))
+                   False)]
+      [id (if passed None
+            [operation (if (get receipt "infrastructure") "infrastructure" target)
+             input expected receipt]) receipt])))

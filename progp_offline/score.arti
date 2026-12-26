@@ -1,0 +1,6 @@
+; Keep the result of the original seek. Tracing must not change a single answer.
+(defprog score [scene]
+  (let [observed (map (fn [view] (measured scene view)) (get scene "views"))
+        all (fn [again rows]
+              (if rows (+ (get (get rows 0) 1) (again again (rest rows))) []))]
+    [(map (fn [pair] (get pair 0)) observed) (all all observed)]))

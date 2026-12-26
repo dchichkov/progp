@@ -1,0 +1,33 @@
+(defprog study [config root]
+  (let [initial (candidate (get config "source") None root)
+        measured (physical (request "recording"))
+        final (curriculum ["coverage" "warnings" "gaze"] (get config "seed")
+                 [] [] [initial (get config "pending") True None]
+                 (fn [state level visible fresh]
+                   (let [held (if (= level "gaze") (+ fresh measured) fresh)
+                         progress (trace "development" "level" root level (len visible) (len held))
+                         result (repair (get state 0) visible (get config "edits"))
+                         p (get result 0)
+                         verification (if (nil? (get result 2))
+                                        (verify-skill p visible held) [p False []])
+                         checked (trace "development" "verify" (get result 4) progress
+                                    (map (fn [row] (get row 4)) (get verification 2))
+                                    (get verification 1))
+                         skill (consolidate result verification
+                                 (fn [program train checks]
+                                   (let [path (request "save" "scout" (get program 0))
+                                         id (trace "development" "consolidate" checked
+                                              (history (load (get program 1))) "extract" path)]
+                                     [path id])))]
+                     (if skill
+                       [p (reconsider (get state 1) p) True (get skill 0) (get skill 1)]
+                       (let [rows (+ (get result 1) (get verification 2))
+                             bad (filter (fn [r] (if (nil? (get r 3)) False True)) rows)
+                             problem (dict [["cases" (map (fn [r] (get (get r 1) 0)) bad)]
+                                            ["tried" [(get p 1)]]])]
+                         [p (cons problem (get state 1)) False None
+                          (trace "development" "defer" checked level "park" problem)])))))
+        summary (dict [["verified" (get final 2)] ["skill" (get final 3)]
+                       ["pending" (get final 1)] ["revision" (get (get final 0) 1)]])]
+    (trace "development" "finish" (get final 4) (get (get final 0) 2) "study" summary)
+    summary))

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+key=${OPENAI_API_KEY:-}
+if [[ -z $key ]]; then key=$(<"${LOONA_KEY_FILE:-$LOONA_ROOT/.api_key}"); fi
+[[ $key =~ ^sk-[a-zA-Z0-9_-]+$ ]]
+unset OPENAI_API_KEY
+printf 'Authorization: Bearer %s\n' "$key" |
+  curl -q --silent --show-error --fail --proto '=https' --max-time 900 --max-filesize 262144 \
+    --header @- --header 'Content-Type: application/json' --data-binary @payload \
+    https://api.openai.com/v1/responses >response

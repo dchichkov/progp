@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=${LOONA_ROOT:-$HOME/loona}
+host=${LOONA_HOST_BUILD:-$root/build/standalone/host}
+here=$(cd "$(dirname "$0")" && pwd)
+[[ -f $1/episodes.sqlite3 ]]
+case ${2:-last} in
+  last) expr='(inspect "development" None)' ;;
+  physical|development) [[ $3 =~ ^[0-9]+$ ]]; expr="(inspect \"$2\" $3)" ;;
+  path) [[ $3 =~ ^[0-9]+$ ]]; expr="(episode-path $3)" ;;
+  lineage) [[ $3 =~ ^[0-9]+$ ]]; expr="(lineage $3)" ;;
+  *) echo 'Usage: inspect RUN [last|physical ID|development ID|path ID|lineage ID]' >&2; exit 2;;
+esac
+exec "$host/progp-native" --actor reviewer@progp.test --store "$1/episodes.sqlite3" \
+  --load "$here/inspect.arti" --load "$here/lineage.arti" --load "$here/ancestry.arti" \
+  --load "$here/episode-path.arti" --fuel 65536 --eval "$expr"
